@@ -26,12 +26,16 @@ from coding_harness.bootstrap import (
 from coding_harness.config import Config, load_config
 from coding_harness.contracts.errors import ApprovalRejected, HarnessError, RecoveryNotAllowed
 from coding_harness.contracts.types import Budget, RunStatus, content_hash
+from coding_harness.evaluation.candidates import CandidateRejected
+from coding_harness.evaluation.files import inspect_candidate
 from coding_harness.models.scripts import load_script
 from coding_harness.policy.approvals import ApprovalService
 from coding_harness.runtime.doctor import DockerReport, doctor
 from coding_harness.state.sqlite import SQLiteStore
 
 app = typer.Typer(no_args_is_help=True, help="Coding Agent Harness — offline demo and Docker runs.")
+eval_app = typer.Typer(no_args_is_help=True, help="Independent evaluation preparation.")
+app.add_typer(eval_app, name="eval")
 console = Console(stderr=True, markup=False, highlight=False)
 _EXIT = {
     RunStatus.COMPLETED: 0,
@@ -102,6 +106,30 @@ def options(ctx: typer.Context) -> Options:
 def version() -> None:
     """Show the installed package version."""
     typer.echo(__version__)
+
+
+@eval_app.command(name="inspect-candidate")
+def inspect_candidate_command(
+    baseline: Annotated[Path, typer.Option(help="Explicit original snapshot control directory.")],
+    candidate: Annotated[Path, typer.Option(help="Explicit frozen export control directory.")],
+    policy_dir: Annotated[Path, typer.Option(help="Trusted directory containing policy.json.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Validate candidate bytes only. Does not execute tests or assign a passing grade."""
+    try:
+        prepared = inspect_candidate(baseline, candidate, policy_dir)
+        output(prepared.review.model_dump(mode="json"), as_json=as_json)
+    except CandidateRejected as exc:
+        output(
+            {
+                "status": "INVALID_CHANGESET"
+                if str(exc).startswith("CANDIDATE_")
+                else "INVALID_EVALUATION_INPUT",
+                "error_code": str(exc),
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(2) from None
 
 
 @app.command(name="doctor")

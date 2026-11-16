@@ -202,3 +202,24 @@ diff 串联，验证原项目不变；覆盖不足额度不 dispatch、原子回
 schema=[1,2,3]、input=10/output=2/cached=3、配置计价 USD 0.000025、账本 SETTLED，
 verification=SIMULATED_NOT_GRADED；没有外部 API 请求或项目代码执行。
 安装后 CLI 使用当前真实 daemon 和新镜像确认预检返回 4，状态目录未创建，模型环境值未提供。
+
+## M3：独立评分候选校验与冻结重建
+
+新增 GradingPolicy / CandidateReview、候选字节校验与确定性归档。输入来自独立原始 snapshot、
+冻结 ChangeSet 和显式可信策略目录，校验 schema/身份/完整性、每个原始与新 blob、
+创建/更新/删除语义、逐文件允许范围、冲突与体积。删除/替换的原始文件也重新核对。
+测试、评分文件和启动/pytest 配置默认不能修改，即使误列入策略也拒绝。
+
+新增 eval inspect-candidate，只读取产物，不连接模型/执行容器、不写项目或状态；
+成功输出 VALIDATED_NOT_GRADED。原始/新字节在校验后冻结，源 blob 变化不会改变评分输入。
+安全读取用目录描述符逐层拒绝链接、硬链接和特殊文件，JSON 重复字段等拒绝；Windows 不回退。
+
+新增 45 个候选边界/重建/归档/CLI 案例，完整离线 **407 passed / 6 deselected**，
+Ruff 检查/格式及 mypy（52 源文件）通过。未执行目标项目代码。
+评分容器、可信测试注入/结果解析、local10 完整 fixture 与原始/参考验证仍未实现或运行；
+该轮仅为 grader 准备层，不能记为独立评分通过。详见 [EVALUATION](EVALUATION.md)。
+
+wheel/sdist 和执行镜像重建通过。独立安装 wheel 后，从仓库外对惰性合成源码字节创建
+原始快照与冻结导出：inspect-candidate 返回 VALIDATED_NOT_GRADED；篡改候选 blob 后
+返回 2 / CANDIDATE_BLOB_MISMATCH。原始字节不变，没有 import 或执行源码、模型或 Docker 任务。
+image-build.json 已同步新镜像及 wheel hash；附件原文 hash 保持不变。

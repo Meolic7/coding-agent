@@ -1,0 +1,124 @@
+"""Bounded descriptor-relative reads of explicitly selected evaluation control artifacts."""
+
+import json
+import os
+import re
+import stat
+from pathlib import Path
+from types import TracebackType
+from typing import Self
+
+from coding_harness.contracts.evaluation import GradingPolicy
+from coding_harness.contracts.workspace import ChangeSet, WorkspaceSnapshot
+from coding_harness.evaluation.candidates import (
+    CandidateRejected,
+    ValidatedCandidate,
+    validate_candidate,
+)
+
+
+def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate field")
+        result[key] = value
+    return result
+
+
+def _nonfinite(_: str) -> object:
+    raise ValueError("Nonfinite JSON")
+
+
+def _json(data: bytes) -> object:
+    try:
+        return json.loads(data, object_pairs_hook=_object, parse_constant=_nonfinite)
+    except (ValueError, RecursionError):
+        raise CandidateRejected("EVALUATION_JSON_INVALID") from None
+
+
+class EvaluationDirectory:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.descriptor: int | None = None
+
+    def __enter__(self) -> Self:
+        if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
+            raise CandidateRejected("EVALUATION_SECURE_READ_UNSUPPORTED")
+        path = self.path.absolute()
+        if ".." in path.parts:
+            raise CandidateRejected("EVALUATION_DIRECTORY_INVALID")
+        descriptor = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for part in path.parts[1:]:
+                next_fd = os.open(
+                    part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor
+                )
+                os.close(descriptor)
+                descriptor = next_fd
+            self.descriptor = descriptor
+            return self
+        except BaseException:
+            os.close(descriptor)
+            raise
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        if self.descriptor is not None:
+            os.close(self.descriptor)
+            self.descriptor = None
+
+    def read_file(self, name: str, limit: int) -> bytes:
+        if self.descriptor is None:
+            raise ValueError("Evaluation directory is not open")
+        # Only fixed JSON names or content-addressed blobs, never a target file path.
+        if not re.fullmatch(r"(?:manifest\.json|changes\.json|policy\.json|[a-f0-9]{64})", name):
+            raise CandidateRejected("EVALUATION_ARTIFACT_NAME_INVALID")
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.descriptor)
+        with os.fdopen(fd, "rb") as stream:
+            metadata = os.fstat(stream.fileno())
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                raise CandidateRejected("EVALUATION_ARTIFACT_TYPE_INVALID")
+            if metadata.st_size > limit:
+                raise CandidateRejected("EVALUATION_ARTIFACT_SIZE_LIMIT")
+            raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            raise CandidateRejected("EVALUATION_ARTIFACT_SIZE_LIMIT")
+        return raw
+
+    def read(self, digest: str, size: int) -> bytes:
+        if not re.fullmatch(r"[a-f0-9]{64}", digest) or size < 0:
+            raise CandidateRejected("EVALUATION_BLOB_REFERENCE_INVALID")
+        return self.read_file(digest, size)
+
+
+def inspect_candidate(
+    baseline_directory: Path, candidate_directory: Path, policy_directory: Path
+) -> ValidatedCandidate:
+    """Read only control directories. No target modules, patch tools, commands or Docker."""
+    try:
+        with (
+            EvaluationDirectory(baseline_directory) as baseline,
+            EvaluationDirectory(candidate_directory) as candidate,
+            EvaluationDirectory(policy_directory) as policies,
+            EvaluationDirectory(baseline_directory / "blobs") as original_blobs,
+            EvaluationDirectory(candidate_directory / "blobs") as candidate_blobs,
+        ):
+            snapshot = WorkspaceSnapshot.model_validate(
+                _json(baseline.read_file("manifest.json", 8 * 1024 * 1024))
+            )
+            changeset = ChangeSet.model_validate(
+                _json(candidate.read_file("changes.json", 8 * 1024 * 1024))
+            )
+            policy = GradingPolicy.model_validate(
+                _json(policies.read_file("policy.json", 1024 * 1024))
+            )
+            return validate_candidate(snapshot, changeset, policy, original_blobs, candidate_blobs)
+    except CandidateRejected:
+        raise
+    except (OSError, ValueError, RecursionError):
+        raise CandidateRejected("EVALUATION_INPUT_INVALID") from None

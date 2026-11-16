@@ -54,8 +54,9 @@ uv run harness --state-dir /tmp/harness-f01-state run \
 退出码：0 完成、2 参数错误、4 环境受阻、5 预算停止、6 待协调/需恢复、
 7 模型/协议或任务准备失败、130 已确认取消。
 
-`resume` 已开放保守协调入口，支持 cancel 与审批记录查询/决定；apply、eval、memory、cleanup 尚未开放。
-禁止盲目重放未完成 run。
+`resume` 已开放保守协调入口，支持 cancel 与审批记录查询/决定；apply、memory、cleanup 尚未开放。
+禁止盲目重放未完成 run。eval 目前仅开放只读 inspect-candidate 产物校验，
+不执行评分，见 [EVALUATION](docs/EVALUATION.md)。
 
 ## 显式模型运行
 
