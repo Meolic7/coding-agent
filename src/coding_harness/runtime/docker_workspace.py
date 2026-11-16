@@ -8,7 +8,7 @@ from pathlib import Path
 
 from coding_harness.contracts.errors import ExecutionUncertain, HarnessError
 from coding_harness.contracts.interfaces import StateStore
-from coding_harness.contracts.types import ErrorInfo, ExecutionRequest, new_id
+from coding_harness.contracts.types import ErrorInfo, ExecutionRequest, RunStatus, new_id
 from coding_harness.runtime.docker_plan import create_plan
 from coding_harness.runtime.docker_runner import DockerRunner
 from coding_harness.runtime.workspace_jobs import run_job
@@ -144,6 +144,7 @@ class DockerWorkspace:
         if not self.ready:
             raise WorkspaceError("WORKSPACE_NOT_READY")
         await self.runner.ensure_quiescent()
+        await self.exporter.ensure_quiescent()
         await self._verify_volume()
         readonly = self.exporter
         request = self._helper_request(["true"])
@@ -166,6 +167,65 @@ class DockerWorkspace:
         await readonly.result_committed(identity)
         archive.unlink()
         return result
+
+    async def check(self, run_id: str, attempt_id: str, stage: str) -> None:
+        if run_id != self.runner.run_id or not self.ready or stage not in {"before", "after"}:
+            raise ExecutionUncertain("Workspace monitor binding or readiness is unknown")
+        request = self._helper_request(
+            ["python", "-I", "-m", "coding_harness.runtime.sandbox_worker", "measure"]
+        )
+        self.store.event(
+            run_id,
+            "workspace.monitor_intent",
+            {
+                "attempt_id": request.attempt_id,
+                "parent_attempt_id": attempt_id,
+                "stage": stage,
+            },
+        )
+        identity = await self.exporter.prepare_execution(request)
+        self.store.event(run_id, "workspace.execution_created", identity.model_dump())
+        result = await self.exporter.execute(request)
+        try:
+            measurement = json.loads(result.stdout_preview)
+            if (
+                result.status != "succeeded"
+                or result.truncated
+                or type(measurement["bytes"]) is not int
+                or type(measurement["entries"]) is not int
+                or not 0 <= measurement["bytes"] <= 200 * 1024 * 1024
+                or not 0 <= measurement["entries"] <= 10000
+            ):
+                raise ValueError("Workspace limit or incomplete measurement")
+        except (ValueError, TypeError, KeyError) as exc:
+            self.store.event(
+                run_id,
+                "workspace.monitor_failed",
+                {
+                    "stage": stage,
+                    "parent_attempt_id": attempt_id,
+                    "result": result.model_dump(mode="json"),
+                },
+            )
+            await self.exporter.result_committed(identity)
+            raise HarnessError(
+                ErrorInfo(
+                    code="WORKSPACE_MONITOR_FAILED",
+                    layer="budget",
+                    message="Workspace cannot be safely enumerated within limits",
+                )
+            ) from exc
+        self.store.event(
+            run_id,
+            "workspace.measured",
+            {
+                "stage": stage,
+                "parent_attempt_id": attempt_id,
+                "bytes": measurement["bytes"],
+                "entries": measurement["entries"],
+            },
+        )
+        await self.exporter.result_committed(identity)
 
     async def cleanup(self) -> None:
         # Explicit cleanup only; artifacts and database records remain available.
@@ -220,3 +280,34 @@ class DockerWorkspace:
                     message="Final artifacts could not be completed",
                 )
             ) from exc
+
+    async def stopped(self, run_id: str, status: RunStatus, error: ErrorInfo | None) -> None:
+        if run_id != self.runner.run_id or not self.ready or status == RunStatus.RECOVERY_REQUIRED:
+            return
+        if any(event.kind == "workspace.exported" for event in self.store.events(run_id)):
+            return  # Preserve already frozen output from an unsuccessful finalization.
+        code = error.code if error else "RUN_STOPPED"
+        if code.startswith("WORKSPACE_"):
+            reason_file = self.root / "blocked-export.json"
+            await asyncio.to_thread(
+                reason_file.write_text, json.dumps(code[:128]), encoding="utf-8"
+            )
+            result = await run_job(
+                "blocked", self.root / "snapshot", self.root / "changes", reason_file
+            )
+            self.store.event(run_id, "workspace.exported", result)
+        else:
+            result = await self.export()
+        record = {
+            "schema_version": 1,
+            "run_id": run_id,
+            "status": status.value,
+            "verification": "NOT_GRADED",
+            "stop_reason": code,
+            "changeset_hash": result["changeset_hash"],
+            "complete_changes": result["complete"],
+        }
+        reference = self.runner.artifacts.save("run-summary", json.dumps(record).encode())
+        self.store.event(
+            run_id, "artifact.created", {"artifact_id": reference, "kind": "run-summary"}
+        )

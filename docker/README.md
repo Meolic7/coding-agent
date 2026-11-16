@@ -44,5 +44,6 @@ For PowerShell, assign $env:HARNESS_TEST_IMAGE before invoking pytest. A selecte
 fails preflight if the image or mandatory resource controls are unavailable; it does not skip all
 tests and return success. Offline fake transport tests do not satisfy this acceptance.
 
-Production CLI integration remains disabled while the remaining monitoring/CLI integration work is
-being completed. Resource verification and Windows testing retain separate pending statuses.
+The CLI now accepts explicit JSON scripts through the Docker backend; see ../README.md and
+../examples/f01-script.json. Required preflight runs before workspace preparation and rejects missing
+resource capabilities. Resource acceptance and Windows testing retain separate pending statuses.

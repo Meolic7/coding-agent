@@ -59,7 +59,7 @@ async def test_scripted_coding_loop_exports_only_after_real_tools_stop(docker_en
     app = Application(
         model,
         HistoryContext(env["store"]),
-        Gateway(env["runner"], WorkspacePolicy(), env["store"]),
+        Gateway(env["runner"], WorkspacePolicy(), env["store"], guard=env["workspace"]),
         env["store"],
         lambda run_id: nullcontext(),  # The fixture owns the run lock for its entire lifecycle.
         lambda _: None,
@@ -82,9 +82,9 @@ async def command(env, argv, timeout_seconds=60):
         tool_name="run_command",
         arguments={"argv": argv, "timeout_seconds": timeout_seconds},
     )
-    return await Gateway(env["runner"], WorkspacePolicy(), env["store"]).execute(
-        call, PolicyContext(run_id=env["run"].run_id, revision=env["run"].policy_revision)
-    )
+    return await Gateway(
+        env["runner"], WorkspacePolicy(), env["store"], guard=env["workspace"]
+    ).execute(call, PolicyContext(run_id=env["run"].run_id, revision=env["run"].policy_revision))
 
 
 async def test_image_boundary_nonroot_no_control_secret_no_socket(docker_environment, monkeypatch):

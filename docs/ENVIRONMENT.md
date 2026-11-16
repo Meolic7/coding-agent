@@ -45,3 +45,8 @@ image inspect / doctor 确认执行镜像 AVAILABLE、worker_protocol=1、默认
 
 再次 required preflight 仍退出 4，剩余三项均为资源能力 false。显式选中的 Docker 测试在
 setup 阶段报 BLOCKED_ENVIRONMENT（pytest 退出 1），没有执行 Agent 容器任务。
+
+接通脚本 CLI 后再次构建包含新 wheel 的执行镜像，ID 和 hash 已更新到构建记录。
+已安装 CLI 在仓库外使用该镜像/F01 脚本执行，退出 4；镜像 AVAILABLE、protocol=1，
+仍缺三个资源能力。状态目录未创建、源文件字节未改变。doctor 当前标记
+production_runner=DOCKER_SCRIPTED，不能将实现状态解读为真实隔离已通过。

@@ -36,6 +36,7 @@ def create_plan(
         or not all([report.memory_limit, report.pids_limit, report.cpu_limit, report.seccomp])
         or report.image_status != "AVAILABLE"
         or report.image_id is None
+        or report.image_reference != config.image
         or re.fullmatch(r"sha256:[a-f0-9]{64}", report.image_id) is None
     ):
         raise SandboxUnavailable("STRICT_DOCKER_PREFLIGHT_REQUIRED")
@@ -67,8 +68,6 @@ def create_plan(
         "--user",
         "10001:10001",
         "--read-only",
-        "--interactive",
-        "--entrypoint=",
         "--cap-drop",
         "ALL",
         "--security-opt",
@@ -107,7 +106,6 @@ def create_plan(
         "LANG=C.UTF-8",
         "PYTHONDONTWRITEBYTECODE=1",
         "PYTHONUNBUFFERED=1",
-        "HARNESS_EXECUTION_PROTOCOL=1",
         "HARNESS_EXECUTION_PROTOCOL=1",
         "PATH=/usr/local/bin:/usr/bin:/bin",
     ):

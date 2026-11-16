@@ -7,13 +7,19 @@ from coding_harness.contracts.types import ErrorInfo, ModelError, ModelEvent, Mo
 class ScriptedModel:
     """Replay explicit event turns. No network, credentials, subprocesses or retries."""
 
-    def __init__(self, turns: Sequence[Sequence[ModelEvent]]) -> None:
+    def __init__(
+        self, turns: Sequence[Sequence[ModelEvent]], *, retain_requests: bool = True
+    ) -> None:
         self.turns = [list(turn) for turn in turns]
         self.requests: list[ModelRequest] = []
+        self.index = 0
+        self.retain_requests = retain_requests
 
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelEvent]:
-        index = len(self.requests)
-        self.requests.append(request.model_copy(deep=True))
+        index = self.index
+        self.index += 1
+        if self.retain_requests:
+            self.requests.append(request.model_copy(deep=True))
         if index >= len(self.turns):
             yield ModelError(
                 error=ErrorInfo(

@@ -1,4 +1,4 @@
-# M0 与 M1 内部执行接口
+# M0 与 M1 执行接口
 
 实际调用链：CLI → bootstrap → Application → AgentLoop → ModelProvider / ContextManager /
 ToolExecutor → PolicyEngine → Runner。SQLiteStore 通过 StateStore 协议注入；核心层不依赖
@@ -7,15 +7,15 @@ Docker、供应商 SDK、Rich、Typer 或文件锁实现。
 | 模块 | 当前实现 |
 | --- | --- |
 | contracts | Pydantic strict + extra=forbid 数据契约、Protocol、类型化错误 |
-| models | ScriptedModel 按轮次回放事件，不访问网络 |
+| models | ScriptedModel 按轮次回放事件；显式有界 JSON 脚本，不访问网络 |
 | core | 单 Agent 顺序循环、流组装、步骤/时间/重复失败预算、Application 用例 |
 | context | 完整历史视图；发起模型请求前验证 call/result 配对，无压缩 |
 | tools | 五种工具 schema、路径规范化、统一 Gateway |
 | policy | workspace / readonly 的 ALLOW/DENY 判定、参数 hash 和 revision 绑定 |
 | state | SQLite 会话、run、消息、usage、attempt/执行身份、单调事件、run 锁与有界 artifacts |
 | testing | InMemoryRunner；仅测试与显式 simulated 演示使用 |
-| runtime | DockerRunner、镜像内 worker、任务卷、有界 CLI 传输、快照/归档进程、finalizer；CLI 集成待补齐 |
-| cli | help/version/doctor/demo/status/trace；真实 run 明确返回环境错误 |
+| runtime | DockerRunner、镜像内 worker、任务卷、有界 CLI 传输、快照/归档进程、前后/长命令监测、finalizer |
+| cli | help/version/doctor/demo/status/trace；run 仅接受显式脚本与严格 Docker 预检 |
 
 模型流完整结束后才解析工具参数，不执行残缺调用。每轮最多 64 KiB 可见文本/参数和
 10,000 个事件；JSON 重复字段、非有限数、缺少终止事件、截断/未知终止原因均拒绝。
@@ -35,3 +35,9 @@ AgentLoop 的 RunFinalizer 在 phase=finalizing、状态仍为 RUNNING 时执行
 分别标记 SIMULATED_NOT_GRADED / NOT_GRADED，不将 Agent 停止等同于任务评分通过。
 
 审批与完整恢复在 M2；真实模型与 grader 在 M3。当前没有项目插件自动加载机制。
+
+Application 在 run 锁内执行 RunPreparer，成功后才进入模型循环。CLI 在创建控制状态前校验
+严格预检、脚本与状态/项目路径隔离。Docker Runner 必须绑定 WorkspaceGuard，不能省略命令
+前后监测；长命令执行期间另由 Runner 轮询。后置监测发生在实际结果提交之后。
+RunStopHandler 为已确认停止的失败/预算 run 保存变更；RECOVERY_REQUIRED 保留执行证据，
+不在不确定执行仍可能修改工作区时导出快照。

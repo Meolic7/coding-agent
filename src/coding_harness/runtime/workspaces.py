@@ -305,6 +305,24 @@ class BoundedReader(io.RawIOBase):
         return chunk
 
 
+def blocked_changeset(snapshot_dir: Path, output: Path, reason: str) -> ChangeSet:
+    """Retain an incomplete result without enumerating an unsafe volume."""
+    snapshot = load_snapshot(snapshot_dir)
+    output.mkdir(parents=True, exist_ok=False, mode=0o700)
+    result = ChangeSet(
+        snapshot_id=snapshot.snapshot_id,
+        complete=False,
+        reasons=[reason[:128]],
+        changes=[],
+        changeset_hash=_canonical_hash([]),
+        diff_truncated=False,
+    )
+    _write_json(output / "changes.json", result.model_dump(mode="json"))
+    (output / "changes.patch").write_bytes(b"")
+    (output / "changes.patch").chmod(0o600)
+    return result
+
+
 def _newline(data: bytes) -> str:
     try:
         data.decode("utf-8")

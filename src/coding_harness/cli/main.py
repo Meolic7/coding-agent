@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import sqlite3
 import unicodedata
 from dataclasses import dataclass
@@ -13,13 +14,14 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from coding_harness import __version__
-from coding_harness.bootstrap import DemoScenario, build_demo
+from coding_harness.bootstrap import DemoScenario, build_demo, build_docker_run
 from coding_harness.config import Config, load_config
 from coding_harness.contracts.types import Budget, RunStatus, content_hash
-from coding_harness.runtime.doctor import doctor
+from coding_harness.models.scripts import load_script
+from coding_harness.runtime.doctor import DockerReport, doctor
 from coding_harness.state.sqlite import SQLiteStore
 
-app = typer.Typer(no_args_is_help=True, help="Coding Agent Harness — M0 offline baseline.")
+app = typer.Typer(no_args_is_help=True, help="Coding Agent Harness — offline demo and Docker runs.")
 console = Console(stderr=True, markup=False, highlight=False)
 _EXIT = {
     RunStatus.COMPLETED: 0,
@@ -202,17 +204,100 @@ def run(
     ctx: typer.Context,
     project: Annotated[Path, typer.Option(exists=True, file_okay=False)],
     task: Annotated[str, typer.Option(min=1)],
+    script: Annotated[Path | None, typer.Option(help="Explicit ScriptedModel JSON data.")] = None,
+    image: Annotated[
+        str | None, typer.Option(help="Local immutable execution image ID/digest.")
+    ] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """Fail closed: production project execution is deferred to M1."""
-    report = doctor(options(ctx).config().sandbox)
-    output(
-        {
-            "status": "BLOCKED_ENVIRONMENT",
-            "error_code": "PRODUCTION_RUNNER_NOT_INTEGRATED",
-            "message": "Docker backend CLI integration and real sandbox acceptance are pending.",
-            "doctor": report,
-        },
-        as_json=as_json,
-    )
-    raise typer.Exit(4)
+    """Run an explicit JSON script through strict Docker isolation and export a frozen diff."""
+    settings = options(ctx)
+    config = settings.config()
+    if image is not None:
+        config = config.model_copy(
+            update={"sandbox": config.sandbox.model_copy(update={"image": image})}
+        )
+    if not task.strip():
+        output({"status": "INVALID_INPUT", "error_code": "TASK_REQUIRED"}, as_json=as_json)
+        raise typer.Exit(2)
+    diagnostics = doctor(config.sandbox)
+    docker = diagnostics["docker"]
+    if (
+        not isinstance(docker, dict)
+        or docker.get("status") != "PREFLIGHT_READY_NOT_VERIFIED"
+        or os.open not in os.supports_dir_fd
+        or os.scandir not in os.supports_fd
+    ):
+        output(
+            {
+                "status": "BLOCKED_ENVIRONMENT",
+                "error_code": "STRICT_DOCKER_PREFLIGHT_REQUIRED",
+                "doctor": diagnostics,
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(4)
+    if script is None:
+        output(
+            {
+                "status": "INVALID_INPUT",
+                "error_code": "SCRIPT_REQUIRED",
+                "message": "This version requires an explicit --script JSON file.",
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(2)
+    try:
+        definition = load_script(script)
+        source, control = project.resolve(strict=True), settings.state_dir.resolve()
+        if control.is_relative_to(source) or source.is_relative_to(control):
+            raise ValueError("Control directory overlaps selected project")
+        report = DockerReport.model_validate(docker)
+    except (OSError, ValueError):
+        output(
+            {
+                "status": "INVALID_INPUT",
+                "error_code": "INVALID_SCRIPT_OR_STATE_DIRECTORY",
+                "message": "Use a valid JSON script and a state directory outside the project.",
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(2) from None
+    store: SQLiteStore | None = None
+    try:
+        store = SQLiteStore(settings.state_dir / "state.sqlite3")
+        application, created, workspace = build_docker_run(
+            settings.state_dir,
+            config,
+            definition,
+            project,
+            task,
+            (lambda _: None) if as_json else lambda value: console.print(safe_text(value), end=""),
+            store,
+            report,
+        )
+        summary = asyncio.run(application.execute(created.run_id))
+        artifacts = {}
+        if any(event.kind == "workspace.exported" for event in store.events(created.run_id)):
+            artifacts = {
+                "changes": str(workspace.root / "changes" / "changes.json"),
+                "patch": str(workspace.root / "changes" / "changes.patch"),
+            }
+        output({**summary.model_dump(mode="json"), "artifacts": artifacts}, as_json=as_json)
+        raise typer.Exit(_EXIT.get(summary.run.status, 6))
+    except Timeout:
+        output({"status": "RECOVERY_REQUIRED", "error_code": "RUN_LOCK_BUSY"}, as_json=as_json)
+        raise typer.Exit(6) from None
+    except (sqlite3.Error, OSError, ValueError):
+        output(
+            {
+                "status": "RECOVERY_REQUIRED",
+                "error_code": "CONTROL_STATE_UNAVAILABLE",
+                "message": "Preserve state and inspect unfinished operations before retrying.",
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    finally:
+        if store is not None:
+            store.close()

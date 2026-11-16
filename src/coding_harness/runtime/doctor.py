@@ -20,6 +20,7 @@ class DockerReport(Contract):
     seccomp: bool = False
     image_status: str = "NOT_CONFIGURED"
     image_id: str | None = None
+    image_reference: str | None = None
     worker_protocol: str | None = None
     blockers: list[str]
 
@@ -103,6 +104,7 @@ def docker_report(sandbox: SandboxConfig) -> DockerReport:
         server_os=str(info.get("OSType", "unknown")),
         image_status=image_status,
         image_id=image_id,
+        image_reference=sandbox.image,
         worker_protocol=worker_protocol,
         blockers=blockers,
         **flags,
@@ -116,7 +118,7 @@ def doctor(sandbox: SandboxConfig) -> dict[str, object]:
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "offline_demo": "AVAILABLE_SIMULATED",
-        "production_runner": "IMPLEMENTED_PENDING_CLI_INTEGRATION",
+        "production_runner": "DOCKER_SCRIPTED",
         "model": {"provider": "ScriptedModel", "live_api": "NOT_IMPLEMENTED_M3"},
         "docker": docker_report(sandbox).model_dump(),
         "windows_verification": "NOT_RUN_PLATFORM",

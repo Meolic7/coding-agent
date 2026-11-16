@@ -1,7 +1,7 @@
 from pydantic import ValidationError
 
 from coding_harness.contracts.errors import ExecutionUncertain, HarnessError
-from coding_harness.contracts.interfaces import PolicyEngine, Runner, StateStore
+from coding_harness.contracts.interfaces import PolicyEngine, Runner, StateStore, WorkspaceGuard
 from coding_harness.contracts.types import (
     Decision,
     ErrorInfo,
@@ -19,10 +19,19 @@ from coding_harness.tools.schema import definitions, normalize
 
 
 class Gateway:
-    def __init__(self, runner: Runner, policy: PolicyEngine, store: StateStore) -> None:
+    def __init__(
+        self,
+        runner: Runner,
+        policy: PolicyEngine,
+        store: StateStore,
+        guard: WorkspaceGuard | None = None,
+    ) -> None:
+        if runner.workspace_guard_required and guard is None:
+            raise ValueError("Docker execution requires a workspace guard")
         self.runner = runner
         self.policy = policy
         self.store = store
+        self.guard = guard
 
     def definitions(self) -> list[ToolDefinition]:
         return definitions()
@@ -91,12 +100,16 @@ class Gateway:
                 action=action,
             )
             try:
+                if action.tool_name == "run_command" and self.guard is not None:
+                    await self.guard.check(context.run_id, attempt_id, "before")
                 identity = await self.runner.prepare_execution(request)
             except HarnessError as exc:
                 result = ToolResult(
                     tool_call_id=call.tool_call_id, status="not_executed", error=exc.error
                 )
                 self.store.finish_attempt(attempt_id, result)
+                if exc.error.layer == "budget":
+                    raise
                 return result
             if action_hash(action.tool_name, action.arguments) != action.arguments_hash:
                 raise ExecutionUncertain("Tool arguments changed after policy evaluation")
@@ -119,6 +132,10 @@ class Gateway:
             except Exception:
                 # A stopped resource can remain for cleanup; the result is already authoritative.
                 self.store.event(context.run_id, "cleanup.failed", {"attempt_id": attempt_id})
+            if result.error is not None and result.error.layer == "budget":
+                raise HarnessError(result.error)
+            if action.tool_name == "run_command" and self.guard is not None:
+                await self.guard.check(context.run_id, attempt_id, "after")
         return result
 
     def not_executed(self, call: ToolCall, context: PolicyContext, reason: str) -> None:

@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "turns": [
+    [
+      {
+        "kind": "tool_call_delta",
+        "index": 0,
+        "tool_name": "read_file",
+        "arguments_json": "{\"path\": \"ca"
+      },
+      {
+        "kind": "tool_call_delta",
+        "index": 0,
+        "tool_name": null,
+        "arguments_json": "lculator.py\"}"
+      },
+      {
+        "kind": "turn_completed",
+        "stop_reason": "tool_calls"
+      }
+    ],
+    [
+      {
+        "kind": "tool_call_delta",
+        "index": 0,
+        "tool_name": "edit_file",
+        "arguments_json": "{\"path\": \"calculator.py\", \"operation\": \"update\", \"expected_hash\": \"9445c47952abb8a7fc5d4a905d55b5be"
+      },
+      {
+        "kind": "tool_call_delta",
+        "index": 0,
+        "tool_name": null,
+        "arguments_json": "05771df1d69362ec597f9a50f7ede40d\", \"content\": \"def add(a: int, b: int) -> int:\\n    return a + b\\n\"}"
+      },
+      {
+        "kind": "turn_completed",
+        "stop_reason": "tool_calls"
+      }
+    ],
+    [
+      {
+        "kind": "tool_call_delta",
+        "index": 0,
+        "tool_name": "run_command",
+        "arguments_json": "{\"argv\": [\"python\", \""
+      },
+      {
+        "kind": "tool_call_delta",
+        "index": 0,
+        "tool_name": null,
+        "arguments_json": "-m\", \"pytest\", \"-q\"]}"
+      },
+      {
+        "kind": "turn_completed",
+        "stop_reason": "tool_calls"
+      }
+    ],
+    [
+      {
+        "kind": "text_delta",
+        "text": "Scripted candidate prepared; inspect command results and changes. No independent grade was run."
+      },
+      {
+        "kind": "turn_completed",
+        "stop_reason": "end"
+      }
+    ]
+  ]
+}

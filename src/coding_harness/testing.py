@@ -15,6 +15,8 @@ from coding_harness.tools.schema import EditFile, ListFiles, ReadFile, Search
 
 
 class InMemoryRunner:
+    workspace_guard_required = False
+
     def __init__(
         self,
         files: Mapping[str, str],

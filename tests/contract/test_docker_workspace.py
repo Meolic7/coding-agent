@@ -8,11 +8,13 @@ from test_docker_runner import FakeDocker, report
 
 from coding_harness.config import SandboxConfig
 from coding_harness.contracts.errors import ExecutionUncertain
+from coding_harness.contracts.types import ExecutionRequest
 from coding_harness.runtime.docker_client import DockerOutput
 from coding_harness.runtime.docker_runner import DockerRunner
 from coding_harness.runtime.docker_workspace import DockerWorkspace
 from coding_harness.runtime.workspaces import WorkspaceError
 from coding_harness.state.artifacts import LocalArtifacts
+from coding_harness.testing import InMemoryRunner
 
 pytestmark = [
     pytest.mark.contract,
@@ -28,6 +30,8 @@ class VolumeDocker(FakeDocker):
         super().__init__(run_id)
         self.volume_exists = False
         self.volume = {}
+        self.measurement_override = None
+        self.after_command = lambda: None
 
     async def call(self, arguments, **kwargs):
         if arguments[0] == "volume":
@@ -35,6 +39,9 @@ class VolumeDocker(FakeDocker):
             name = f"harness-{self.run_id}"
             operation = arguments[1]
             if operation == "ls":
+                selected = arguments[arguments.index("--filter") + 1]
+                self.run_id = selected.removeprefix("name=^harness-").removesuffix("$")
+                name = f"harness-{self.run_id}"
                 return DockerOutput(0, name.encode() if self.volume_exists else b"", b"")
             if operation == "create":
                 self.volume_exists = True
@@ -59,17 +66,26 @@ class VolumeDocker(FakeDocker):
         if arguments[0] == "create":
             self.status = "created"
         result = await super().call(arguments, **kwargs)
-        if arguments[0] == "start":
+        if arguments[0] == "start" and kwargs.get("input_bytes"):
+            execution = ExecutionRequest.model_validate_json(kwargs["input_bytes"])
+            memory = InMemoryRunner({path: raw.decode() for path, raw in self.volume.items()}, {})
+            result = await memory.execute(execution)
+            self.volume = {path: content.encode() for path, content in memory.files.items()}
+            return DockerOutput(0, result.model_dump_json().encode(), b"")
+        if arguments[0] == "start" and self.command[-1:] == ["measure"]:
             return DockerOutput(
                 0,
                 json.dumps(
-                    {
+                    self.measurement_override
+                    or {
                         "bytes": sum(len(raw) for raw in self.volume.values()),
                         "entries": len(self.volume),
                     }
                 ).encode(),
                 b"",
             )
+        if arguments[0] == "start" and not kwargs.get("input_bytes"):
+            self.after_command()
         return result
 
     async def copy_in(self, arguments, source, **kwargs):

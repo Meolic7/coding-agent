@@ -8,6 +8,7 @@ from pathlib import Path
 from coding_harness.runtime.docker_client import BoundedProcess
 from coding_harness.runtime.workspaces import (
     WorkspaceError,
+    blocked_changeset,
     create_snapshot,
     export_archive,
     write_snapshot_archive,
@@ -15,7 +16,7 @@ from coding_harness.runtime.workspaces import (
 
 
 async def run_job(operation: str, *paths: Path, timeout_seconds: float = 30) -> dict[str, object]:
-    if operation not in {"snapshot", "archive", "export"}:
+    if operation not in {"snapshot", "archive", "export", "blocked"}:
         raise ValueError("Unsupported workspace job")
     process = BoundedProcess(sys.executable)
     result = await process.call(
@@ -39,7 +40,7 @@ async def run_job(operation: str, *paths: Path, timeout_seconds: float = 30) -> 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=["snapshot", "archive", "export"])
+    parser.add_argument("operation", choices=["snapshot", "archive", "export", "blocked"])
     parser.add_argument("paths", nargs="+", type=Path)
     args = parser.parse_args()
     try:
@@ -59,6 +60,18 @@ def main() -> int:
                 changes = export_archive(stream, args.paths[1], args.paths[2])
             response = {
                 "complete": changes.complete,
+                "changeset_hash": changes.changeset_hash,
+                "reasons": changes.reasons,
+            }
+        elif args.operation == "blocked" and len(args.paths) == 3:
+            if args.paths[2].stat().st_size > 4096:
+                raise ValueError("Invalid blocked export reason")
+            reason = json.loads(args.paths[2].read_text(encoding="utf-8"))
+            if not isinstance(reason, str):
+                raise ValueError("Invalid blocked export reason")
+            changes = blocked_changeset(args.paths[0], args.paths[1], reason)
+            response = {
+                "complete": False,
                 "changeset_hash": changes.changeset_hash,
                 "reasons": changes.reasons,
             }

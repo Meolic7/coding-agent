@@ -59,6 +59,8 @@ class FakeDocker:
         self.create_check = lambda: None
         self.start_check = lambda: None
         self.remove_check = lambda: None
+        self.command = []
+        self.exec_result = DockerOutput(0, b'{"bytes":10,"entries":1}', b"")
 
     async def call(self, arguments, *, input_bytes=None, **kwargs):
         self.calls.append(arguments)
@@ -86,6 +88,8 @@ class FakeDocker:
                 for arg in arguments
                 if arg.startswith("com.coding-harness.attempt=")
             )
+            self.status, self.exit_code = "created", 0
+            self.command = arguments[arguments.index(IMAGE) + 1 :]
             return DockerOutput(0, CONTAINER.encode(), b"")
         if operation == "inspect":
             return DockerOutput(
@@ -142,7 +146,7 @@ class FakeDocker:
             self.status = "removed"
             return DockerOutput(0, b"", b"")
         if operation == "exec":
-            return DockerOutput(0, b'{"bytes":10,"entries":1}', b"")
+            return self.exec_result
         raise AssertionError(arguments)
 
 
@@ -152,6 +156,13 @@ def build_runner(tmp_path, run_id):
         SandboxConfig(), report(), run_id, transport, LocalArtifacts(tmp_path / "runs", run_id)
     )
     return runner, transport
+
+
+class NoopGuard:
+    """This file tests transport ordering; volume monitoring has separate contract tests."""
+
+    async def check(self, run_id, attempt_id, stage):
+        pass
 
 
 def execution(run_id, *, name="run_command", args=None):
@@ -190,7 +201,7 @@ async def test_gateway_orders_intent_identity_start_result_and_removal(system, s
         tool_name="run_command",
         arguments={"argv": ["pytest", "-q"]},
     )
-    result = await Gateway(runner, WorkspacePolicy(), store).execute(
+    result = await Gateway(runner, WorkspacePolicy(), store, guard=NoopGuard()).execute(
         call, PolicyContext(run_id=run.run_id, revision=run.policy_revision)
     )
     assert result.exit_code == 0 and result.stdout_preview == "preset output"
@@ -209,7 +220,7 @@ async def test_lost_create_reply_keeps_intent_and_never_starts(system, store, tm
         arguments={"argv": ["pytest"]},
     )
     with pytest.raises(ExecutionUncertain):
-        await Gateway(runner, WorkspacePolicy(), store).execute(
+        await Gateway(runner, WorkspacePolicy(), store, guard=NoopGuard()).execute(
             call, PolicyContext(run_id=run.run_id, revision=run.policy_revision)
         )
     assert store.attempts(run.run_id)[0].status == "PREPARED"
@@ -232,7 +243,7 @@ async def test_result_write_failure_retains_stopped_container(system, store, tmp
         arguments={"argv": ["pytest"]},
     )
     with pytest.raises(OSError):
-        await Gateway(runner, WorkspacePolicy(), store).execute(
+        await Gateway(runner, WorkspacePolicy(), store, guard=NoopGuard()).execute(
             call, PolicyContext(run_id=run.run_id, revision=run.policy_revision)
         )
     assert transport.status == "exited"
@@ -325,9 +336,25 @@ async def test_unavailable_sandbox_returns_not_executed_without_any_docker_rpc(
         tool_name="run_command",
         arguments={"argv": ["pytest"]},
     )
-    result = await Gateway(runner, WorkspacePolicy(), store).execute(
+    result = await Gateway(runner, WorkspacePolicy(), store, guard=NoopGuard()).execute(
         call, PolicyContext(run_id=run.run_id, revision=run.policy_revision)
     )
     assert result.status == "not_executed"
     assert result.error.code == "STRICT_DOCKER_PREFLIGHT_REQUIRED"
     assert not transport.calls
+
+
+async def test_running_command_is_stopped_when_soft_monitor_detects_oversize_workspace(tmp_path):
+    run_id = new_id("run")
+    runner, transport = build_runner(tmp_path, run_id)
+    runner.monitor_interval_seconds = 0.01
+    transport.hang = True
+    transport.exec_result = DockerOutput(0, b'{"bytes":209715201,"entries":1}', b"")
+    call = execution(run_id)
+    await runner.prepare_execution(call)
+    result = await runner.execute(call)
+    assert result.error.code == "WORKSPACE_SIZE_LIMIT"
+    assert result.error.layer == "budget"
+    assert transport.status == "exited"
+    assert any(args[0] == "exec" for args in transport.calls)
+    assert any(args[0] == "kill" for args in transport.calls)

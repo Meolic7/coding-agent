@@ -42,6 +42,9 @@ def test_plan_has_fixed_isolation_flags_and_no_host_mount_or_published_ports():
         "--privileged" not in argv and "--publish" not in argv and "type=bind" not in " ".join(argv)
     )
     assert argv[-3:] == [IMAGE, "pytest", "-q"]
+    assert argv.count("--interactive") == 1
+    assert argv.count("--entrypoint=") == 1
+    assert argv.count("HARNESS_EXECUTION_PROTOCOL=1") == 1
 
 
 @pytest.mark.parametrize(
@@ -66,6 +69,16 @@ def test_docker_option_text_in_command_does_not_change_container_flags():
     plan = create_plan(SandboxConfig(), ready_report(), RUN, ATTEMPT, command, cwd="源码 目录")
     assert plan.argv[plan.argv.index(IMAGE) + 1 :] == command
     assert plan.argv[plan.argv.index("--workdir") + 1] == "/workspace/源码 目录"
+
+
+def test_ready_report_for_a_different_configured_image_cannot_be_reused():
+    config = SandboxConfig(image=IMAGE)
+    with pytest.raises(SandboxUnavailable):
+        create_plan(
+            config, ready_report(image_reference="sha256:" + "d" * 64), RUN, ATTEMPT, ["true"]
+        )
+    plan = create_plan(config, ready_report(image_reference=IMAGE), RUN, ATTEMPT, ["true"])
+    assert plan.argv[-2:] == [IMAGE, "true"]
 
 
 def test_readonly_plan_mounts_volume_readonly_and_clears_injected_proxy_defaults():

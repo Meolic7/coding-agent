@@ -34,6 +34,8 @@ class ArtifactWriter(Protocol):
 
 
 class DockerRunner:
+    workspace_guard_required = True
+
     def __init__(
         self,
         config: SandboxConfig,
@@ -50,6 +52,7 @@ class DockerRunner:
         self.identities: dict[str, ExecutionIdentity] = {}
         self.active: dict[str, asyncio.Task[DockerOutput]] = {}
         self.bindings: dict[str, tuple[str, str]] = {}
+        self.monitor_interval_seconds = 2.0
 
     async def prepare_execution(self, request: ExecutionRequest) -> ExecutionIdentity:
         if request.run_id != self.run_id or request.attempt_id in self.identities:
@@ -186,10 +189,13 @@ class DockerRunner:
             ["exec", identity.execution_id, *_WORKER, "measure"], timeout_seconds=5, limit=4096
         )
         if output.returncode or output.truncated:
+            state = await self._inspect(identity)
+            if state.get("Running") is False:
+                return  # The post-command guard will measure the now-quiescent volume.
             raise HarnessError(
                 ErrorInfo(
                     code="WORKSPACE_MONITOR_FAILED",
-                    layer="tool",
+                    layer="budget",
                     message="Workspace could not be reliably enumerated",
                 )
             )
@@ -246,7 +252,7 @@ class DockerRunner:
         try:
             async with asyncio.timeout(timeout):
                 while not task.done():
-                    done, _ = await asyncio.wait([task], timeout=2)
+                    done, _ = await asyncio.wait([task], timeout=self.monitor_interval_seconds)
                     if done:
                         break
                     if command:

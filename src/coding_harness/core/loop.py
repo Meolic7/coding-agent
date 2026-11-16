@@ -37,7 +37,9 @@ class AgentLoop:
         self.finalizer = finalizer
 
     async def execute(self, run_id: str) -> Run:
-        run = self.store.transition(run_id, RunStatus.RUNNING, phase="model")
+        run = self.store.read_run(run_id)
+        if run.status != RunStatus.RUNNING:
+            raise ValueError("AgentLoop requires an active run controller")
         policy = PolicyContext(run_id=run_id, revision=run.policy_revision)
         pending: list[ToolCall] = []
         failures = 0

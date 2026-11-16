@@ -4,6 +4,7 @@ from typing import Protocol
 
 from coding_harness.contracts.types import (
     Decision,
+    ErrorInfo,
     Event,
     ExecutionIdentity,
     ExecutionRequest,
@@ -36,6 +37,8 @@ class PolicyEngine(Protocol):
 
 
 class Runner(Protocol):
+    @property
+    def workspace_guard_required(self) -> bool: ...
     async def prepare_execution(self, request: ExecutionRequest) -> ExecutionIdentity: ...
     async def execute(self, request: ExecutionRequest) -> ToolResult: ...
     async def result_committed(self, identity: ExecutionIdentity) -> None: ...
@@ -49,6 +52,18 @@ class ToolExecutor(Protocol):
 
 class RunFinalizer(Protocol):
     async def finalize(self, run_id: str, final_output: str) -> None: ...
+
+
+class RunPreparer(Protocol):
+    async def prepare(self, run_id: str) -> None: ...
+
+
+class RunStopHandler(Protocol):
+    async def stopped(self, run_id: str, status: RunStatus, error: ErrorInfo | None) -> None: ...
+
+
+class WorkspaceGuard(Protocol):
+    async def check(self, run_id: str, attempt_id: str, stage: str) -> None: ...
 
 
 class StateStore(Protocol):
