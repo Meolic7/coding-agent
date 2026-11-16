@@ -8,7 +8,7 @@ import re
 from typing import Protocol
 
 from coding_harness.config import SandboxConfig
-from coding_harness.contracts.errors import ExecutionUncertain, HarnessError
+from coding_harness.contracts.errors import CancellationRequested, ExecutionUncertain, HarnessError
 from coding_harness.contracts.types import (
     CancellationResult,
     ErrorInfo,
@@ -53,8 +53,16 @@ class DockerRunner:
         self.active: dict[str, asyncio.Task[DockerOutput]] = {}
         self.bindings: dict[str, tuple[str, str]] = {}
         self.monitor_interval_seconds = 2.0
+        self.cancel_requested = False
+        self.uncertain_launches = False
+        self.cancelled_attempts: set[str] = set()
+
+    def cancel_checkpoint(self) -> None:
+        if self.cancel_requested:
+            raise CancellationRequested()
 
     async def prepare_execution(self, request: ExecutionRequest) -> ExecutionIdentity:
+        self.cancel_checkpoint()
         if request.run_id != self.run_id or request.attempt_id in self.identities:
             raise ExecutionUncertain("Duplicate or foreign execution attempt")
         if request.action.tool_name == "run_command":
@@ -81,10 +89,12 @@ class DockerRunner:
                 )
             ) from exc
         await self.verify_volume()
+        self.cancel_checkpoint()
         try:
             output = await self.client.call(plan.argv[1:])
         except BaseException as exc:
             # The deterministic name and persisted PREPARED attempt allow later reconciliation.
+            self.uncertain_launches = True
             raise ExecutionUncertain("Docker create result is uncertain") from exc
         container_id = output.stdout.decode("ascii", errors="ignore").strip()
         if (
@@ -92,6 +102,7 @@ class DockerRunner:
             or output.truncated
             or re.fullmatch(r"[a-f0-9]{64}", container_id) is None
         ):
+            self.uncertain_launches = True
             raise ExecutionUncertain("Docker create did not confirm an execution identity")
         identity = ExecutionIdentity(
             backend="docker",
@@ -102,7 +113,12 @@ class DockerRunner:
         )
         self.identities[request.attempt_id] = identity
         self.bindings[request.attempt_id] = (request.tool_call_id, request.action.arguments_hash)
-        await self._inspect(identity)
+        try:
+            await self._inspect(identity)
+        except BaseException:
+            self.uncertain_launches = True
+            raise
+        self.cancel_checkpoint()
         return identity
 
     async def verify_volume(self) -> None:
@@ -158,10 +174,21 @@ class DockerRunner:
         if state.get("Running") is True or state.get("Paused") is True:
             await self.client.call(["kill", identity.execution_id], timeout_seconds=10, limit=4096)
         state = await self._inspect(identity)
-        return state.get("Running") is False and state.get("Paused", False) is False
+        return (
+            state.get("Running") is False
+            and state.get("Paused") is False
+            and state.get("Status") in {"created", "exited", "dead"}
+        )
 
     async def cancel(self, identity: ExecutionIdentity) -> CancellationResult:
         try:
+            state = await self._inspect(identity)
+            if state.get("Running") is True or state.get("Paused") is True:
+                if self.cancel_requested:
+                    self.cancelled_attempts.add(identity.attempt_id)
+                await self.client.call(
+                    ["stop", "--time", "2", identity.execution_id], timeout_seconds=10, limit=4096
+                )
             if not await self._stop(identity):
                 raise ExecutionUncertain("Container still active")
             task = self.active.get(identity.attempt_id)
@@ -218,6 +245,7 @@ class DockerRunner:
             ) from exc
 
     async def execute(self, request: ExecutionRequest) -> ToolResult:
+        self.cancel_checkpoint()
         identity = self.identities.get(request.attempt_id)
         if identity is None or request.run_id != self.run_id:
             raise ExecutionUncertain("Execution was not prepared")
@@ -231,6 +259,7 @@ class DockerRunner:
         state = await self._inspect(identity)
         if state.get("Status") != "created":
             raise ExecutionUncertain("Refusing to replay an existing execution")
+        self.cancel_checkpoint()
         command = request.action.tool_name == "run_command"
         timeout = (
             min(
@@ -252,6 +281,12 @@ class DockerRunner:
         try:
             async with asyncio.timeout(timeout):
                 while not task.done():
+                    if self.cancel_requested:
+                        cancellation = await self.cancel(identity)
+                        if not cancellation.stopped:
+                            self.uncertain_launches = True
+                            raise ExecutionUncertain("Cancellation could not settle the start RPC")
+                        break
                     done, _ = await asyncio.wait([task], timeout=self.monitor_interval_seconds)
                     if done:
                         break
@@ -263,6 +298,7 @@ class DockerRunner:
         except (TimeoutError, HarnessError) as exc:
             cancellation = await self.cancel(identity)
             if not cancellation.stopped:
+                self.uncertain_launches = True
                 raise ExecutionUncertain("Timed execution could not be reconciled") from exc
             error = (
                 exc.error
@@ -273,6 +309,7 @@ class DockerRunner:
             )
             output = task.result()
         except BaseException as exc:
+            self.uncertain_launches = True
             cancellation = await asyncio.shield(self.cancel(identity))
             if not cancellation.stopped:
                 # Reap any local client; this does not claim the remote execution stopped.
@@ -287,6 +324,9 @@ class DockerRunner:
         code = state.get("ExitCode")
         if type(code) is not int:
             raise ExecutionUncertain("Container exit code was not confirmed")
+        cancelled = request.attempt_id in self.cancelled_attempts
+        if cancelled:
+            error = CancellationRequested().error
         refs = [
             self.artifacts.save(kind, raw)
             for kind, raw in (("stdout", output.stdout), ("stderr", output.stderr))
@@ -308,7 +348,11 @@ class DockerRunner:
                 )
         return ToolResult(
             tool_call_id=request.tool_call_id,
-            status="succeeded" if code == 0 and error is None else "failed",
+            status="cancelled"
+            if cancelled
+            else "succeeded"
+            if code == 0 and error is None
+            else "failed",
             exit_code=code,
             stdout_preview=output.stdout[:16384].decode("utf-8", errors="replace"),
             stderr_preview=output.stderr[:16384].decode("utf-8", errors="replace"),
@@ -325,6 +369,7 @@ class DockerRunner:
         if output.returncode:
             raise ExecutionUncertain("Stopped container removal failed")
         del self.identities[identity.attempt_id]
+        self.cancelled_attempts.discard(identity.attempt_id)
         self.bindings.pop(identity.attempt_id, None)
 
     async def ensure_quiescent(self) -> None:

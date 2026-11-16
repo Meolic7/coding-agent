@@ -6,9 +6,15 @@ import asyncio
 import json
 from pathlib import Path
 
-from coding_harness.contracts.errors import ExecutionUncertain, HarnessError
+from coding_harness.contracts.errors import CancellationRequested, ExecutionUncertain, HarnessError
 from coding_harness.contracts.interfaces import StateStore
-from coding_harness.contracts.types import ErrorInfo, ExecutionRequest, RunStatus, new_id
+from coding_harness.contracts.types import (
+    ErrorInfo,
+    ExecutionRequest,
+    RunCancellation,
+    RunStatus,
+    new_id,
+)
 from coding_harness.runtime.docker_plan import create_plan
 from coding_harness.runtime.docker_runner import DockerRunner
 from coding_harness.runtime.workspace_jobs import run_job
@@ -22,6 +28,9 @@ class DockerWorkspace:
         self.root = state_root / "runs" / runner.run_id
         self.volume_name = f"harness-{runner.run_id}"
         self.ready = False
+        self.cancel_requested = False
+        self.control_uncertain = False
+        self.volume_created = False
         self.exporter = DockerRunner(
             runner.config,
             runner.report,
@@ -31,7 +40,15 @@ class DockerWorkspace:
             readonly=True,
         )
 
+    def cancel_checkpoint(self) -> None:
+        if self.cancel_requested or self.store.read_run(self.runner.run_id).cancel_requested:
+            self.cancel_requested = self.runner.cancel_requested = (
+                self.exporter.cancel_requested
+            ) = True
+            raise CancellationRequested()
+
     async def prepare(self, project: Path) -> None:
+        self.cancel_checkpoint()
         # Validate the strict sandbox before reading the selected project or creating resources.
         request = self._helper_request(
             ["python", "-I", "-m", "coding_harness.runtime.sandbox_worker", "measure"]
@@ -56,7 +73,9 @@ class DockerWorkspace:
             },
         )
         snapshot = await run_job("snapshot", project, self.root / "snapshot")
+        self.cancel_checkpoint()
         await run_job("archive", self.root / "snapshot", self.root / "import.tar")
+        self.cancel_checkpoint()
         existing = await self.runner.client.call(
             [
                 "volume",
@@ -69,7 +88,10 @@ class DockerWorkspace:
             limit=4096,
         )
         if existing.returncode or existing.truncated or existing.stdout.strip():
+            self.control_uncertain = True
             raise ExecutionUncertain("Task volume is existing or could not be inspected")
+        self.cancel_checkpoint()
+        self.control_uncertain = True
         created = await self.runner.client.call(
             [
                 "volume",
@@ -85,13 +107,21 @@ class DockerWorkspace:
         if created.returncode or created.stdout.decode().strip() != self.volume_name:
             raise ExecutionUncertain("Task volume creation was not confirmed")
         await self._verify_volume()
+        self.volume_created = True
+        self.control_uncertain = False
+        self.cancel_checkpoint()
         identity = await self.runner.prepare_execution(request)
         self.store.event(self.runner.run_id, "workspace.execution_created", identity.model_dump())
+        self.cancel_checkpoint()
+        self.control_uncertain = True
         await self.runner.client.copy_in(
             ["cp", "--archive", "-", f"{identity.execution_id}:/workspace"],
             self.root / "import.tar",
         )
+        self.control_uncertain = False
+        self.cancel_checkpoint()
         measurement = await self.runner.execute(request)
+        self.cancel_checkpoint()
         if measurement.status != "succeeded":
             raise WorkspaceError("WORKSPACE_INITIALIZATION_FAILED")
         self.store.event(
@@ -141,6 +171,7 @@ class DockerWorkspace:
             raise ExecutionUncertain("Task volume ownership could not be verified") from exc
 
     async def export(self) -> dict[str, object]:
+        self.cancel_checkpoint()
         if not self.ready:
             raise WorkspaceError("WORKSPACE_NOT_READY")
         await self.runner.ensure_quiescent()
@@ -162,13 +193,16 @@ class DockerWorkspace:
         await self.runner.client.copy_out(
             ["cp", f"{identity.execution_id}:/workspace/.", "-"], archive
         )
+        self.cancel_checkpoint()
         result = await run_job("export", archive, self.root / "snapshot", self.root / "changes")
+        self.cancel_checkpoint()
         self.store.event(self.runner.run_id, "workspace.exported", result)
         await readonly.result_committed(identity)
         archive.unlink()
         return result
 
     async def check(self, run_id: str, attempt_id: str, stage: str) -> None:
+        self.cancel_checkpoint()
         if run_id != self.runner.run_id or not self.ready or stage not in {"before", "after"}:
             raise ExecutionUncertain("Workspace monitor binding or readiness is unknown")
         request = self._helper_request(
@@ -186,6 +220,7 @@ class DockerWorkspace:
         identity = await self.exporter.prepare_execution(request)
         self.store.event(run_id, "workspace.execution_created", identity.model_dump())
         result = await self.exporter.execute(request)
+        self.cancel_checkpoint()
         try:
             measurement = json.loads(result.stdout_preview)
             if (
@@ -270,7 +305,7 @@ class DockerWorkspace:
             self.store.event(
                 run_id, "artifact.created", {"artifact_id": reference, "kind": "run-summary"}
             )
-        except (ExecutionUncertain, asyncio.CancelledError):
+        except (ExecutionUncertain, CancellationRequested, asyncio.CancelledError):
             raise
         except Exception as exc:
             raise HarnessError(
@@ -310,4 +345,71 @@ class DockerWorkspace:
         reference = self.runner.artifacts.save("run-summary", json.dumps(record).encode())
         self.store.event(
             run_id, "artifact.created", {"artifact_id": reference, "kind": "run-summary"}
+        )
+
+    async def request_cancel(self, run_id: str) -> None:
+        if run_id != self.runner.run_id or not self.store.read_run(run_id).cancel_requested:
+            raise ValueError("Cancellation requires the bound durable request")
+        self.cancel_requested = self.runner.cancel_requested = self.exporter.cancel_requested = True
+        for manager in (self.runner, self.exporter):
+            for identity in list(manager.identities.values()):
+                await manager.cancel(identity)
+
+    async def confirm_cancel(self, run_id: str) -> RunCancellation:
+        if run_id != self.runner.run_id or not self.store.read_run(run_id).cancel_requested:
+            raise ValueError("Cancellation requires the bound durable request")
+        managers = (self.runner, self.exporter)
+        blockers = []
+        observations = []
+        if self.control_uncertain or any(manager.uncertain_launches for manager in managers):
+            blockers.append("CONTROL_RPC_OUTCOME_UNKNOWN")
+        if any(manager.active for manager in managers):
+            blockers.append("EXECUTION_RPC_PENDING")
+        for manager in managers:
+            for identity in list(manager.identities.values()):
+                observations.append(await manager.cancel(identity))
+        if any(not observation.stopped for observation in observations):
+            blockers.append("EXECUTION_STOP_UNCONFIRMED")
+        retained = self.volume_created or self.ready or bool(observations)
+        if self.volume_created or self.ready:
+            try:
+                await self._verify_volume()
+            except Exception:
+                blockers.append("WORKSPACE_OWNERSHIP_UNCONFIRMED")
+        if retained:
+            try:
+                inventory = await self.runner.client.call(
+                    [
+                        "ps",
+                        "--all",
+                        "--no-trunc",
+                        "--filter",
+                        "label=com.coding-harness.managed=true",
+                        "--filter",
+                        f"label=com.coding-harness.run={run_id}",
+                        "--format",
+                        "{{.ID}}",
+                    ],
+                    limit=65536,
+                )
+                if inventory.returncode or inventory.truncated:
+                    raise ValueError("Incomplete run inventory")
+                ids = set(inventory.stdout.decode("ascii").split())
+                known = {
+                    identity.execution_id
+                    for manager in managers
+                    for identity in manager.identities.values()
+                }
+                if ids - known:
+                    blockers.append("UNRECORDED_EXECUTION_RESOURCE")
+            except Exception:
+                blockers.append("RUN_INVENTORY_UNAVAILABLE")
+        return RunCancellation(
+            run_id=run_id,
+            stopped=not blockers,
+            executions=observations,
+            blockers=blockers,
+            cleanup_status="INCOMPLETE"
+            if blockers
+            else ("WORKSPACE_RETAINED" if retained else "NOT_REQUIRED"),
         )

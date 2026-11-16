@@ -5,7 +5,7 @@ import sqlite3
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Never
 
 import typer
 from filelock import Timeout
@@ -14,7 +14,13 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from coding_harness import __version__
-from coding_harness.bootstrap import DemoScenario, build_demo, build_docker_run, build_recovery
+from coding_harness.bootstrap import (
+    DemoScenario,
+    build_cancellation,
+    build_demo,
+    build_docker_run,
+    build_recovery,
+)
 from coding_harness.config import Config, load_config
 from coding_harness.contracts.errors import ApprovalRejected, RecoveryNotAllowed
 from coding_harness.contracts.types import Budget, RunStatus, content_hash
@@ -30,6 +36,7 @@ _EXIT = {
     RunStatus.BUDGET_EXCEEDED: 5,
     RunStatus.RECOVERY_REQUIRED: 6,
     RunStatus.FAILED: 7,
+    RunStatus.CANCELLED: 130,
 }
 
 
@@ -45,6 +52,19 @@ def safe_text(value: str) -> str:
 def output(value: object, *, as_json: bool) -> None:
     encoded = json.dumps(value, ensure_ascii=True, indent=None if as_json else 2)
     typer.echo(encoded)
+
+
+def interrupted_controller(as_json: bool, run_id: str | None = None) -> Never:
+    output(
+        {
+            "status": "CONTROLLER_INTERRUPTED",
+            "run_id": run_id,
+            "error_code": "STOP_NOT_CONFIRMED",
+            "cancellation_confirmed": False,
+        },
+        as_json=as_json,
+    )
+    raise typer.Exit(6) from None
 
 
 @dataclass(frozen=True)
@@ -112,6 +132,7 @@ def demo(
             "SIMULATED: in-memory files and preset command results; no project code runs."
         )
     store: SQLiteStore | None = None
+    current_run_id: str | None = None
     try:
         store = SQLiteStore(settings.state_dir / "state.sqlite3")
         application, _ = build_demo(
@@ -127,11 +148,14 @@ def demo(
             budget,
             content_hash(f"scripted-v1:{scenario}:{config.revision}"),
         )
+        current_run_id = run.run_id
         summary = asyncio.run(application.execute(run.run_id))
         if not as_json:
             console.print()
         output(summary.model_dump(mode="json"), as_json=as_json)
         raise typer.Exit(_EXIT.get(summary.run.status, 6))
+    except KeyboardInterrupt:
+        interrupted_controller(as_json, current_run_id)
     except Timeout:
         console.print("Run already has an active controller.")
         raise typer.Exit(6) from None
@@ -195,6 +219,64 @@ def trace(
         raise typer.Exit(2) from None
     except (sqlite3.Error, OSError, ValueError):
         console.print("State is unavailable or has an unsupported schema.")
+        raise typer.Exit(6) from None
+    finally:
+        if store is not None:
+            store.close()
+
+
+@app.command()
+def cancel(
+    ctx: typer.Context,
+    run_id: str,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Persist a cancel request, then coordinate only when the run controller lock is available."""
+    settings = options(ctx)
+    database = settings.state_dir / "state.sqlite3"
+    store: SQLiteStore | None = None
+    try:
+        if not database.is_file():
+            raise KeyError(run_id)
+        store = SQLiteStore(database)
+        run = asyncio.run(build_cancellation(settings.state_dir, store).cancel(run_id))
+        confirmed = run.status == RunStatus.CANCELLED
+        output(
+            {"run": run.model_dump(mode="json"), "cancellation_confirmed": confirmed},
+            as_json=as_json,
+        )
+        raise typer.Exit(
+            130 if confirmed else 6 if run.status == RunStatus.RECOVERY_REQUIRED else 0
+        )
+    except KeyboardInterrupt:
+        interrupted_controller(as_json, run_id)
+    except Timeout:
+        assert store is not None
+        try:
+            pending = store.read_run(run_id).model_dump(mode="json")
+        except (sqlite3.Error, OSError, ValueError, KeyError):
+            output(
+                {"status": "RECOVERY_REQUIRED", "error_code": "CONTROL_STATE_UNAVAILABLE"},
+                as_json=as_json,
+            )
+            raise typer.Exit(6) from None
+        output(
+            {
+                "status": "CANCEL_PENDING",
+                "cancellation_confirmed": False,
+                "run": pending,
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    except KeyError:
+        output({"status": "INVALID_INPUT", "error_code": "RUN_NOT_FOUND"}, as_json=as_json)
+        raise typer.Exit(2) from None
+    except (sqlite3.Error, OSError, ValueError):
+        output(
+            {"status": "RECOVERY_REQUIRED", "error_code": "CONTROL_STATE_UNAVAILABLE"},
+            as_json=as_json,
+        )
         raise typer.Exit(6) from None
     finally:
         if store is not None:
@@ -300,6 +382,8 @@ def resume(
             as_json=as_json,
         )
         raise typer.Exit(6)
+    except KeyboardInterrupt:
+        interrupted_controller(as_json, run_id)
     except KeyError:
         output({"status": "INVALID_INPUT", "error_code": "RUN_NOT_FOUND"}, as_json=as_json)
         raise typer.Exit(2) from None
@@ -388,6 +472,7 @@ def run(
         )
         raise typer.Exit(2) from None
     store: SQLiteStore | None = None
+    current_run_id: str | None = None
     try:
         store = SQLiteStore(settings.state_dir / "state.sqlite3")
         application, created, workspace = build_docker_run(
@@ -400,6 +485,7 @@ def run(
             store,
             report,
         )
+        current_run_id = created.run_id
         summary = asyncio.run(application.execute(created.run_id))
         artifacts = {}
         if any(event.kind == "workspace.exported" for event in store.events(created.run_id)):
@@ -409,6 +495,8 @@ def run(
             }
         output({**summary.model_dump(mode="json"), "artifacts": artifacts}, as_json=as_json)
         raise typer.Exit(_EXIT.get(summary.run.status, 6))
+    except KeyboardInterrupt:
+        interrupted_controller(as_json, current_run_id)
     except Timeout:
         output({"status": "RECOVERY_REQUIRED", "error_code": "RUN_LOCK_BUSY"}, as_json=as_json)
         raise typer.Exit(6) from None

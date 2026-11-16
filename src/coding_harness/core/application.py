@@ -1,11 +1,12 @@
 import asyncio
 from typing import Literal
 
-from coding_harness.contracts.errors import ExecutionUncertain, HarnessError
+from coding_harness.contracts.errors import CancellationRequested, ExecutionUncertain, HarnessError
 from coding_harness.contracts.interfaces import (
     ContextManager,
     LockFactory,
     ModelProvider,
+    RunCanceller,
     RunFinalizer,
     RunPreparer,
     RunStopHandler,
@@ -18,6 +19,7 @@ from coding_harness.contracts.types import (
     ErrorInfo,
     Message,
     Run,
+    RunCancellation,
     RunStatus,
     RunSummary,
     Session,
@@ -39,11 +41,14 @@ class Application:
         finalizer: RunFinalizer | None = None,
         preparer: RunPreparer | None = None,
         stop_handler: RunStopHandler | None = None,
+        canceller: RunCanceller | None = None,
     ) -> None:
         self.store, self.lock_factory = store, lock_factory
         self.loop = AgentLoop(model, context, tools, store, sink, finalizer)
         self.preparer = preparer
         self.stop_handler = stop_handler
+        self.canceller = canceller
+        self.cancel_monitor_failed = False
 
     def create_demo(self, task: str, budget: Budget, model_hash: str) -> Run:
         return self.initialize_run(
@@ -75,44 +80,58 @@ class Application:
 
     async def execute(self, run_id: str) -> RunSummary:
         with self.lock_factory(run_id):
+            initial = self.store.read_run(run_id)
+            if initial.status == RunStatus.CREATED and initial.cancel_requested:
+                unexpected = bool(self.store.attempts(run_id)) or any(
+                    event.kind.startswith("workspace.") or event.kind == "run.started"
+                    for event in self.store.events(run_id)
+                )
+                self.store.record_cancel(
+                    RunCancellation(
+                        run_id=run_id,
+                        stopped=not unexpected,
+                        cleanup_status="INCOMPLETE" if unexpected else "NOT_REQUIRED",
+                        blockers=["UNEXPECTED_RESOURCE_RECORDS"] if unexpected else [],
+                    )
+                )
+                return self.summary(run_id)
             self.store.transition(
                 run_id,
                 RunStatus.RUNNING,
                 phase="preparing" if self.preparer is not None else "model",
             )
-            if self.preparer is not None:
-                try:
-                    async with asyncio.timeout(120):
-                        await self.preparer.prepare(run_id)
-                except HarnessError as exc:
-                    self.store.transition(
-                        run_id, RunStatus.FAILED, phase="preparing", error=exc.error
-                    )
-                    return self.summary(run_id)
-                except (Exception, asyncio.CancelledError) as exc:
-                    code = (
-                        "PREPARATION_UNCERTAIN"
-                        if isinstance(
-                            exc, (ExecutionUncertain, asyncio.CancelledError, TimeoutError)
-                        )
-                        else "PREPARATION_FAILED"
-                    )
-                    self.store.transition(
-                        run_id,
-                        RunStatus.RECOVERY_REQUIRED,
-                        phase="preparing",
-                        error=ErrorInfo(
-                            code=code,
-                            layer="environment",
-                            message="Inspect preparation before retrying",
-                        ),
-                    )
-                    return self.summary(run_id)
-            await self.loop.execute(run_id)
+            self.cancel_monitor_failed = False
+            controller = asyncio.create_task(self._execute_steps(run_id))
+            monitor = asyncio.create_task(self._watch_cancel(run_id, controller))
+            try:
+                await controller
+                current = self.store.read_run(run_id)
+                if current.cancel_requested and current.status in {
+                    RunStatus.RUNNING,
+                    RunStatus.RECOVERY_REQUIRED,
+                }:
+                    try:
+                        async with asyncio.timeout(30):
+                            await asyncio.shield(monitor)
+                    except TimeoutError:
+                        self.cancel_monitor_failed = True
+                        monitor.cancel()
+                        await asyncio.gather(monitor, return_exceptions=True)
+                    report = await self._coordinate_cancel(run_id)
+                    if report.run_id != run_id:
+                        raise ValueError("Cancellation report binding mismatch")
+                    self.store.record_cancel(report)
+            finally:
+                monitor.cancel()
+                await asyncio.gather(monitor, return_exceptions=True)
+                if not controller.done():
+                    controller.cancel()
+                    await asyncio.gather(controller, return_exceptions=True)
             stopped = self.store.read_run(run_id)
             if self.stop_handler is not None and stopped.status not in {
                 RunStatus.COMPLETED,
                 RunStatus.RECOVERY_REQUIRED,
+                RunStatus.CANCELLED,
             }:
                 try:
                     await self.stop_handler.stopped(run_id, stopped.status, stopped.error)
@@ -121,6 +140,76 @@ class Application:
                         run_id, "artifact.export_failed", {"reason": "STOPPED_ARTIFACTS_FAILED"}
                     )
         return self.summary(run_id)
+
+    async def _execute_steps(self, run_id: str) -> None:
+        if self.preparer is not None:
+            try:
+                async with asyncio.timeout(120):
+                    await self.preparer.prepare(run_id)
+            except CancellationRequested as exc:
+                self.store.transition(
+                    run_id, RunStatus.RECOVERY_REQUIRED, phase="preparing", error=exc.error
+                )
+                return
+            except HarnessError as exc:
+                self.store.transition(run_id, RunStatus.FAILED, phase="preparing", error=exc.error)
+                return
+            except (Exception, asyncio.CancelledError) as exc:
+                code = (
+                    "PREPARATION_UNCERTAIN"
+                    if isinstance(exc, (ExecutionUncertain, asyncio.CancelledError, TimeoutError))
+                    else "PREPARATION_FAILED"
+                )
+                self.store.transition(
+                    run_id,
+                    RunStatus.RECOVERY_REQUIRED,
+                    phase="preparing",
+                    error=ErrorInfo(
+                        code=code,
+                        layer="environment",
+                        message="Inspect preparation before retrying",
+                    ),
+                )
+                return
+        await self.loop.execute(run_id)
+
+    async def _watch_cancel(self, run_id: str, controller: asyncio.Task[None]) -> None:
+        try:
+            while not controller.done():
+                run = self.store.read_run(run_id)
+                if run.cancel_requested:
+                    if run.phase == "model":
+                        controller.cancel()
+                    if self.canceller is not None:
+                        await self.canceller.request_cancel(run_id)
+                    return
+                await asyncio.sleep(0.05)
+        except Exception:
+            self.cancel_monitor_failed = True
+            controller.cancel()
+
+    async def _coordinate_cancel(self, run_id: str) -> RunCancellation:
+        try:
+            if self.cancel_monitor_failed:
+                raise ExecutionUncertain("Cancellation monitor failed")
+            async with asyncio.timeout(30):
+                if self.canceller is not None:
+                    await self.canceller.request_cancel(run_id)
+                    return await self.canceller.confirm_cancel(run_id)
+                if self.store.read_run(run_id).execution_mode == "simulated":
+                    return RunCancellation(
+                        run_id=run_id,
+                        stopped=True,
+                        cleanup_status="NOT_REQUIRED",
+                    )
+        except (Exception, asyncio.CancelledError):
+            pass
+        return RunCancellation(
+            run_id=run_id,
+            stopped=False,
+            cleanup_status="INCOMPLETE",
+            blockers=["EXECUTION_STOP_OR_RPC_UNCONFIRMED"],
+        )
 
     def summary(self, run_id: str) -> RunSummary:
         run = self.store.read_run(run_id)

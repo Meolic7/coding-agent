@@ -8,14 +8,14 @@ Docker、供应商 SDK、Rich、Typer 或文件锁实现。
 | --- | --- |
 | contracts | Pydantic strict + extra=forbid 数据契约、Protocol、类型化错误 |
 | models | ScriptedModel 按轮次回放事件；显式有界 JSON 脚本，不访问网络 |
-| core | 单 Agent 顺序循环、流组装、预算、Application 与保守 RecoveryCoordinator |
+| core | 顺序循环、流组装、预算、Application、取消监测、Cancellation/RecoveryCoordinator |
 | context | 完整历史视图；发起模型请求前验证 call/result 配对，无压缩 |
 | tools | 五种工具 schema、路径规范化、统一 Gateway |
 | policy | workspace / readonly ALLOW/DENY；通用 ASK 审批的参数/候选/基线/revision/有效期与一次性绑定 |
 | state | SQLite schema 2：会话、run、消息、usage、attempt/执行身份、审批、事件、锁和有界 artifacts |
 | testing | InMemoryRunner；仅测试与显式 simulated 演示使用 |
 | runtime | DockerRunner、worker、任务卷、有界传输、快照/归档、监测、finalizer、DockerReconciler |
-| cli | help/version/doctor/demo/status/trace/run/resume/approvals/approve；run 为严格 Docker 脚本流 |
+| cli | help/version/doctor/demo/status/trace/run/resume/cancel/approvals/approve；run 为 Docker 脚本流 |
 
 模型流完整结束后才解析工具参数，不执行残缺调用。每轮最多 64 KiB 可见文本/参数和
 10,000 个事件；JSON 重复字段、非有限数、缺少终止事件、截断/未知终止原因均拒绝。
@@ -49,3 +49,8 @@ DockerReconciler 查询已有实体并停止已核对归属的活动容器。观
 ApprovalService 只提供通用操作契约，不调用 Runner 或宿主文件系统。请求先验证最终动作/
 策略绑定，决定与一次性消费由 SQLite 事务绑定事件。消费通过 run/operation 查受控记录，
 不根据模型声称的 approval ID 放行。真实 apply 的文件状态重验、消费与应用意图日志由 M5 联调。
+
+取消请求可独立写 DB。Application 在持锁期间启动独立异步监测，模型等待可中止，工具与
+准备阶段的 RPC 先协调；RunCanceller 只在所有已知启动请求与执行实体停止后确认。SQLite
+对模型/工具开始意图和完成提交再次检查取消，已结束 run 不改写终态。跨进程接管的旧 RPC
+保守记为不确定；cleanup 独立于 CANCELLED。新 JSON 字段有默认值，SQL schema 仍为 2。

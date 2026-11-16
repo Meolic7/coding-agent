@@ -37,6 +37,7 @@ class RunStatus(StrEnum):
     FAILED = "FAILED"
     BUDGET_EXCEEDED = "BUDGET_EXCEEDED"
     RECOVERY_REQUIRED = "RECOVERY_REQUIRED"
+    CANCELLED = "CANCELLED"
 
 
 class StopReason(StrEnum):
@@ -85,6 +86,10 @@ class Run(Contract):
     status: RunStatus = RunStatus.CREATED
     phase: str = "created"
     execution_mode: Literal["simulated", "docker"]
+    cancel_requested: bool = False
+    cleanup_status: Literal["NOT_RECORDED", "NOT_REQUIRED", "WORKSPACE_RETAINED", "INCOMPLETE"] = (
+        "NOT_RECORDED"
+    )
     policy_revision: str = "m0-workspace-v1"
     model_config_hash: str
     budget: Budget
@@ -104,7 +109,7 @@ class ToolCall(Contract):
 
 class ToolResult(Contract):
     tool_call_id: str
-    status: Literal["succeeded", "failed", "denied", "not_executed"]
+    status: Literal["succeeded", "failed", "denied", "not_executed", "cancelled"]
     exit_code: int | None = None
     stdout_preview: str = ""
     stderr_preview: str = ""
@@ -209,7 +214,14 @@ class ToolAttempt(Contract):
     action: ProposedAction
     decision: Decision
     status: Literal[
-        "PREPARED", "STARTED", "SUCCEEDED", "FAILED", "DENIED", "NOT_EXECUTED", "UNKNOWN"
+        "PREPARED",
+        "STARTED",
+        "SUCCEEDED",
+        "FAILED",
+        "DENIED",
+        "NOT_EXECUTED",
+        "UNKNOWN",
+        "CANCELLED",
     ]
     result: ToolResult | None = None
     execution_identity: ExecutionIdentity | None = None
@@ -305,6 +317,14 @@ class CancellationResult(Contract):
     execution_id: str
     stopped: bool
     reason: str
+
+
+class RunCancellation(Contract):
+    run_id: str
+    stopped: bool
+    executions: list[CancellationResult] = Field(default_factory=list)
+    blockers: list[str] = Field(default_factory=list)
+    cleanup_status: Literal["NOT_REQUIRED", "WORKSPACE_RETAINED", "INCOMPLETE"]
 
 
 ToolAttempt.model_rebuild()

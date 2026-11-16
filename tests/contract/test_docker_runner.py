@@ -135,7 +135,7 @@ class FakeDocker:
             else:
                 output = b"preset output"
             return DockerOutput(0, output, b"preset stderr")
-        if operation == "kill":
+        if operation in {"kill", "stop"}:
             if not self.fail_stop:
                 self.status, self.exit_code = "exited", 137
                 self.stop_event.set()
@@ -147,6 +147,10 @@ class FakeDocker:
             return DockerOutput(0, b"", b"")
         if operation == "exec":
             return self.exec_result
+        if operation == "ps":
+            return DockerOutput(
+                0, CONTAINER.encode() if self.attempt_id and self.status != "removed" else b"", b""
+            )
         raise AssertionError(arguments)
 
 
@@ -278,7 +282,7 @@ async def test_timeout_confirms_container_stop_and_start_rpc(tmp_path):
     await runner.prepare_execution(request)
     result = await runner.execute(request)
     assert result.error.code == "COMMAND_TIMEOUT" and transport.status == "exited"
-    assert any(args[0] == "kill" for args in transport.calls)
+    assert any(args[0] in {"stop", "kill"} for args in transport.calls)
 
 
 async def test_owner_mismatch_does_not_kill_foreign_container(tmp_path):
@@ -296,6 +300,35 @@ async def test_failed_stop_is_never_reported_as_cancelled(tmp_path):
     identity = await runner.prepare_execution(execution(run_id))
     transport.status, transport.fail_stop = "running", True
     assert not (await runner.cancel(identity)).stopped
+
+
+async def test_graceful_stop_failure_uses_kill_and_verifies_exit(tmp_path):
+    run_id = new_id("run")
+    runner, transport = build_runner(tmp_path, run_id)
+    identity = await runner.prepare_execution(execution(run_id))
+    transport.status = "running"
+    call = transport.call
+
+    async def ignore_grace(arguments, **kwargs):
+        if arguments[0] == "stop":
+            transport.calls.append(arguments)
+            return DockerOutput(1, b"", b"synthetic graceful stop failure")
+        return await call(arguments, **kwargs)
+
+    transport.call = ignore_grace
+    result = await runner.cancel(identity)
+    assert result.stopped and transport.status == "exited"
+    operations = [args[0] for args in transport.calls]
+    assert operations.index("stop") < operations.index("kill")
+
+
+async def test_nonrunning_but_restarting_state_is_not_a_stop_confirmation(tmp_path):
+    run_id = new_id("run")
+    runner, transport = build_runner(tmp_path, run_id)
+    identity = await runner.prepare_execution(execution(run_id))
+    transport.status = "restarting"
+    result = await runner.cancel(identity)
+    assert not result.stopped
 
 
 async def test_controller_interruption_stops_container_and_preserves_attempt(tmp_path):
@@ -357,4 +390,4 @@ async def test_running_command_is_stopped_when_soft_monitor_detects_oversize_wor
     assert result.error.layer == "budget"
     assert transport.status == "exited"
     assert any(args[0] == "exec" for args in transport.calls)
-    assert any(args[0] == "kill" for args in transport.calls)
+    assert any(args[0] in {"stop", "kill"} for args in transport.calls)

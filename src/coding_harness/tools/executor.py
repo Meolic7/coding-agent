@@ -1,6 +1,6 @@
 from pydantic import ValidationError
 
-from coding_harness.contracts.errors import ExecutionUncertain, HarnessError
+from coding_harness.contracts.errors import CancellationRequested, ExecutionUncertain, HarnessError
 from coding_harness.contracts.interfaces import PolicyEngine, Runner, StateStore, WorkspaceGuard
 from coding_harness.contracts.types import (
     Decision,
@@ -113,9 +113,24 @@ class Gateway:
                 return result
             if action_hash(action.tool_name, action.arguments) != action.arguments_hash:
                 raise ExecutionUncertain("Tool arguments changed after policy evaluation")
-            self.store.start_attempt(attempt_id, identity)
+            try:
+                self.store.start_attempt(attempt_id, identity)
+            except CancellationRequested as exc:
+                result = ToolResult(
+                    tool_call_id=call.tool_call_id,
+                    status="not_executed",
+                    error=exc.error,
+                )
+                self.store.finish_attempt(attempt_id, result)
+                raise
             try:
                 result = await self.runner.execute(request)
+            except CancellationRequested as exc:
+                result = ToolResult(
+                    tool_call_id=call.tool_call_id,
+                    status="not_executed",
+                    error=exc.error,
+                )
             except HarnessError as exc:
                 result = ToolResult(
                     tool_call_id=call.tool_call_id, status="failed", error=exc.error
@@ -161,6 +176,10 @@ class Gateway:
             ToolResult(
                 tool_call_id=call.tool_call_id,
                 status="not_executed",
-                error=ErrorInfo(code=reason, message="Call was not scheduled", layer="budget"),
+                error=ErrorInfo(
+                    code=reason,
+                    message="Call was not scheduled",
+                    layer="state" if reason == "CANCEL_REQUESTED" else "budget",
+                ),
             ),
         )

@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from coding_harness.contracts.errors import ApprovalRejected
+from coding_harness.contracts.errors import ApprovalRejected, CancellationRequested
 from coding_harness.contracts.types import (
     Approval,
     ApprovalBinding,
@@ -17,6 +17,7 @@ from coding_harness.contracts.types import (
     Message,
     RecoveryReport,
     Run,
+    RunCancellation,
     RunStatus,
     Session,
     ToolAttempt,
@@ -187,6 +188,8 @@ class SQLiteStore:
             )
             if not valid or set(updates) - {"phase", "error", "final_output"}:
                 raise ValueError("Illegal run transition")
+            if status == RunStatus.COMPLETED and old.cancel_requested:
+                raise CancellationRequested()
             new = Run.model_validate({**old.model_dump(), **updates, "status": status})
             self._save_run(new)
             self._event(
@@ -260,6 +263,7 @@ class SQLiteStore:
             self.db.execute(
                 "INSERT INTO usages(run_id, data) VALUES(?, ?)", (run_id, usage.model_dump_json())
             )
+
             self._save_run(run.model_copy(update={"model_turns": run.model_turns + 1}))
             self._event(
                 run_id,
@@ -270,6 +274,15 @@ class SQLiteStore:
                     "usage": usage.model_dump(),
                 },
             )
+
+    def start_model(self, run_id: str, turn_id: str) -> None:
+        with self.transaction():
+            run = self.read_run(run_id)
+            if run.status != RunStatus.RUNNING:
+                raise ValueError("Inactive model controller")
+            if run.cancel_requested:
+                raise CancellationRequested()
+            self._event(run_id, "model.started", {"model_turn_id": turn_id})
 
     def usages(self, run_id: str) -> list[Usage]:
         return [
@@ -292,6 +305,8 @@ class SQLiteStore:
             run = self.read_run(attempt.run_id)
             if run.status != RunStatus.RUNNING:
                 raise ValueError("Cannot schedule tool for inactive run")
+            if run.cancel_requested and attempt.status != "NOT_EXECUTED":
+                raise CancellationRequested()
             self.db.execute(
                 "INSERT INTO tool_attempts(attempt_id, run_id, tool_call_id, data) "
                 "VALUES(?, ?, ?, ?)",
@@ -331,6 +346,8 @@ class SQLiteStore:
     def start_attempt(self, attempt_id: str, identity: ExecutionIdentity | None = None) -> None:
         with self.transaction():
             attempt = self._attempt(attempt_id)
+            if self.read_run(attempt.run_id).cancel_requested:
+                raise CancellationRequested()
             if attempt.status != "PREPARED" or attempt.decision.effect != "ALLOW":
                 raise ValueError("Attempt is not permitted to start")
             if identity and (
@@ -361,7 +378,10 @@ class SQLiteStore:
                 raise ValueError("Duplicate or mismatched tool result")
             if attempt.status == "UNKNOWN":
                 raise ValueError("Unknown execution requires an explicit recovery decision")
-            if result.status in {"succeeded", "failed"} and attempt.status != "STARTED":
+            if (
+                result.status in {"succeeded", "failed", "cancelled"}
+                and attempt.status != "STARTED"
+            ):
                 raise ValueError("Execution result without started attempt")
             self._save_attempt(
                 attempt.model_copy(
@@ -588,3 +608,74 @@ class SQLiteStore:
                 },
             )
             return consumed
+
+    def request_cancel(self, run_id: str) -> Run:
+        with self.transaction():
+            run = self.read_run(run_id)
+            if run.cancel_requested or run.status not in {
+                RunStatus.CREATED,
+                RunStatus.RUNNING,
+                RunStatus.RECOVERY_REQUIRED,
+            }:
+                return run
+            requested = run.model_copy(update={"cancel_requested": True})
+            self._save_run(requested)
+            self._event(run_id, "run.cancel_requested")
+            return requested
+
+    def record_cancel(self, report: RunCancellation) -> Run:
+        with self.transaction():
+            run = self.read_run(report.run_id)
+            if not run.cancel_requested:
+                raise ValueError("Cancellation requires a durable request")
+            if report.stopped and (
+                report.blockers or any(not item.stopped for item in report.executions)
+            ):
+                raise ValueError("Cancellation confirmation contradicts observations")
+            if run.status not in {
+                RunStatus.CREATED,
+                RunStatus.RUNNING,
+                RunStatus.RECOVERY_REQUIRED,
+            }:
+                return run
+            for attempt in self.attempts(run.run_id):
+                if attempt.result is None and attempt.status != "UNKNOWN":
+                    self._save_attempt(
+                        attempt.model_copy(
+                            update={
+                                "status": "UNKNOWN",
+                                "recovery_reason": "CANCEL_RESULT_NOT_PERSISTED",
+                            }
+                        )
+                    )
+                    self._event(
+                        run.run_id,
+                        "tool.unknown",
+                        {
+                            "attempt_id": attempt.attempt_id,
+                            "reason": "CANCEL_RESULT_NOT_PERSISTED",
+                        },
+                    )
+            status = RunStatus.CANCELLED if report.stopped else RunStatus.RECOVERY_REQUIRED
+            updated = run.model_copy(
+                update={
+                    "status": status,
+                    "phase": "cancelled" if report.stopped else "cancel_pending",
+                    "cleanup_status": report.cleanup_status,
+                    "error": ErrorInfo(
+                        code="CANCEL_CONFIRMED" if report.stopped else "CANCEL_UNCONFIRMED",
+                        layer="state",
+                        message="Execution stopped"
+                        if report.stopped
+                        else "Reconcile execution before continuing",
+                    ),
+                }
+            )
+            self._save_run(updated)
+            self._event(run.run_id, "cancel.observed", report.model_dump(mode="json"))
+            self._event(
+                run.run_id,
+                "run.cancelled" if report.stopped else "run.recovery_required",
+                {"error_code": updated.error.code if updated.error else None},
+            )
+            return updated

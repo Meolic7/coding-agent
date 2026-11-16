@@ -55,3 +55,8 @@ M2 首轮新增 resume 的已安装 wheel 检查：使用真实 daemon 查询随
 持久化意图，确认 ABSENT / MISSING 并保留 UNKNOWN / RECOVERY_REQUIRED，trace 可解析。
 这是实际缺失资源查询路径的验证；未运行目标代码或真实容器崩溃用例。执行镜像同步重建，
 最新 ID / wheel hash 继续以 docker/image-build.json 为准。
+
+显式 cancel 的安装包验证：schema 1 合成记录缺少新增取消字段时可迁移读取；未开始任务在
+不可用 daemon 配置下确认取消，退出 130。旧执行意图/实体缺失的合成记录用当前实际 daemon
+查询后保留 RECOVERY_REQUIRED / UNKNOWN，退出 6。没有项目执行或新任务容器。
+真实 CAN01 独立用例仍在 fixture 预检阶段被三个资源 blocker 拒绝，主体未运行。

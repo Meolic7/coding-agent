@@ -50,9 +50,10 @@ uv run harness --state-dir /tmp/harness-f01-state run \
 
 状态默认放在操作系统用户数据目录，可用全局选项 `--state-dir PATH` 指定，必须在目标项目外。
 `--state-dir`、`--config` 写在子命令之前。配置只读显式或可信用户 TOML，不自动加载项目配置。
-退出码：0 完成、2 参数错误、4 环境受阻、5 预算停止、6 需恢复、7 模型/协议或任务准备失败。
+退出码：0 完成、2 参数错误、4 环境受阻、5 预算停止、6 待协调/需恢复、
+7 模型/协议或任务准备失败、130 已确认取消。
 
-`resume` 已开放保守协调入口，审批记录可查询/决定；cancel、apply、eval、memory、cleanup 尚未开放。
+`resume` 已开放保守协调入口，支持 cancel 与审批记录查询/决定；apply、eval、memory、cleanup 尚未开放。
 禁止盲目重放未完成 run。
 
 ## 中断后的协调
@@ -66,8 +67,23 @@ uv run harness --state-dir PATH resume RUN_ID --json
 已有结果保持不变；保留容器与任务卷以便检查。归属不匹配的资源不被操作。
 
 该版本协调后保持 RECOVERY_REQUIRED（退出 6），不重放工具、不请求模型、不导出不确定
-工作区。继续规划、确认取消及工具批次审批衔接仍待 M2 后续实现。资源能力不足不阻止查询和停止已有容器，
+工作区。恢复后继续规划及工具批次审批衔接仍待 M2 后续实现。资源能力不足不阻止查询和停止已有容器，
 但继续创建任务仍受严格预检约束。行为和限制见 [RECOVERY](docs/RECOVERY.md)。
+
+## 请求取消
+
+```sh
+uv run harness --state-dir PATH cancel RUN_ID --json
+uv run harness --state-dir PATH status RUN_ID --json
+```
+
+取消先落库。控制器活动时，cancel 返回 CANCEL_PENDING（退出 6），控制器通过独立异步
+监测停止调度、协调已发出的创建/启动请求，并核对执行停止。只有确认后才记录 CANCELLED，
+运行进程退出 130；再次 cancel 已确认的任务也返回 130。任务卷和已有证据保留，cleanup 状态另记。
+
+新控制器接管旧运行时，无法确认旧 RPC 结果便保留 RECOVERY_REQUIRED；不会仅凭客户端退出
+或一次停止观察宣布取消。尚未开始且没有执行记录的任务可直接取消，不启动 Docker。
+已结束任务保留原终态。Ctrl+C 与强杀后的完整平台验收仍待补齐，详见 [CANCELLATION](docs/CANCELLATION.md)。
 
 ## 通用审批记录
 

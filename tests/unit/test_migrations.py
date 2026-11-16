@@ -1,3 +1,4 @@
+import json
 import sqlite3
 
 import pytest
@@ -18,6 +19,9 @@ def version_one(path):
         model_config_hash=content_hash("legacy"),
         budget={},
     )
+    legacy_data = run.model_dump(mode="json")
+    legacy_data.pop("cancel_requested")
+    legacy_data.pop("cleanup_status")
     with sqlite3.connect(path) as db:
         db.executescript(_SCHEMA)
         db.execute("INSERT INTO schema_migrations VALUES(1, ?)", (utc_now().isoformat(),))
@@ -29,7 +33,7 @@ def version_one(path):
             (
                 run.run_id,
                 run.session_id,
-                run.model_dump_json(),
+                json.dumps(legacy_data),
             ),
         )
     return run
@@ -41,6 +45,10 @@ def test_version_one_upgrade_preserves_existing_json_and_history(tmp_path):
     store = SQLiteStore(path)
     try:
         assert store.read_run(legacy.run_id) == legacy
+        raw = store.db.execute("SELECT data FROM runs WHERE run_id=?", (legacy.run_id,)).fetchone()[
+            0
+        ]
+        assert "cancel_requested" not in json.loads(raw)
         assert store.approvals(legacy.run_id) == []
         assert store.db.execute(
             "SELECT version FROM schema_migrations ORDER BY version"

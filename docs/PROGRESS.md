@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，未实测 |
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
-| M2 恢复与审批 | PARTIAL：UNKNOWN、reconcile/resume、通用审批契约/CLI；取消与工具 ASK 衔接待补齐 | 离线恢复/审批 PASS；真实 REC01 受环境阻塞 |
+| M2 恢复与审批 | PARTIAL：UNKNOWN、reconcile/resume、通用审批、独立取消请求与当前控制者协调；工具 ASK/恢复决策待补齐 | 离线恢复/审批/取消 PASS；真实 REC01/CAN01 受环境阻塞 |
 | M3–M5 | NOT_STARTED | NOT_RUN |
 
 ## 已实现
@@ -57,7 +57,7 @@ wheel hash 见 [image-build.json](../docker/image-build.json)。
 
 ## 下一步
 
-继续 M2 的取消协调、工具 ASK 衔接与恢复后的明确决策。M1 在支持 cgroup 内存/CPU/PID
+继续 M2 的工具 ASK 衔接、恢复后的明确决策及故障窗口验收。M1 在支持 cgroup 内存/CPU/PID
 控制的环境补真实 Docker F01/F04、超时、输出和隔离验收。无需因这一已知阻塞迁移整个开发。
 
 M3 的真实 API/独立 grader 与十项夹具、M4 压缩/记忆、M5 Windows/apply 仍未实现。
@@ -88,7 +88,7 @@ image-build.json，镜像 AVAILABLE / worker_protocol=1。
 该用例时在 fixture 预检处失败（pytest 退出 1），三个资源 blocker 不变，测试主体未执行。
 
 resume 仅做保守协调，始终保留 RECOVERY_REQUIRED / REPLAN_REQUIRED，不自动继续模型、
-重放命令、导出或删除证据。未实现完整取消/审批、结果补记及从检查点创建新 run。
+重放命令、导出或删除证据。该轮尚未实现取消/审批、结果补记及从检查点创建新 run。
 详见 [RECOVERY](RECOVERY.md)，不能将本轮结果记为完整 M2 验收通过。
 
 本轮 wheel/sdist 与执行镜像重建通过，镜像 ID / wheel hash 已更新到构建记录。
@@ -111,9 +111,38 @@ approval ID；完整绑定、当前 ASK 判定、有效期和一次性消费均�
 Ruff 与 mypy（42 源文件）通过。两个独立连接竞争同一批准时只有一个消费成功。
 
 通用非交互 ASK 返回 WAITING_APPROVAL；默认工作区策略仍为 ALLOW/DENY，
-生产 run 的工具批次挂起/恢复及专用等待退出码尚未接入。没有宿主 apply 或真实取消实现，
+生产 run 的工具批次挂起/恢复及专用等待退出码尚未接入。该轮尚无宿主 apply 或取消实现，
 不能将通用审批契约通过记为完整 M2/M5 通过。详见 [APPROVALS](APPROVALS.md)。
 
 本轮 wheel/sdist 与执行镜像重建通过。已安装 wheel 在仓库外验证旧 schema 1 的合成来源
 数据 → CLI 查询触发升级 → 请求/批准 → 一次性消费 → 重复消费拒绝；迁移历史为 [1,2]，
 来源终态与数据不变，没有执行项目操作。image-build.json 已同步新 image ID 与 wheel hash。
+
+## M2：取消请求与当前控制器协调
+
+新增 cancel CLI、持久化 cancel_requested / cleanup_status、CANCELLED 状态、独立异步取消
+监测和 CancellationCoordinator。取消请求不依赖 run 锁；只有持锁控制者能停止/确认执行。
+模型与工具开始意图在事务中拒绝先到的取消，未调度批次写 NOT_EXECUTED，完成提交也检查取消。
+
+创建/导入中的 RPC 先协调结果，确认前不再启动工具。命令采用短宽限 stop、必要时 kill，
+等待 start/attach 请求结束并核对状态；工作区最终 inventory 中的未知实体也阻止确认。
+已确认取消返回 130，活动控制器待处理返回 6；创建/启动/导入结果不明时保持恢复状态。
+取消与清理分开：保留任务卷、已提交结果、输出与状态，不自动导出或删除证据。
+
+新增 27 个取消契约、2 个停止边界案例；完整离线 **249 passed / 6 deselected**，
+Ruff / mypy（43 源文件）通过。覆盖模型等待、批次配对、独立连接/锁、创建与启动窗口、
+延迟启动、丢失导入回复、完成竞争、未知实体和原子回滚；fake 不证明真实容器隔离。
+旧 schema 1 JSON 缺少新字段时可读取，迁移不改写旧行；SQL 继续为 schema 2。
+
+真实 CAN01 CLI 取消/停止后标记不再增长的用例已加入。显式选择时在 fixture 预检阶段退出 1，
+三个资源 blocker 不变，测试主体未运行。真实 CAN02、强杀/取消平台验收和完整 M2 仍待完成。
+详见 [CANCELLATION](CANCELLATION.md)。
+
+CLI run/demo/resume/cancel 的未确认 KeyboardInterrupt 返回 CONTROLLER_INTERRUPTED / 退出 6，
+携带已知 run_id，不让 CLI 的默认中断退出码冒充已确认取消。四个出口有离线注入验证，
+真实 Ctrl+C / Windows 平台验收仍单列。
+
+已安装 wheel 在仓库外验证：缺少取消字段的 schema 1 合成记录升级后，未启动任务在不可用
+daemon 配置下两次 cancel 均退出 130、请求事件只一次；仅有旧执行意图的记录通过真实 daemon
+缺失资源查询返回 6 / RECOVERY_REQUIRED / UNKNOWN，没有启动项目操作。镜像与 wheel 同步重建。
+最终 wheel 的仓库外中断注入也返回 6 / STOP_NOT_CONFIRMED，保留已知 run_id，没有项目执行。

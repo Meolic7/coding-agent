@@ -19,6 +19,7 @@ from coding_harness.contracts.types import (
     new_id,
 )
 from coding_harness.core.application import Application
+from coding_harness.core.cancellation import CancellationCoordinator
 from coding_harness.core.recovery import RecoveryCoordinator
 from coding_harness.models.scripted import ScriptedModel
 from coding_harness.models.scripts import ScriptDefinition
@@ -182,12 +183,21 @@ def build_docker_run(
         finalizer=workspace,
         preparer=ProjectPreparer(workspace, project),
         stop_handler=workspace,
+        canceller=workspace,
     )
     return application, run, workspace
 
 
 def build_recovery(state_dir: Path, store: SQLiteStore) -> RecoveryCoordinator:
     return RecoveryCoordinator(
+        store,
+        DockerReconciler(DockerCLI()),
+        lambda run_id: run_lock(state_dir / "locks", run_id),
+    )
+
+
+def build_cancellation(state_dir: Path, store: SQLiteStore) -> CancellationCoordinator:
+    return CancellationCoordinator(
         store,
         DockerReconciler(DockerCLI()),
         lambda run_id: run_lock(state_dir / "locks", run_id),
