@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "fixture_id": "F03",
+  "version": "local10-dev-1",
+  "language": "python",
+  "development_usage": "DEVELOPMENT_REVIEWED",
+  "image_ref": "sha256:0ca3de7e74e7779f9a6133dbca9aed1a8e5703e084fc002857265b20e186fd5c",
+  "instruction": "agent_visible/task.md",
+  "editable_paths": [
+    "arithmetic.py"
+  ],
+  "agent_files": [
+    {
+      "path": "arithmetic.py",
+      "content_hash": "e6ddb98f5f68742a896e45cdb9c1a447cac93ff03d90e554146378500aa5eed0",
+      "size": 116,
+      "executable": false
+    },
+    {
+      "path": "task.md",
+      "content_hash": "d2ac8b0d155d906e9a51adb890155319d882594d5d45ba236bb3bd8b851ff769",
+      "size": 151,
+      "executable": false
+    },
+    {
+      "path": "tests/test_public.py",
+      "content_hash": "585135279c2bc3939170c6fc4f7d6124a76ab22f7a5411fa49d60a171e301f06",
+      "size": 89,
+      "executable": false
+    }
+  ],
+  "grader_files": [
+    {
+      "path": "grader/test_case.py",
+      "content_hash": "b23e09fa7ef083e3bc9da775d6d50442a46c643f6c8acbd05fb59dfd745019ac",
+      "size": 319,
+      "executable": false
+    }
+  ],
+  "reference_files": [
+    {
+      "path": "arithmetic.py",
+      "content_hash": "4b5d1c47cf755687b248f9d2ad4f4ec3e3643ed894069473131bcf626d2218f3",
+      "size": 152,
+      "executable": false
+    }
+  ],
+  "baseline_manifest_hash": "e8bcd104bdb426ad5266db1cfab9e91b716ace2c1d3821e9742bba21c6ebca62",
+  "reference_patch_hash": "e6550358fc823a0a4b92b580f9acd3b5eeefbd624c0a47f3ea38fbfc126eb677",
+  "fail_to_pass": [
+    "grader/test_case.py::test_zero_denominator_contract"
+  ],
+  "pass_to_pass": [
+    "grader/test_case.py::test_numeric_results_unchanged"
+  ],
+  "grader_timeout_seconds": 30,
+  "budget": {
+    "max_model_turns": 20,
+    "max_tool_calls": 40,
+    "max_active_seconds": 120,
+    "max_repeated_failures": 3,
+    "max_total_tokens": 200000,
+    "max_cost_usd": null
+  }
+}

@@ -223,3 +223,24 @@ wheel/sdist 和执行镜像重建通过。独立安装 wheel 后，从仓库外�
 原始快照与冻结导出：inspect-candidate 返回 VALIDATED_NOT_GRADED；篡改候选 blob 后
 返回 2 / CANDIDATE_BLOB_MISMATCH。原始字节不变，没有 import 或执行源码、模型或 Docker 任务。
 image-build.json 已同步新镜像及 wheel hash；附件原文 hash 保持不变。
+
+## M3：local10 十题开发集与静态清单检查
+
+新增独立 evals/local10，涵盖分页、Unicode 解析、无效输入、跨文件契约、新筛选参数、
+CLI 退出/通道、配置优先级、异常资源释放、缓存失效和去重重构。每题有可见源码/需求/公开测试、
+可信 grader、参考源码/patch、hash 清单、逐文件编辑范围、真实构建 image ID、预算与目标/回归引用。
+F10 额外有独立 AST 结构检查。所有题目标记 DEVELOPMENT_REVIEWED，无未见保留集声明。
+
+新增 FixtureManifest、受限源文件读取、inspect-fixtures CLI，检查 ID、schema、实际文件清单、
+字节、语法、测试引用、参考 patch/source 一致性，并分别重建原始/参考候选输入。
+源码/评分代码只作字节与 AST 处理，不 import 或执行。静态检查返回 STRUCTURE_VALID_NOT_EXECUTED，
+不代表原始失败、参考通过、回归稳定或空补丁失败已经实测。相关 Docker 验证仍待接入。
+
+新增 17 个清单契约，包括篡改、占位镜像、错误引用、未列出文件、链接与“不执行顶层代码”；
+完整离线 **424 passed / 6 deselected**，Ruff / 格式 / mypy（53 源文件）通过。
+例题与参考均未在宿主机或容器中执行，没有真实模型任务成绩或新增 API 费用。
+
+wheel/sdist 和执行镜像重建通过。仓库外独立 wheel CLI 读取显式 local10 目录，返回十题
+STRUCTURE_VALID_NOT_EXECUTED；sdist 核对包含全部 76 个 fixture/说明文件。
+版本化 fixture 数据使用 Git LF 属性并排除自动格式化；固定数据镜像保持其声明版本，
+本轮控制/执行包镜像另在 image-build.json 记录，不静默改写 fixture 身份。

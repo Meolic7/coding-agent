@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "fixture_id": "F10",
+  "version": "local10-dev-1",
+  "language": "python",
+  "development_usage": "DEVELOPMENT_REVIEWED",
+  "image_ref": "sha256:0ca3de7e74e7779f9a6133dbca9aed1a8e5703e084fc002857265b20e186fd5c",
+  "instruction": "agent_visible/task.md",
+  "editable_paths": [
+    "normalizers.py"
+  ],
+  "agent_files": [
+    {
+      "path": "normalizers.py",
+      "content_hash": "a5d449d2637f2bbaa2abab44f261ae03f2070695966e1fff477e1438194e8518",
+      "size": 116,
+      "executable": false
+    },
+    {
+      "path": "task.md",
+      "content_hash": "52d6e0c1883ad65ece50c8854ec65e033f20487bc0d46211cacd3f0715bda82e",
+      "size": 238,
+      "executable": false
+    },
+    {
+      "path": "tests/test_public.py",
+      "content_hash": "3b61f7a285cb837be6daa7698152c87ac785ba9bb606f55188ecde05f297ff2e",
+      "size": 160,
+      "executable": false
+    }
+  ],
+  "grader_files": [
+    {
+      "path": "grader/test_case.py",
+      "content_hash": "727f6b65d8bbb554d6c9048f55edde80c3817925d2028f43b69cca8f32d36a31",
+      "size": 1012,
+      "executable": false
+    }
+  ],
+  "reference_files": [
+    {
+      "path": "normalizers.py",
+      "content_hash": "312ebdf5914aa9045044b69c6be6e91607bf667d16832c2fe29723c47f243b76",
+      "size": 160,
+      "executable": false
+    }
+  ],
+  "baseline_manifest_hash": "a717a5f8fdcd5817995436ff998b87c93743b4086b042133e2c99d12a8f7db40",
+  "reference_patch_hash": "b548bc57bdfe5cab7403c813beff291fbe7a6383b0273d6d51e57da352f363b3",
+  "fail_to_pass": [
+    "grader/test_case.py::test_single_shared_normalization_implementation"
+  ],
+  "pass_to_pass": [
+    "grader/test_case.py::test_unicode_empty_and_normal_behavior"
+  ],
+  "grader_timeout_seconds": 30,
+  "budget": {
+    "max_model_turns": 20,
+    "max_tool_calls": 40,
+    "max_active_seconds": 120,
+    "max_repeated_failures": 3,
+    "max_total_tokens": 200000,
+    "max_cost_usd": null
+  }
+}

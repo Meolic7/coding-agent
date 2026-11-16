@@ -1,0 +1,6 @@
+--- a/labels.py
++++ b/labels.py
+@@ -1,2 +1,2 @@
+ def parse_labels(text):
+-    return [part for part in text.split(",") if part]
++    return [part.strip() for part in text.split(",") if part.strip()]

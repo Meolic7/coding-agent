@@ -1,0 +1,15 @@
+--- a/headers.py
++++ b/headers.py
+@@ -1,7 +1,6 @@
+ def read_header(path):
+-    stream = open(path, encoding="utf-8")
+-    line = stream.readline()
+-    if not line:
+-        raise ValueError("empty file")
+-    stream.close()
+-    return line.strip()
++    with open(path, encoding="utf-8") as stream:
++        line = stream.readline()
++        if not line:
++            raise ValueError("empty file")
++        return line.strip()

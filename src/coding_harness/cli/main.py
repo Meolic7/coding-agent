@@ -27,6 +27,7 @@ from coding_harness.config import Config, load_config
 from coding_harness.contracts.errors import ApprovalRejected, HarnessError, RecoveryNotAllowed
 from coding_harness.contracts.types import Budget, RunStatus, content_hash
 from coding_harness.evaluation.candidates import CandidateRejected
+from coding_harness.evaluation.catalog import inspect_suite
 from coding_harness.evaluation.files import inspect_candidate
 from coding_harness.models.scripts import load_script
 from coding_harness.policy.approvals import ApprovalService
@@ -129,6 +130,20 @@ def inspect_candidate_command(
             },
             as_json=as_json,
         )
+        raise typer.Exit(2) from None
+
+
+@eval_app.command(name="inspect-fixtures")
+def inspect_fixtures_command(
+    fixtures: Annotated[Path, typer.Option(help="Explicit trusted local10 fixture directory.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Check development fixture structure and bytes. Does not run original/reference tests."""
+    try:
+        inspected = inspect_suite(fixtures)
+        output(inspected.model_dump(mode="json"), as_json=as_json)
+    except CandidateRejected as exc:
+        output({"status": "INVALID_FIXTURE", "error_code": str(exc)}, as_json=as_json)
         raise typer.Exit(2) from None
 
 

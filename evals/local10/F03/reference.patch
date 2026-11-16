@@ -1,0 +1,8 @@
+--- a/arithmetic.py
++++ b/arithmetic.py
+@@ -1,4 +1,4 @@
+ def divide(numerator, denominator):
+     if denominator == 0:
+-        return None
++        raise ValueError("denominator must be nonzero")
+     return numerator / denominator

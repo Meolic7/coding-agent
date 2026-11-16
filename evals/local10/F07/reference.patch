@@ -1,0 +1,11 @@
+--- a/settings.py
++++ b/settings.py
+@@ -1,5 +1,5 @@
+ def resolve_settings(defaults, file_values, cli_values):
+-    result = dict(file_values)
+-    result.update(cli_values)
+-    result.update(defaults)
++    result = dict(defaults)
++    result.update(file_values)
++    result.update({key: value for key, value in cli_values.items() if value is not None})
+     return result

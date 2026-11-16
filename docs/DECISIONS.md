@@ -138,3 +138,16 @@ summary/status 同时展示实际报告与保守占用，避免将预留写成�
 
 先开放只读 eval inspect-candidate，返回 VALIDATED_NOT_GRADED。空候选也可能是有效输入，
 是否通过必须由后续新的评分容器与可信测试判定。未把准备校验当作完整 grader 或编码成绩。
+
+## 2026-11-16：local10 全部披露为开发使用，静态核对不当作运行验收
+
+十题以 local10-dev-1 单独保存，不覆盖 M1 的 F01/F04 草稿。每题明确划分 agent_visible、
+可信 grader 和 reference，记录文件/patch hash、可编辑文件、目标/回归 node ID、预算及实际
+已构建镜像身份。全部题目开发中已审阅，不将 F07–F10 伪称为未见保留集。
+
+inspect-fixtures 只处理字节和 AST：校验清单、语法、引用、patch 与参考源码一致性，
+并通过独立候选校验重建原始/参考输入。临时 snapshot 用于拒绝可见目录中的未列出文件，
+不执行源码或测试。格式工具排除版本化 fixture 数据，避免静默改变其 hash。
+
+静态结果始终 STRUCTURE_VALID_NOT_EXECUTED；固定镜像是否可运行、原始失败/参考通过/
+回归稳定与空候选失败，仍由后续严格 Docker 验证决定。控制面不在缺容器时运行这些测试。

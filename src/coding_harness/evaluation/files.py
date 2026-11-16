@@ -15,6 +15,7 @@ from coding_harness.evaluation.candidates import (
     ValidatedCandidate,
     validate_candidate,
 )
+from coding_harness.tools.schema import relative_path
 
 
 def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -76,9 +77,27 @@ class EvaluationDirectory:
         if self.descriptor is None:
             raise ValueError("Evaluation directory is not open")
         # Only fixed JSON names or content-addressed blobs, never a target file path.
-        if not re.fullmatch(r"(?:manifest\.json|changes\.json|policy\.json|[a-f0-9]{64})", name):
+        if not re.fullmatch(
+            r"(?:manifest\.json|changes\.json|policy\.json|suite\.json|[a-f0-9]{64})", name
+        ):
             raise CandidateRejected("EVALUATION_ARTIFACT_NAME_INVALID")
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.descriptor)
+        return self.read_relative(name, limit)
+
+    def read_relative(self, name: str, limit: int) -> bytes:
+        if self.descriptor is None:
+            raise ValueError("Evaluation directory is not open")
+        if relative_path(name) != name:
+            raise CandidateRejected("EVALUATION_ARTIFACT_NAME_INVALID")
+        parts = name.split("/")
+        parent = os.dup(self.descriptor)
+        try:
+            for part in parts[:-1]:
+                next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                os.close(parent)
+                parent = next_fd
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        finally:
+            os.close(parent)
         with os.fdopen(fd, "rb") as stream:
             metadata = os.fstat(stream.fileno())
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:

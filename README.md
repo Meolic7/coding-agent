@@ -57,6 +57,8 @@ uv run harness --state-dir /tmp/harness-f01-state run \
 `resume` 已开放保守协调入口，支持 cancel 与审批记录查询/决定；apply、memory、cleanup 尚未开放。
 禁止盲目重放未完成 run。eval 目前仅开放只读 inspect-candidate 产物校验，
 不执行评分，见 [EVALUATION](docs/EVALUATION.md)。
+十题开发集已提供，`eval inspect-fixtures --fixtures /ABSOLUTE/PATH/evals/local10`
+只核对静态结构，原始/参考容器测试仍待验证。
 
 ## 显式模型运行
 

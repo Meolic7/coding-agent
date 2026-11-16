@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "fixture_id": "F04",
+  "version": "local10-dev-1",
+  "language": "python",
+  "development_usage": "DEVELOPMENT_REVIEWED",
+  "image_ref": "sha256:0ca3de7e74e7779f9a6133dbca9aed1a8e5703e084fc002857265b20e186fd5c",
+  "instruction": "agent_visible/task.md",
+  "editable_paths": [
+    "formatting.py",
+    "members.py"
+  ],
+  "agent_files": [
+    {
+      "path": "formatting.py",
+      "content_hash": "d74516332b94d53a94757573faf9c2f57b88d66dca16a4ee176d84a36a1101ea",
+      "size": 99,
+      "executable": false
+    },
+    {
+      "path": "members.py",
+      "content_hash": "500553edf118838f3023677a5d7c636cbd673acb1ff4618b1157e137c12335e3",
+      "size": 198,
+      "executable": false
+    },
+    {
+      "path": "task.md",
+      "content_hash": "f3b36ec76f83485d0cccffc10d65c4181b97a9e2fff71d47cb49b22801c85039",
+      "size": 175,
+      "executable": false
+    },
+    {
+      "path": "tests/test_public.py",
+      "content_hash": "21ccf3943ebe1430c35747eeb1435dab7e19f998c2ac748d8095f0c614172b72",
+      "size": 128,
+      "executable": false
+    }
+  ],
+  "grader_files": [
+    {
+      "path": "grader/test_case.py",
+      "content_hash": "035ecda8c8feeeb6a5295c013bec6491ac070b2863268fa5f336747a20418d82",
+      "size": 357,
+      "executable": false
+    }
+  ],
+  "reference_files": [
+    {
+      "path": "formatting.py",
+      "content_hash": "db9d8bdb6d29808b9f5aaceeb4c2b97f0ace9e75c6a705a239404b94c0d6ba82",
+      "size": 91,
+      "executable": false
+    },
+    {
+      "path": "members.py",
+      "content_hash": "e627fe02f716f4de828f00753005d32f53f54aeb5532cd9712e4bdb3e2506aaf",
+      "size": 206,
+      "executable": false
+    }
+  ],
+  "baseline_manifest_hash": "09058c5b241acc291f1ffc7d151bfde3117cf7d46f129bdbafd03dbe0e6350cf",
+  "reference_patch_hash": "42d0fc36ec2c6b464951c26b802657288336eaf56f50aef62bb057df7a5d6133",
+  "fail_to_pass": [
+    "grader/test_case.py::test_normalized_record_and_cross_file_consumer"
+  ],
+  "pass_to_pass": [
+    "grader/test_case.py::test_public_record_keys_unchanged"
+  ],
+  "grader_timeout_seconds": 30,
+  "budget": {
+    "max_model_turns": 20,
+    "max_tool_calls": 40,
+    "max_active_seconds": 120,
+    "max_repeated_failures": 3,
+    "max_total_tokens": 200000,
+    "max_cost_usd": null
+  }
+}

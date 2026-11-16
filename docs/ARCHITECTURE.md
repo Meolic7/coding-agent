@@ -14,7 +14,7 @@ Docker、供应商 SDK、Rich、Typer 或文件锁实现。
 | policy | workspace / readonly ALLOW/DENY；通用 ASK 审批的参数/候选/基线/revision/有效期与一次性绑定 |
 | state | SQLite schema 3：会话、run、消息、usage、模型预算账本、attempt/执行身份、审批、事件、锁和有界 artifacts |
 | testing | InMemoryRunner；仅测试与显式 simulated 演示使用 |
-| evaluation | 独立基线/编辑策略/候选字节校验、冻结重建及归档；不执行评分 |
+| evaluation | 独立基线/编辑策略/候选字节校验、冻结重建、十题开发集静态检查；不执行评分 |
 | runtime | DockerRunner、worker、任务卷、有界传输、快照/归档、监测、finalizer、DockerReconciler |
 | cli | help/version/doctor/demo/status/trace/run/resume/cancel/approvals/approve/eval inspect-candidate |
 
@@ -68,4 +68,6 @@ schema 1/2 事务升级到 3，保留旧 JSON。没有模型/服务自动 fallba
 评测准备从明确选择的原始快照、冻结候选导出和独立可信策略读取字节。校验基线与 ChangeSet
 身份/完整性、每个原始/新 blob、操作语义、文件范围与体积，生成不可变评分输入。
 不执行 Agent 的 diff 或复用其工作目录；read-only inspect-candidate 始终标记 VALIDATED_NOT_GRADED。
+local10 开发集从显式可信目录读取，通过 AST/文件清单/引用/hash/patch 一致性检查后，
+分别重建原始与参考输入。数据文件不导入、测试不在宿主机执行，全部标记 DEVELOPMENT_REVIEWED。
 完整 grader 的可信测试注入与真实容器执行尚未接入。

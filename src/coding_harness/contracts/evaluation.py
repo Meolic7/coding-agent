@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from coding_harness.contracts.types import Contract, content_hash
+from coding_harness.contracts.types import Budget, Contract, content_hash
 from coding_harness.contracts.workspace import FileEntry
 
 
@@ -32,3 +32,23 @@ class CandidateReview(Contract):
     changed_paths: list[str]
     files: list[FileEntry]
     total_bytes: int = Field(ge=0)
+
+
+class FixtureManifest(Contract):
+    schema_version: Literal[1] = 1
+    fixture_id: str = Field(pattern=r"^F(?:0[1-9]|10)$")
+    version: str = Field(min_length=1, max_length=128)
+    language: Literal["python"] = "python"
+    development_usage: Literal["DEVELOPMENT_REVIEWED"] = "DEVELOPMENT_REVIEWED"
+    image_ref: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+    instruction: Literal["agent_visible/task.md"] = "agent_visible/task.md"
+    editable_paths: list[str] = Field(min_length=1, max_length=100)
+    agent_files: list[FileEntry] = Field(min_length=1, max_length=100)
+    grader_files: list[FileEntry] = Field(min_length=1, max_length=100)
+    reference_files: list[FileEntry] = Field(min_length=1, max_length=100)
+    baseline_manifest_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    reference_patch_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    fail_to_pass: list[str] = Field(min_length=1, max_length=100)
+    pass_to_pass: list[str] = Field(min_length=1, max_length=100)
+    grader_timeout_seconds: int = Field(default=30, ge=1, le=300)
+    budget: Budget

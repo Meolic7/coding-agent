@@ -1,0 +1,13 @@
+--- a/normalizers.py
++++ b/normalizers.py
+@@ -1,5 +1,8 @@
+-def clean_user(text):
++def _normalize(text):
+     return text.strip().casefold()
+ 
++def clean_user(text):
++    return _normalize(text)
++
+ def clean_group(text):
+-    return text.strip().casefold()
++    return _normalize(text)

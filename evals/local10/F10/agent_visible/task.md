@@ -1,0 +1,1 @@
+Refactor clean_user(text) and clean_group(text) to share a private _normalize(text) helper. Keep strip().casefold() behavior. Both wrappers must delegate to _normalize; the module should contain only one strip call and one casefold call.

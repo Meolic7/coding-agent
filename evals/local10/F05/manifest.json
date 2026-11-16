@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "fixture_id": "F05",
+  "version": "local10-dev-1",
+  "language": "python",
+  "development_usage": "DEVELOPMENT_REVIEWED",
+  "image_ref": "sha256:0ca3de7e74e7779f9a6133dbca9aed1a8e5703e084fc002857265b20e186fd5c",
+  "instruction": "agent_visible/task.md",
+  "editable_paths": [
+    "api.py",
+    "selection.py"
+  ],
+  "agent_files": [
+    {
+      "path": "api.py",
+      "content_hash": "e2f8cf438c18f4fbfb0aa749e4a70ab30a858825aebca284feee64c39737062d",
+      "size": 109,
+      "executable": false
+    },
+    {
+      "path": "selection.py",
+      "content_hash": "ef5f84807e2c455c8fa7adee1335deac2b4737edb1358112059745e19f5b9e25",
+      "size": 95,
+      "executable": false
+    },
+    {
+      "path": "task.md",
+      "content_hash": "e03a784f3b9b018ab312727f2eee303a105f04ecd96221ad76b624c4ada8150d",
+      "size": 155,
+      "executable": false
+    },
+    {
+      "path": "tests/test_public.py",
+      "content_hash": "73dbebb410d9b6c09659610df68b2b3a7458a0df35f0db8a6af7b86bc1d25c6c",
+      "size": 128,
+      "executable": false
+    }
+  ],
+  "grader_files": [
+    {
+      "path": "grader/test_case.py",
+      "content_hash": "7e4c8e1c22d51774cd83a2864724aa5345e3175dfc79a1cda233fcf83c618a58",
+      "size": 432,
+      "executable": false
+    }
+  ],
+  "reference_files": [
+    {
+      "path": "api.py",
+      "content_hash": "94b2af3942e0ae6418bb337bd9c8ccc6095ee97e2041934c8cf81a02ba77d7ac",
+      "size": 144,
+      "executable": false
+    },
+    {
+      "path": "selection.py",
+      "content_hash": "5400fc7d2e6d677d56b6fbfc8e2e53accb5b67c08aaafb095ec596f3c1f87417",
+      "size": 151,
+      "executable": false
+    }
+  ],
+  "baseline_manifest_hash": "5f04c170c271b33199e6e1600241c8984a832c49c748c11642ec3e3926fa0b52",
+  "reference_patch_hash": "c1a8deb5fc66d3071ac1a23911e1f8884aa6ca60a6fca0b43c5c7fab1585bab1",
+  "fail_to_pass": [
+    "grader/test_case.py::test_option_reaches_api_and_implementation"
+  ],
+  "pass_to_pass": [
+    "grader/test_case.py::test_default_and_empty_behavior"
+  ],
+  "grader_timeout_seconds": 30,
+  "budget": {
+    "max_model_turns": 20,
+    "max_tool_calls": 40,
+    "max_active_seconds": 120,
+    "max_repeated_failures": 3,
+    "max_total_tokens": 200000,
+    "max_cost_usd": null
+  }
+}
