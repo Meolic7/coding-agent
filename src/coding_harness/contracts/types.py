@@ -151,6 +151,7 @@ class ToolAttempt(Contract):
     decision: Decision
     status: Literal["PREPARED", "STARTED", "SUCCEEDED", "FAILED", "DENIED", "NOT_EXECUTED"]
     result: ToolResult | None = None
+    execution_identity: ExecutionIdentity | None = None
 
 
 class Event(Contract):
@@ -213,9 +214,26 @@ class ExecutionRequest(Contract):
     action: ProposedAction
 
 
+class ExecutionIdentity(Contract):
+    backend: Literal["memory", "docker"]
+    execution_id: str
+    run_id: str
+    attempt_id: str
+    container_name: str | None = None
+
+
+class CancellationResult(Contract):
+    execution_id: str
+    stopped: bool
+    reason: str
+
+
+ToolAttempt.model_rebuild()
+
+
 class RunSummary(Contract):
     run: Run
     usage: list[Usage]
     messages: list[Message]
     attempts: list[ToolAttempt]
-    verification: Literal["SIMULATED_NOT_GRADED"] = "SIMULATED_NOT_GRADED"
+    verification: Literal["SIMULATED_NOT_GRADED", "NOT_GRADED"] = "SIMULATED_NOT_GRADED"

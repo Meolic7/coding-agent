@@ -21,6 +21,7 @@ harness = "coding_harness.cli.main:app"
 
 [dependency-groups]
 dev = ["mypy>=1.15,<2", "pytest>=8.3,<10", "pytest-asyncio>=0.25,<2", "ruff>=0.11,<1"]
+sandbox = ["pytest==9.2.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

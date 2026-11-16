@@ -1,0 +1,329 @@
+"""One short-lived container per tool attempt. Production CLI integration is separate."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from typing import Protocol
+
+from coding_harness.config import SandboxConfig
+from coding_harness.contracts.errors import ExecutionUncertain, HarnessError
+from coding_harness.contracts.types import (
+    CancellationResult,
+    ErrorInfo,
+    ExecutionIdentity,
+    ExecutionRequest,
+    ToolResult,
+    action_hash,
+)
+from coding_harness.runtime.docker_client import DockerOutput, DockerTransport
+from coding_harness.runtime.docker_plan import SandboxUnavailable, create_plan
+from coding_harness.runtime.doctor import DockerReport
+from coding_harness.tools.schema import RunCommand
+
+_WORKER = ["python", "-I", "-m", "coding_harness.runtime.sandbox_worker"]
+_INSPECT = (
+    '{"id":{{json .Id}},"name":{{json .Name}},'
+    '"labels":{{json .Config.Labels}},"state":{{json .State}}}'
+)
+
+
+class ArtifactWriter(Protocol):
+    def save(self, kind: str, data: bytes) -> str: ...
+
+
+class DockerRunner:
+    def __init__(
+        self,
+        config: SandboxConfig,
+        report: DockerReport,
+        run_id: str,
+        client: DockerTransport,
+        artifacts: ArtifactWriter,
+        *,
+        readonly: bool = False,
+    ) -> None:
+        self.config, self.report, self.run_id = config, report, run_id
+        self.client, self.artifacts = client, artifacts
+        self.readonly = readonly
+        self.identities: dict[str, ExecutionIdentity] = {}
+        self.active: dict[str, asyncio.Task[DockerOutput]] = {}
+        self.bindings: dict[str, tuple[str, str]] = {}
+
+    async def prepare_execution(self, request: ExecutionRequest) -> ExecutionIdentity:
+        if request.run_id != self.run_id or request.attempt_id in self.identities:
+            raise ExecutionUncertain("Duplicate or foreign execution attempt")
+        if request.action.tool_name == "run_command":
+            params = RunCommand.model_validate(request.action.arguments)
+            command, cwd = params.argv, params.cwd
+        else:
+            command, cwd = _WORKER, "."
+        try:
+            plan = create_plan(
+                self.config,
+                self.report,
+                request.run_id,
+                request.attempt_id,
+                command,
+                cwd=cwd,
+                readonly=self.readonly,
+            )
+        except SandboxUnavailable as exc:
+            raise HarnessError(
+                ErrorInfo(
+                    code="STRICT_DOCKER_PREFLIGHT_REQUIRED",
+                    layer="environment",
+                    message="Required Docker capabilities are unavailable",
+                )
+            ) from exc
+        await self.verify_volume()
+        try:
+            output = await self.client.call(plan.argv[1:])
+        except BaseException as exc:
+            # The deterministic name and persisted PREPARED attempt allow later reconciliation.
+            raise ExecutionUncertain("Docker create result is uncertain") from exc
+        container_id = output.stdout.decode("ascii", errors="ignore").strip()
+        if (
+            output.returncode
+            or output.truncated
+            or re.fullmatch(r"[a-f0-9]{64}", container_id) is None
+        ):
+            raise ExecutionUncertain("Docker create did not confirm an execution identity")
+        identity = ExecutionIdentity(
+            backend="docker",
+            execution_id=container_id,
+            container_name=plan.container_name,
+            run_id=request.run_id,
+            attempt_id=request.attempt_id,
+        )
+        self.identities[request.attempt_id] = identity
+        self.bindings[request.attempt_id] = (request.tool_call_id, request.action.arguments_hash)
+        await self._inspect(identity)
+        return identity
+
+    async def verify_volume(self) -> None:
+        output = await self.client.call(
+            [
+                "volume",
+                "inspect",
+                "--format",
+                '{"name":{{json .Name}},"labels":{{json .Labels}}}',
+                f"harness-{self.run_id}",
+            ],
+            limit=4096,
+        )
+        try:
+            data = json.loads(output.stdout)
+            if (
+                output.returncode
+                or output.truncated
+                or data["name"] != f"harness-{self.run_id}"
+                or data["labels"]["com.coding-harness.managed"] != "true"
+                or data["labels"]["com.coding-harness.run"] != self.run_id
+            ):
+                raise ValueError("Ownership mismatch")
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ExecutionUncertain("Task volume is missing or ownership is unknown") from exc
+
+    async def _inspect(self, identity: ExecutionIdentity) -> dict[str, object]:
+        output = await self.client.call(
+            ["inspect", "--format", _INSPECT, identity.execution_id], limit=16384
+        )
+        if output.returncode or output.truncated:
+            raise ExecutionUncertain("Cannot inspect the execution container")
+        try:
+            result = json.loads(output.stdout)
+            labels = result["labels"]
+            if (
+                identity.backend != "docker"
+                or identity.run_id != self.run_id
+                or result["id"] != identity.execution_id
+                or result["name"] != f"/{identity.container_name}"
+                or labels.get("com.coding-harness.managed") != "true"
+                or labels.get("com.coding-harness.run") != identity.run_id
+                or labels.get("com.coding-harness.attempt") != identity.attempt_id
+                or not isinstance(result["state"], dict)
+            ):
+                raise ValueError("Identity mismatch")
+            return dict(result["state"])
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise ExecutionUncertain("Execution ownership could not be verified") from exc
+
+    async def _stop(self, identity: ExecutionIdentity) -> bool:
+        state = await self._inspect(identity)
+        if state.get("Running") is True or state.get("Paused") is True:
+            await self.client.call(["kill", identity.execution_id], timeout_seconds=10, limit=4096)
+        state = await self._inspect(identity)
+        return state.get("Running") is False and state.get("Paused", False) is False
+
+    async def cancel(self, identity: ExecutionIdentity) -> CancellationResult:
+        try:
+            if not await self._stop(identity):
+                raise ExecutionUncertain("Container still active")
+            task = self.active.get(identity.attempt_id)
+            if task is not None:
+                # The attach/start RPC must settle before a final stop verification.
+                async with asyncio.timeout(5):
+                    await asyncio.shield(task)
+            stopped = await self._stop(identity)
+            return CancellationResult(
+                execution_id=identity.execution_id,
+                stopped=stopped,
+                reason="STOP_CONFIRMED" if stopped else "STOP_UNCONFIRMED",
+            )
+        except (Exception, asyncio.CancelledError):
+            return CancellationResult(
+                execution_id=identity.execution_id, stopped=False, reason="RECONCILIATION_REQUIRED"
+            )
+
+    async def _measure(self, identity: ExecutionIdentity, *, active: bool) -> None:
+        # A stopped container cannot exec. Tools themselves check the volume before/after file ops;
+        # running commands are monitored through the same container resource boundary.
+        if not active:
+            return
+        output = await self.client.call(
+            ["exec", identity.execution_id, *_WORKER, "measure"], timeout_seconds=5, limit=4096
+        )
+        if output.returncode or output.truncated:
+            raise HarnessError(
+                ErrorInfo(
+                    code="WORKSPACE_MONITOR_FAILED",
+                    layer="tool",
+                    message="Workspace could not be reliably enumerated",
+                )
+            )
+        try:
+            data = json.loads(output.stdout)
+            if (
+                type(data["bytes"]) is not int
+                or type(data["entries"]) is not int
+                or not 0 <= data["bytes"] <= 200 * 1024 * 1024
+                or not 0 <= data["entries"] <= 10000
+            ):
+                raise ValueError("Workspace limit")
+        except (ValueError, TypeError, KeyError) as exc:
+            raise HarnessError(
+                ErrorInfo(
+                    code="WORKSPACE_SIZE_LIMIT",
+                    layer="budget",
+                    message="Workspace exceeded its soft monitoring limit",
+                )
+            ) from exc
+
+    async def execute(self, request: ExecutionRequest) -> ToolResult:
+        identity = self.identities.get(request.attempt_id)
+        if identity is None or request.run_id != self.run_id:
+            raise ExecutionUncertain("Execution was not prepared")
+        if (
+            self.bindings.get(request.attempt_id)
+            != (request.tool_call_id, request.action.arguments_hash)
+            or action_hash(request.action.tool_name, request.action.arguments)
+            != request.action.arguments_hash
+        ):
+            raise ExecutionUncertain("Execution action changed after preparation")
+        state = await self._inspect(identity)
+        if state.get("Status") != "created":
+            raise ExecutionUncertain("Refusing to replay an existing execution")
+        command = request.action.tool_name == "run_command"
+        timeout = (
+            min(
+                RunCommand.model_validate(request.action.arguments).timeout_seconds,
+                self.config.command_timeout_seconds,
+            )
+            if command
+            else 30
+        )
+        task = asyncio.create_task(
+            self.client.call(
+                ["start", "--attach", "--interactive", identity.execution_id],
+                input_bytes=None if command else request.model_dump_json().encode("utf-8"),
+                timeout_seconds=timeout + 15,
+            )
+        )
+        self.active[request.attempt_id] = task
+        error: ErrorInfo | None = None
+        try:
+            async with asyncio.timeout(timeout):
+                while not task.done():
+                    done, _ = await asyncio.wait([task], timeout=2)
+                    if done:
+                        break
+                    if command:
+                        state = await self._inspect(identity)
+                        if state.get("Running") is True:
+                            await self._measure(identity, active=True)
+                output = await asyncio.shield(task)
+        except (TimeoutError, HarnessError) as exc:
+            cancellation = await self.cancel(identity)
+            if not cancellation.stopped:
+                raise ExecutionUncertain("Timed execution could not be reconciled") from exc
+            error = (
+                exc.error
+                if isinstance(exc, HarnessError)
+                else ErrorInfo(
+                    code="COMMAND_TIMEOUT", layer="tool", message="Container execution timed out"
+                )
+            )
+            output = task.result()
+        except BaseException as exc:
+            cancellation = await asyncio.shield(self.cancel(identity))
+            if not cancellation.stopped:
+                # Reap any local client; this does not claim the remote execution stopped.
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            raise ExecutionUncertain("Execution interrupted; inspect before continuing") from exc
+        finally:
+            self.active.pop(request.attempt_id, None)
+        if not await self._stop(identity):
+            raise ExecutionUncertain("Container stop was not confirmed")
+        state = await self._inspect(identity)
+        code = state.get("ExitCode")
+        if type(code) is not int:
+            raise ExecutionUncertain("Container exit code was not confirmed")
+        refs = [
+            self.artifacts.save(kind, raw)
+            for kind, raw in (("stdout", output.stdout), ("stderr", output.stderr))
+            if raw
+        ]
+        if not command and error is None:
+            try:
+                if output.truncated or code != 0:
+                    raise ValueError("Worker failed")
+                result = ToolResult.model_validate_json(output.stdout)
+                if result.tool_call_id != request.tool_call_id:
+                    raise ValueError("Result identity mismatch")
+                return result.model_copy(update={"artifact_refs": refs})
+            except ValueError:
+                error = ErrorInfo(
+                    code="WORKER_PROTOCOL_ERROR",
+                    layer="tool",
+                    message="Sandbox worker returned an invalid result",
+                )
+        return ToolResult(
+            tool_call_id=request.tool_call_id,
+            status="succeeded" if code == 0 and error is None else "failed",
+            exit_code=code,
+            stdout_preview=output.stdout[:16384].decode("utf-8", errors="replace"),
+            stderr_preview=output.stderr[:16384].decode("utf-8", errors="replace"),
+            artifact_refs=refs,
+            error=error,
+            truncated=output.truncated or len(output.stdout) > 16384 or len(output.stderr) > 16384,
+            data={"simulated": False},
+        )
+
+    async def result_committed(self, identity: ExecutionIdentity) -> None:
+        if identity.attempt_id not in self.identities or not await self._stop(identity):
+            raise ExecutionUncertain("Cleanup ownership or stop state is unknown")
+        output = await self.client.call(["rm", identity.execution_id])
+        if output.returncode:
+            raise ExecutionUncertain("Stopped container removal failed")
+        del self.identities[identity.attempt_id]
+        self.bindings.pop(identity.attempt_id, None)
+
+    async def ensure_quiescent(self) -> None:
+        if self.active:
+            raise ExecutionUncertain("An execution RPC is still pending")
+        for identity in list(self.identities.values()):
+            if not await self._stop(identity):
+                raise ExecutionUncertain("An execution has not stopped")

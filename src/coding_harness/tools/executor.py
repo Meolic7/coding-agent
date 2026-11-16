@@ -84,16 +84,25 @@ class Gateway:
                 ),
             )
         else:
-            self.store.start_attempt(attempt_id)
+            request = ExecutionRequest(
+                run_id=context.run_id,
+                attempt_id=attempt_id,
+                tool_call_id=call.tool_call_id,
+                action=action,
+            )
             try:
-                result = await self.runner.execute(
-                    ExecutionRequest(
-                        run_id=context.run_id,
-                        attempt_id=attempt_id,
-                        tool_call_id=call.tool_call_id,
-                        action=action,
-                    )
+                identity = await self.runner.prepare_execution(request)
+            except HarnessError as exc:
+                result = ToolResult(
+                    tool_call_id=call.tool_call_id, status="not_executed", error=exc.error
                 )
+                self.store.finish_attempt(attempt_id, result)
+                return result
+            if action_hash(action.tool_name, action.arguments) != action.arguments_hash:
+                raise ExecutionUncertain("Tool arguments changed after policy evaluation")
+            self.store.start_attempt(attempt_id, identity)
+            try:
+                result = await self.runner.execute(request)
             except HarnessError as exc:
                 result = ToolResult(
                     tool_call_id=call.tool_call_id, status="failed", error=exc.error
@@ -104,6 +113,12 @@ class Gateway:
                 raise ExecutionUncertain("Runner returned a mismatched tool result")
         # If this fails, the prepared/started intent survives. Never replay automatically.
         self.store.finish_attempt(attempt_id, result)
+        if decision.effect == "ALLOW":
+            try:
+                await self.runner.result_committed(identity)
+            except Exception:
+                # A stopped resource can remain for cleanup; the result is already authoritative.
+                self.store.event(context.run_id, "cleanup.failed", {"attempt_id": attempt_id})
         return result
 
     def not_executed(self, call: ToolCall, context: PolicyContext, reason: str) -> None:

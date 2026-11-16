@@ -20,6 +20,7 @@ class DockerReport(Contract):
     seccomp: bool = False
     image_status: str = "NOT_CONFIGURED"
     image_id: str | None = None
+    worker_protocol: str | None = None
     blockers: list[str]
 
 
@@ -54,26 +55,43 @@ def docker_report(sandbox: SandboxConfig) -> DockerReport:
     blockers = [f"{key.upper()}_UNAVAILABLE" for key, supported in flags.items() if not supported]
     if info.get("OSType") != "linux":
         blockers.append("LINUX_CONTAINERS_REQUIRED")
-    image_status, image_id = "NOT_CONFIGURED", None
+    image_status, image_id, worker_protocol = "NOT_CONFIGURED", None, None
     if sandbox.image is not None:
         if not re.fullmatch(r"(?:sha256:|[^\s]+@sha256:)[a-f0-9]{64}", sandbox.image):
             image_status = "IMMUTABLE_IMAGE_REQUIRED"
         else:
             try:
                 image = subprocess.run(
-                    ["docker", "image", "inspect", "--format", "{{.Id}}", sandbox.image],
+                    [
+                        "docker",
+                        "image",
+                        "inspect",
+                        "--format",
+                        '{"id":{{json .Id}},"user":{{json .Config.User}},'
+                        '"protocol":{{json (index .Config.Labels '
+                        '"com.coding-harness.worker-protocol")}}}',
+                        sandbox.image,
+                    ],
                     capture_output=True,
                     text=True,
                     timeout=10,
                     check=False,
                 )
-                if image.returncode == 0 and re.fullmatch(
-                    r"sha256:[a-f0-9]{64}", image.stdout.strip()
-                ):
-                    image_status, image_id = "AVAILABLE", image.stdout.strip()
-                else:
+                if image.returncode:
                     image_status = "IMAGE_NOT_LOCAL"
-            except (OSError, subprocess.TimeoutExpired):
+                else:
+                    metadata = json.loads(image.stdout)
+                    if (
+                        not isinstance(metadata, dict)
+                        or not isinstance(metadata.get("id"), str)
+                        or not re.fullmatch(r"sha256:[a-f0-9]{64}", metadata["id"])
+                    ):
+                        image_status = "IMAGE_PROBE_FAILED"
+                    elif metadata.get("protocol") != "1" or metadata.get("user") != "10001:10001":
+                        image_status = "EXECUTION_IMAGE_PROTOCOL_REQUIRED"
+                    else:
+                        image_status, image_id, worker_protocol = "AVAILABLE", metadata["id"], "1"
+            except (OSError, subprocess.TimeoutExpired, ValueError):
                 image_status = "IMAGE_PROBE_FAILED"
     if image_status != "AVAILABLE":
         blockers.append(image_status)
@@ -85,6 +103,7 @@ def docker_report(sandbox: SandboxConfig) -> DockerReport:
         server_os=str(info.get("OSType", "unknown")),
         image_status=image_status,
         image_id=image_id,
+        worker_protocol=worker_protocol,
         blockers=blockers,
         **flags,
     )
@@ -93,11 +112,11 @@ def docker_report(sandbox: SandboxConfig) -> DockerReport:
 def doctor(sandbox: SandboxConfig) -> dict[str, object]:
     return {
         "schema_version": 1,
-        "milestone": "M0",
+        "milestone": "M1_PARTIAL",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "offline_demo": "AVAILABLE_SIMULATED",
-        "production_runner": "NOT_IMPLEMENTED_M1",
+        "production_runner": "IMPLEMENTED_PENDING_CLI_INTEGRATION",
         "model": {"provider": "ScriptedModel", "live_api": "NOT_IMPLEMENTED_M3"},
         "docker": docker_report(sandbox).model_dump(),
         "windows_verification": "NOT_RUN_PLATFORM",

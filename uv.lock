@@ -39,6 +39,9 @@ dev = [
     { name = "pytest-asyncio" },
     { name = "ruff" },
 ]
+sandbox = [
+    { name = "pytest" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -56,6 +59,7 @@ dev = [
     { name = "pytest-asyncio", specifier = ">=0.25,<2" },
     { name = "ruff", specifier = ">=0.11,<1" },
 ]
+sandbox = [{ name = "pytest", specifier = "==9.2.0" }]
 
 [[package]]
 name = "colorama"

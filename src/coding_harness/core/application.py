@@ -2,6 +2,7 @@ from coding_harness.contracts.interfaces import (
     ContextManager,
     LockFactory,
     ModelProvider,
+    RunFinalizer,
     StateStore,
     TextSink,
     ToolExecutor,
@@ -27,9 +28,10 @@ class Application:
         store: StateStore,
         lock_factory: LockFactory,
         sink: TextSink,
+        finalizer: RunFinalizer | None = None,
     ) -> None:
         self.store, self.lock_factory = store, lock_factory
-        self.loop = AgentLoop(model, context, tools, store, sink)
+        self.loop = AgentLoop(model, context, tools, store, sink, finalizer)
 
     def create_demo(self, task: str, budget: Budget, model_hash: str) -> Run:
         session = Session(session_id=new_id("session"), project_id=content_hash("simulated-demo"))
@@ -52,9 +54,13 @@ class Application:
         return self.summary(run_id)
 
     def summary(self, run_id: str) -> RunSummary:
+        run = self.store.read_run(run_id)
         return RunSummary(
-            run=self.store.read_run(run_id),
+            run=run,
             usage=self.store.usages(run_id),
             messages=self.store.messages(run_id),
             attempts=self.store.attempts(run_id),
+            verification="SIMULATED_NOT_GRADED"
+            if run.execution_mode == "simulated"
+            else "NOT_GRADED",
         )

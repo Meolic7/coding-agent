@@ -1,0 +1,222 @@
+"""Trusted volume provisioning/export, isolated from model-controlled tool arguments."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+from coding_harness.contracts.errors import ExecutionUncertain, HarnessError
+from coding_harness.contracts.interfaces import StateStore
+from coding_harness.contracts.types import ErrorInfo, ExecutionRequest, new_id
+from coding_harness.runtime.docker_plan import create_plan
+from coding_harness.runtime.docker_runner import DockerRunner
+from coding_harness.runtime.workspace_jobs import run_job
+from coding_harness.runtime.workspaces import WorkspaceError
+from coding_harness.tools.schema import RunCommand, normalize
+
+
+class DockerWorkspace:
+    def __init__(self, runner: DockerRunner, state_root: Path, store: StateStore) -> None:
+        self.runner, self.store = runner, store
+        self.root = state_root / "runs" / runner.run_id
+        self.volume_name = f"harness-{runner.run_id}"
+        self.ready = False
+        self.exporter = DockerRunner(
+            runner.config,
+            runner.report,
+            runner.run_id,
+            runner.client,
+            runner.artifacts,
+            readonly=True,
+        )
+
+    async def prepare(self, project: Path) -> None:
+        # Validate the strict sandbox before reading the selected project or creating resources.
+        request = self._helper_request(
+            ["python", "-I", "-m", "coding_harness.runtime.sandbox_worker", "measure"]
+        )
+        create_plan(
+            self.runner.config, self.runner.report, self.runner.run_id, request.attempt_id, ["true"]
+        )
+        source = await asyncio.to_thread(project.resolve, strict=True)
+        project_reference = await asyncio.to_thread(project.absolute)
+        control = self.root.resolve()
+        if control.is_relative_to(source) or source.is_relative_to(control):
+            raise WorkspaceError("CONTROL_DIRECTORY_OVERLAPS_PROJECT")
+        self.root.mkdir(parents=True, exist_ok=False, mode=0o700)
+        self.store.event(
+            self.runner.run_id,
+            "workspace.prepare_intent",
+            {
+                "volume_name": self.volume_name,
+                "attempt_id": request.attempt_id,
+                "source_root_ref": str(project_reference),
+                "image_id": self.runner.report.image_id,
+            },
+        )
+        snapshot = await run_job("snapshot", project, self.root / "snapshot")
+        await run_job("archive", self.root / "snapshot", self.root / "import.tar")
+        existing = await self.runner.client.call(
+            [
+                "volume",
+                "ls",
+                "--filter",
+                f"name=^{self.volume_name}$",
+                "--format",
+                "{{.Name}}",
+            ],
+            limit=4096,
+        )
+        if existing.returncode or existing.truncated or existing.stdout.strip():
+            raise ExecutionUncertain("Task volume is existing or could not be inspected")
+        created = await self.runner.client.call(
+            [
+                "volume",
+                "create",
+                "--label",
+                "com.coding-harness.managed=true",
+                "--label",
+                f"com.coding-harness.run={self.runner.run_id}",
+                self.volume_name,
+            ],
+            limit=4096,
+        )
+        if created.returncode or created.stdout.decode().strip() != self.volume_name:
+            raise ExecutionUncertain("Task volume creation was not confirmed")
+        await self._verify_volume()
+        identity = await self.runner.prepare_execution(request)
+        self.store.event(self.runner.run_id, "workspace.execution_created", identity.model_dump())
+        await self.runner.client.copy_in(
+            ["cp", "--archive", "-", f"{identity.execution_id}:/workspace"],
+            self.root / "import.tar",
+        )
+        measurement = await self.runner.execute(request)
+        if measurement.status != "succeeded":
+            raise WorkspaceError("WORKSPACE_INITIALIZATION_FAILED")
+        self.store.event(
+            self.runner.run_id,
+            "workspace.prepared",
+            {
+                "snapshot_id": snapshot["snapshot_id"],
+                "manifest_hash": snapshot["manifest_hash"],
+                "volume_name": self.volume_name,
+                "image_id": self.runner.report.image_id,
+            },
+        )
+        self.ready = True
+        await self.runner.result_committed(identity)
+        (self.root / "import.tar").unlink()
+
+    def _helper_request(self, command: list[str]) -> ExecutionRequest:
+        return ExecutionRequest(
+            run_id=self.runner.run_id,
+            attempt_id=new_id("attempt"),
+            tool_call_id=new_id("control"),
+            action=normalize("run_command", RunCommand(argv=command).model_dump(mode="json")),
+        )
+
+    async def _verify_volume(self) -> None:
+        output = await self.runner.client.call(
+            [
+                "volume",
+                "inspect",
+                "--format",
+                '{"name":{{json .Name}},"labels":{{json .Labels}}}',
+                self.volume_name,
+            ],
+            limit=4096,
+        )
+        try:
+            data = json.loads(output.stdout)
+            if (
+                output.returncode
+                or output.truncated
+                or data["name"] != self.volume_name
+                or data["labels"]["com.coding-harness.managed"] != "true"
+                or data["labels"]["com.coding-harness.run"] != self.runner.run_id
+            ):
+                raise ValueError("Ownership mismatch")
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ExecutionUncertain("Task volume ownership could not be verified") from exc
+
+    async def export(self) -> dict[str, object]:
+        if not self.ready:
+            raise WorkspaceError("WORKSPACE_NOT_READY")
+        await self.runner.ensure_quiescent()
+        await self._verify_volume()
+        readonly = self.exporter
+        request = self._helper_request(["true"])
+        self.store.event(
+            self.runner.run_id,
+            "workspace.export_intent",
+            {
+                "attempt_id": request.attempt_id,
+                "volume_name": self.volume_name,
+            },
+        )
+        identity = await readonly.prepare_execution(request)
+        self.store.event(self.runner.run_id, "workspace.execution_created", identity.model_dump())
+        archive = self.root / "candidate.tar"
+        await self.runner.client.copy_out(
+            ["cp", f"{identity.execution_id}:/workspace/.", "-"], archive
+        )
+        result = await run_job("export", archive, self.root / "snapshot", self.root / "changes")
+        self.store.event(self.runner.run_id, "workspace.exported", result)
+        await readonly.result_committed(identity)
+        archive.unlink()
+        return result
+
+    async def cleanup(self) -> None:
+        # Explicit cleanup only; artifacts and database records remain available.
+        for manager in (self.runner, self.exporter):
+            await manager.ensure_quiescent()
+            for identity in list(manager.identities.values()):
+                await manager.result_committed(identity)
+        await self._verify_volume()
+        result = await self.runner.client.call(["volume", "rm", self.volume_name], limit=4096)
+        if result.returncode:
+            raise ExecutionUncertain("Task volume removal failed")
+        self.store.event(self.runner.run_id, "workspace.cleaned", {"volume_name": self.volume_name})
+
+    async def finalize(self, run_id: str, final_output: str) -> None:
+        if run_id != self.runner.run_id:
+            raise ExecutionUncertain("Finalizer run binding mismatch")
+        try:
+            changes = await self.export()
+            if changes.get("complete") is not True:
+                raise WorkspaceError("INCOMPLETE_CHANGESET")
+            run = self.store.read_run(run_id)
+            report = {
+                "schema_version": 1,
+                "run_id": run_id,
+                "status": "COMPLETED",
+                "state_authority": "SQLite; this artifact is valid after the run commits COMPLETED",
+                "execution_mode": "docker",
+                "verification": "NOT_GRADED",
+                "final_output": final_output,
+                "image_id": self.runner.report.image_id,
+                "changeset_hash": changes["changeset_hash"],
+                "model_turns": run.model_turns,
+                "tool_calls": run.tool_calls,
+                "usage": [usage.model_dump(mode="json") for usage in self.store.usages(run_id)],
+                "tool_results": [
+                    attempt.result.model_dump(mode="json")
+                    for attempt in self.store.attempts(run_id)
+                    if attempt.result
+                ],
+            }
+            reference = self.runner.artifacts.save("run-summary", json.dumps(report).encode())
+            self.store.event(
+                run_id, "artifact.created", {"artifact_id": reference, "kind": "run-summary"}
+            )
+        except (ExecutionUncertain, asyncio.CancelledError):
+            raise
+        except Exception as exc:
+            raise HarnessError(
+                ErrorInfo(
+                    code="EXPORT_FAILED",
+                    layer="environment",
+                    message="Final artifacts could not be completed",
+                )
+            ) from exc

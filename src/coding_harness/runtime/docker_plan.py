@@ -52,6 +52,8 @@ def create_plan(
     argv = [
         "docker",
         "create",
+        "--interactive",
+        "--entrypoint=",
         "--name",
         container,
         "--label",
@@ -65,6 +67,8 @@ def create_plan(
         "--user",
         "10001:10001",
         "--read-only",
+        "--interactive",
+        "--entrypoint=",
         "--cap-drop",
         "ALL",
         "--security-opt",
@@ -103,6 +107,8 @@ def create_plan(
         "LANG=C.UTF-8",
         "PYTHONDONTWRITEBYTECODE=1",
         "PYTHONUNBUFFERED=1",
+        "HARNESS_EXECUTION_PROTOCOL=1",
+        "HARNESS_EXECUTION_PROTOCOL=1",
         "PATH=/usr/local/bin:/usr/bin:/bin",
     ):
         argv.extend(["--env", value])

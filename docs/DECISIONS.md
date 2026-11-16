@@ -41,3 +41,20 @@ Linux 使用 descriptor-relative traversal 与 O_NOFOLLOW，Windows 缺少相同
 
 Docker CLI 可能从用户 config 自动向新容器注入代理环境变量。固定计划覆盖大小写 proxy
 字段为空值，后续真实测试仍需 canary 验证；不把只检查 argv 当作凭据隔离通过。
+
+## 2026-11-16：继续云上实现，验收状态分开记录
+
+用户明确选择继续云端开发，无需搬迁整个项目。资源能力只阻塞真实沙箱验收，后端、镜像准备
+与离线协议检查继续推进；不因同一已知环境问题提前停止所有开发。阶段分别记录实现和验证
+状态，不把 fake transport 或镜像构建成功计为 Docker 隔离通过。
+
+Runner 新增 prepare_execution / result_committed：创建完成后先保存稳定身份，再启动执行；
+结果事务失败时保留容器，不删除恢复证据。可选执行身份字段兼容已有 schema=1 JSON，
+没有改变 SQL 表结构或伪造迁移版本。完整审批/UNKNOWN/reconcile 仍属于 M2。
+
+快照与导出使用固定可信 Python 模块的独立进程，硬超时会回收该子进程；目标模块和启动脚本
+不进入控制面。容器内 worker 的文件/搜索操作与命令使用同一任务卷和固定 DockerSpec。
+
+镜像准备可联网，运行中工具不联网。云代理 CA 只通过可选 BuildKit secret 提供给 pip，
+不关闭 TLS、不 COPY 到镜像层、不作为运行时 env。基础镜像 digest 取自真实 registry 响应；
+系统包版本记录在镜像内，最终执行身份使用不可变 image ID。

@@ -125,3 +125,37 @@ def test_malformed_daemon_result_fails_closed(monkeypatch):
         lambda *a, **k: subprocess.CompletedProcess([], 0, "not-json", ""),
     )
     assert docker_report(SandboxConfig()).blockers == ["DOCKER_PROBE_FAILED"]
+
+
+@pytest.mark.parametrize(
+    "protocol,user,status",
+    [
+        ("1", "10001:10001", "AVAILABLE"),
+        (None, "root", "EXECUTION_IMAGE_PROTOCOL_REQUIRED"),
+    ],
+)
+def test_image_preflight_requires_execution_worker_and_nonroot_image_user(
+    monkeypatch,
+    protocol,
+    user,
+    status,
+):
+    monkeypatch.setattr("coding_harness.runtime.doctor.shutil.which", lambda _: "/bin/docker")
+    image_id = "sha256:" + "f" * 64
+    info = {
+        "ServerVersion": "test",
+        "OSType": "linux",
+        "MemoryLimit": True,
+        "PidsLimit": True,
+        "CpuCfsQuota": True,
+        "SecurityOptions": ["name=seccomp"],
+    }
+
+    def fake_run(argv, **kwargs):
+        payload = (
+            info if argv[1] == "info" else {"id": image_id, "protocol": protocol, "user": user}
+        )
+        return subprocess.CompletedProcess(argv, 0, json.dumps(payload), "")
+
+    monkeypatch.setattr("coding_harness.runtime.doctor.subprocess.run", fake_run)
+    assert docker_report(SandboxConfig(image=image_id)).image_status == status

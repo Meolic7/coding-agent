@@ -45,6 +45,17 @@ _EXCLUDED_DIRS = {
     ".kube",
 }
 _EXCLUDED_NAMES = {"credentials", "id_rsa", "id_ed25519", ".netrc", ".npmrc", ".pypirc"}
+_GENERATED_DIRS = {
+    ".venv",
+    "venv",
+    "node_modules",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "dist",
+    "build",
+}
 
 
 class WorkspaceError(ValueError):
@@ -331,7 +342,10 @@ def export_archive(
                 if member.isdir() and member.name in {".", "./"}:
                     continue
                 path = relative_path(member.name, directory=member.isdir())
-                if path in seen or excluded(path):
+                generated = any(
+                    part.casefold() in _GENERATED_DIRS for part in PurePosixPath(path).parts
+                )
+                if path in seen or (excluded(path) and not generated):
                     raise WorkspaceError("DUPLICATE_OR_EXCLUDED_PATH")
                 seen.add(path)
                 inventory.register(path, member.isdir())
@@ -339,10 +353,15 @@ def export_archive(
                     continue
                 if not member.isfile() or member.linkname or member.sparse is not None:
                     raise WorkspaceError("UNSUPPORTED_FILE_TYPE")
-                if member.size < 0 or member.size > limits.max_file_bytes:
+                if member.size < 0:
                     raise WorkspaceError("FILE_SIZE_LIMIT")
                 if total + member.size > limits.max_total_bytes:
                     raise WorkspaceError("TOTAL_SIZE_LIMIT")
+                if generated:
+                    total += member.size
+                    continue
+                if member.size > limits.max_file_bytes:
+                    raise WorkspaceError("FILE_SIZE_LIMIT")
                 stream = archive.extractfile(member)
                 if stream is None:
                     raise WorkspaceError("ARCHIVE_READ_FAILED")

@@ -242,3 +242,16 @@ def test_baseline_blob_tampering_is_rejected_before_use(project, tmp_path):
     blob.write_bytes(b"tampered")
     with pytest.raises(WorkspaceError, match="BASELINE_BLOB_INVALID"):
         write_snapshot_archive(snapshot_dir, io.BytesIO())
+
+
+def test_generated_test_cache_is_bounded_but_not_exported_as_candidate_change(project, tmp_path):
+    snapshot_dir = tmp_path / "snapshot"
+    create_snapshot(project, snapshot_dir)
+    candidate = archive_bytes(
+        [
+            ("code.py", (project / "code.py").read_bytes(), tarfile.REGTYPE),
+            (".pytest_cache/v/cache/nodeids", b"[]", tarfile.REGTYPE),
+        ]
+    )
+    result = export_archive(candidate, snapshot_dir, tmp_path / "export")
+    assert result.complete and result.changes == []

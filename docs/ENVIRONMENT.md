@@ -26,8 +26,22 @@
 这是开发环境的路径选择，不修改包管理器网络或沙箱权限。普通用户可以直接执行 README
 中的命令；复现本机命令时在前面加上这个变量即可。
 
-`harness doctor --json` 返回离线演示可用、production_runner=NOT_IMPLEMENTED_M1，Docker
+首次 M0 的 `harness doctor --json` 返回离线演示可用、production_runner=NOT_IMPLEMENTED_M1，Docker
 状态 BLOCKED_ENVIRONMENT。`scripts/check_docker.py --required` 返回 4，并列出
 MEMORY_LIMIT_UNAVAILABLE、PIDS_LIMIT_UNAVAILABLE、CPU_LIMIT_UNAVAILABLE、NOT_CONFIGURED。
 
 恢复环境后应重新运行 doctor/required preflight，不从本记录推断新环境能力。
+
+## 继续云端开发后的准备验证
+
+后续已从官方 registry 解析并固定 Python 3.12 Linux 基础镜像 digest，记录在
+docker/base-image.json（manifest 声明版本为 3.12.16-slim-bookworm）。基础镜像拉取成功，
+apt 安装 Git/ripgrep 成功。首次 pip 阶段因代理 TLS trust 失败；通过 BuildKit CA secret
+提供受信任 bundle 后，带 hash 的 Python 依赖与本项目 wheel 安装成功，并构建出执行镜像。
+
+image inspect / doctor 确认执行镜像 AVAILABLE、worker_protocol=1、默认 UID/GID 10001。
+最终 image ID 与 wheel hash 见 docker/image-build.json。该记录只代表本次本机准备结果，
+不代表任意其他环境已拥有该镜像，不替代 Docker 资源/隔离/取消验收。
+
+再次 required preflight 仍退出 4，剩余三项均为资源能力 false。显式选中的 Docker 测试在
+setup 阶段报 BLOCKED_ENVIRONMENT（pytest 退出 1），没有执行 Agent 容器任务。

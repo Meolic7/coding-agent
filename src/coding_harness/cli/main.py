@@ -209,8 +209,8 @@ def run(
     output(
         {
             "status": "BLOCKED_ENVIRONMENT",
-            "error_code": "PRODUCTION_RUNNER_NOT_IMPLEMENTED",
-            "message": "M0 supports only the explicit simulated demo; real execution requires M1.",
+            "error_code": "PRODUCTION_RUNNER_NOT_INTEGRATED",
+            "message": "Docker backend CLI integration and real sandbox acceptance are pending.",
             "doctor": report,
         },
         as_json=as_json,

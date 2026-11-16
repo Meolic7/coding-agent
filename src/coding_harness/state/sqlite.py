@@ -8,6 +8,7 @@ from pathlib import Path
 
 from coding_harness.contracts.types import (
     Event,
+    ExecutionIdentity,
     Message,
     Run,
     RunStatus,
@@ -295,13 +296,31 @@ class SQLiteStore:
             ),
         )
 
-    def start_attempt(self, attempt_id: str) -> None:
+    def start_attempt(self, attempt_id: str, identity: ExecutionIdentity | None = None) -> None:
         with self.transaction():
             attempt = self._attempt(attempt_id)
             if attempt.status != "PREPARED" or attempt.decision.effect != "ALLOW":
                 raise ValueError("Attempt is not permitted to start")
-            self._save_attempt(attempt.model_copy(update={"status": "STARTED"}))
-            self._event(attempt.run_id, "tool.started", {"attempt_id": attempt_id})
+            if identity and (
+                identity.attempt_id != attempt_id or identity.run_id != attempt.run_id
+            ):
+                raise ValueError("Execution identity binding mismatch")
+            self._save_attempt(
+                attempt.model_copy(
+                    update={
+                        "status": "STARTED",
+                        "execution_identity": identity,
+                    }
+                )
+            )
+            self._event(
+                attempt.run_id,
+                "tool.started",
+                {
+                    "attempt_id": attempt_id,
+                    "execution_identity": identity.model_dump() if identity else None,
+                },
+            )
 
     def finish_attempt(self, attempt_id: str, result: ToolResult) -> None:
         with self.transaction():

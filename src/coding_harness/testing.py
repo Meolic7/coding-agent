@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from coding_harness.contracts.errors import HarnessError
 from coding_harness.contracts.types import (
     ErrorInfo,
+    ExecutionIdentity,
     ExecutionRequest,
     ToolResult,
     content_hash,
@@ -26,6 +27,17 @@ class InMemoryRunner:
     @staticmethod
     def _error(code: str) -> HarnessError:
         return HarnessError(ErrorInfo(code=code, message="Simulated tool failed", layer="tool"))
+
+    async def prepare_execution(self, request: ExecutionRequest) -> ExecutionIdentity:
+        return ExecutionIdentity(
+            backend="memory",
+            execution_id=request.attempt_id,
+            run_id=request.run_id,
+            attempt_id=request.attempt_id,
+        )
+
+    async def result_committed(self, identity: ExecutionIdentity) -> None:
+        pass
 
     async def execute(self, request: ExecutionRequest) -> ToolResult:
         self.executions.append(request.model_copy(deep=True))

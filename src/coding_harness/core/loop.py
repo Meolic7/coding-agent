@@ -4,6 +4,7 @@ from coding_harness.contracts.errors import ExecutionUncertain, HarnessError
 from coding_harness.contracts.interfaces import (
     ContextManager,
     ModelProvider,
+    RunFinalizer,
     StateStore,
     TextSink,
     ToolExecutor,
@@ -29,9 +30,11 @@ class AgentLoop:
         tools: ToolExecutor,
         store: StateStore,
         sink: TextSink,
+        finalizer: RunFinalizer | None = None,
     ) -> None:
         self.model, self.context, self.tools = model, context, tools
         self.store, self.sink = store, sink
+        self.finalizer = finalizer
 
     async def execute(self, run_id: str) -> Run:
         run = self.store.transition(run_id, RunStatus.RUNNING, phase="model")
@@ -71,6 +74,16 @@ class AgentLoop:
                     pending = list(message.tool_calls)
                     if reason == StopReason.END:
                         self.store.set_phase(run_id, "finalizing")
+                        if self.finalizer is not None:
+                            await self.finalizer.finalize(run_id, message.content)
+                        elif run.execution_mode == "docker":
+                            raise HarnessError(
+                                ErrorInfo(
+                                    code="FINALIZER_REQUIRED",
+                                    layer="environment",
+                                    message="Docker runs require change export",
+                                )
+                            )
                         return self.store.transition(
                             run_id, RunStatus.COMPLETED, phase="done", final_output=message.content
                         )

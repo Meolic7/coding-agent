@@ -5,7 +5,7 @@
 | 阶段 | implementation_status | verification_status |
 | --- | --- | --- |
 | M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，尚未运行 |
-| M1 真实沙箱 | PARTIAL：工作区导入导出、固定 Docker 执行计划与 F01/F04 草案 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制，无固定镜像；未开放生产 Runner |
+| M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷/导出/finalizer、镜像与验收用例；CLI 集成/监控边界待补齐 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；执行镜像已构建，未开放生产 run |
 | M2–M5 | NOT_STARTED | NOT_RUN |
 
 ## 已实现
@@ -18,7 +18,7 @@ status/trace；真实 run 明确报环境/阶段错误。
 固定脚本完成读取 → 编辑 → 预设测试响应 → 最终文本；支持越界拒绝、预算、模型错误和流中断
 演示。所有结果明确 simulated，未执行真实 pytest 或项目代码，未运行独立 grader。
 
-## 实际验证
+## 初始 M0 验证（历史记录）
 
 在 [ENVIRONMENT.md](ENVIRONMENT.md) 记录的 Linux/Python 3.12.14 环境执行。
 本机 uv 命令加 `UV_CACHE_DIR=/tmp/coding-harness-uv-cache` 以避开只读默认缓存目录。
@@ -45,7 +45,7 @@ stop_reason、事件/输出/解析上限、预算截断批次的 call/result 配
 
 ## 已知限制与下一阶段
 
-- M0 CLI 不访问或修改真实项目；没有生产 DockerRunner、真实测试和 API 适配器。
+- 当前 CLI run 尚未接通 DockerRunner，没有实际项目闭环验收或真实模型 API 适配器。
 - 没有 resume/cancel/审批/apply 命令。中断或结果写入失败的 run 保留意图，禁止自动重放。
 - 数据库 schema 版本为 1；不兼容的未来版本拒绝打开。当前没有跨版本迁移需求。
 - Windows 离线工作流仅已配置；完整 Windows/Docker Desktop 验收保持 NOT_RUN_PLATFORM。
@@ -66,7 +66,7 @@ cgroup 内存/CPU/PID 控制的受支持环境和固定执行镜像，接续 M1 
 F01/F04 最小项目、公开测试与参考 patch 已放入 evals/fixtures；只计划将 agent_visible
 导入任务卷。它们仍为 m1-draft-1，original-fails/reference-passes 未运行，不是 M3 grader。
 
-最新实际验证：Ruff 检查/格式通过；mypy 对 32 个源文件无错误；
+上次独立模块验证：Ruff 检查/格式通过；mypy 对 32 个源文件无错误；
 `uv run pytest -m "unit or contract"` 为 **111 passed in 2.96s**，无 skip。
 其中 25 个新增工作区边界案例、14 个 Docker 参数案例为离线验证；不证明容器隔离。
 再次执行 required Docker preflight 仍退出 4，三个资源能力仍为 false。
@@ -79,3 +79,38 @@ F01/F04 最小项目、公开测试与参考 patch 已放入 evals/fixtures；�
 
 Windows secure snapshot 尚未实现，缺少 descriptor API 时明确拒绝。新增相关用例在该平台
 会显式 skip，不能视为 Windows 快照验收。M0 平台契约测试不依赖这部分。
+
+## 继续云端开发：M1 后端与镜像准备
+
+用户明确选择继续云端开发、将无法运行的真实验收单列。新增：
+
+- DockerRunner 的创建/身份核对/启动/停止确认/结果提交后删除；未知 create 回复、归属不匹配、
+  action 被替换或启动 RPC 未协调时保留不确定性，不自动重放。
+- image-side worker 的 list/read/search/edit，固定 ripgrep 参数、预期 hash、链接/特殊文件拒绝、
+  原子替换、原字节/换行与有界模型预览。命令/文件工具共享同一 Docker 执行配置。
+- 有界 Docker CLI 传输及 artifacts 配额，任务卷导入/导出、可信归档进程的硬超时，完成前的
+  RunFinalizer。生成测试缓存被有界忽略，敏感路径和链接仍拒绝。
+- 真实 Docker 验收用例：F01/F04 改码/公开测试/导出、非 root/无控制面 secret/socket、
+  timeout/输出边界。默认离线运行不选择这些用例，显式选择时缺条件直接失败。
+
+最新已运行的离线套件为 **149 passed，4 deselected**，没有 skip；Ruff 与 mypy（38 个源文件）
+通过。包含实际启动并超时终止一个固定、可信 Python 控制子进程的检查；它不执行目标项目。
+
+执行镜像准备已实际进行：首次构建因云代理 TLS trust 失败；通过可选 BuildKit CA secret
+保持证书验证后构建成功。基础镜像固定到 docker/base-image.json 的实际 registry digest，
+Python/pytest 等依赖由 uv 导出带 hash 的锁文件。最终本机 image ID 见构建记录。
+镜像构建是可信准备工作，不等于产品沙箱隔离验收。
+
+明确选择 Docker 套件时，当前实测在 F01 setup 阶段得到 BLOCKED_ENVIRONMENT：
+MEMORY_LIMIT_UNAVAILABLE / PIDS_LIMIT_UNAVAILABLE / CPU_LIMIT_UNAVAILABLE，pytest 退出 1；
+没有 Docker 任务进入执行。required preflight 退出 4，镜像显示 AVAILABLE、worker_protocol=1。
+
+接续事项：接通显式 ScriptedModel 的生产 CLI 流程、补齐命令前后与长命令软限额检查的协调，
+然后补 M2 的取消/恢复/审批。真实 Docker、Windows 和真实模型成绩继续待验证，不能阻止
+可独立进行的实现与离线验证。
+
+本轮最终复核：离线 149 passed / 4 deselected；Ruff 检查和格式通过；mypy 38 个源文件通过；
+uv sync --locked、wheel/sdist 构建通过。最新 wheel 安装到独立虚拟环境后，在仓库外运行 demo
+得到 COMPLETED / simulated。附件规范与 docs/DEVELOPMENT_SPEC.md 的 SHA-256 完全一致。
+执行镜像及其 wheel hash 已记录到 docker/image-build.json；最新 doctor 明确显示
+IMPLEMENTED_PENDING_CLI_INTEGRATION、镜像 AVAILABLE、三个资源 blocker，无虚假的隔离成绩。
