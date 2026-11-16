@@ -1,0 +1,118 @@
+"""Test/demo-only adapter. There is deliberately no host filesystem or process access."""
+
+import fnmatch
+from collections.abc import Mapping
+
+from coding_harness.contracts.errors import HarnessError
+from coding_harness.contracts.types import (
+    ErrorInfo,
+    ExecutionRequest,
+    ToolResult,
+    content_hash,
+)
+from coding_harness.tools.schema import EditFile, ListFiles, ReadFile, Search
+
+
+class InMemoryRunner:
+    def __init__(
+        self,
+        files: Mapping[str, str],
+        command_results: Mapping[tuple[str, ...], tuple[int, str, str]],
+    ) -> None:
+        self.files = dict(files)
+        self.command_results = dict(command_results)
+        self.executions: list[ExecutionRequest] = []
+
+    @staticmethod
+    def _error(code: str) -> HarnessError:
+        return HarnessError(ErrorInfo(code=code, message="Simulated tool failed", layer="tool"))
+
+    async def execute(self, request: ExecutionRequest) -> ToolResult:
+        self.executions.append(request.model_copy(deep=True))
+        name, args = request.action.tool_name, request.action.arguments
+        data: dict[str, object] = {"simulated": True}
+        truncated = False
+        if name == "read_file":
+            read = ReadFile.model_validate(args)
+            if read.path not in self.files:
+                raise self._error("FILE_NOT_FOUND")
+            original = self.files[read.path]
+            raw = "".join(original.splitlines(keepends=True)[read.start_line - 1 :]).encode("utf-8")
+            data.update(
+                content=raw[: read.max_bytes].decode("utf-8", errors="ignore"),
+                content_hash=content_hash(original),
+            )
+            truncated = len(raw) > read.max_bytes
+        elif name == "edit_file":
+            edit = EditFile.model_validate(args)
+            old = self.files.get(edit.path)
+            if edit.operation == "create":
+                if old is not None or any(p.casefold() == edit.path.casefold() for p in self.files):
+                    raise self._error("FILE_CONFLICT")
+            elif old is None or content_hash(old) != edit.expected_hash:
+                raise self._error("FILE_CONFLICT")
+            if edit.operation == "delete":
+                del self.files[edit.path]
+            else:
+                self.files[edit.path] = edit.content
+            data["content_hash"] = (
+                None if edit.operation == "delete" else content_hash(edit.content)
+            )
+        elif name == "list_files":
+            listing = ListFiles.model_validate(args)
+            prefix = "" if listing.path == "." else listing.path + "/"
+            paths = sorted(
+                p
+                for p in self.files
+                if p.startswith(prefix) and fnmatch.fnmatchcase(p.rsplit("/", 1)[-1], listing.glob)
+            )
+            data["paths"] = paths[: listing.limit]
+            truncated = len(paths) > listing.limit
+        elif name == "search":
+            search = Search.model_validate(args)
+            matches: list[dict[str, object]] = []
+            prefix = "" if search.path == "." else search.path + "/"
+            for path, content in sorted(self.files.items()):
+                if path != search.path and not path.startswith(prefix):
+                    continue
+                for line, value in enumerate(content.splitlines(), 1):
+                    if search.query in value:
+                        matches.append({"path": path, "line": line, "text": value[:200]})
+                        if len(matches) > search.limit:
+                            break
+                if len(matches) > search.limit:
+                    break
+            data["matches"] = matches[: search.limit]
+            truncated = len(matches) > search.limit
+        elif name == "run_command":
+            argv = args["argv"]
+            if not isinstance(argv, list) or not all(isinstance(arg, str) for arg in argv):
+                raise self._error("INVALID_ARGV")
+            # Exact lookup only: never execute an argv or interpret a shell string.
+            key = tuple(str(arg) for arg in argv)
+            if key not in self.command_results:
+                raise self._error("UNSCRIPTED_COMMAND")
+            code, stdout, stderr = self.command_results[key]
+            raw_out = stdout.encode("utf-8")
+            raw_err = stderr.encode("utf-8")
+            preview_out = raw_out[:16384].decode("utf-8", errors="ignore")
+            preview_err = raw_err[:16384].decode("utf-8", errors="ignore")
+            return ToolResult(
+                tool_call_id=request.tool_call_id,
+                status="succeeded" if code == 0 else "failed",
+                exit_code=code,
+                stdout_preview=preview_out,
+                stderr_preview=preview_err,
+                data={"simulated": True},
+                truncated=len(raw_out) > 16384 or len(raw_err) > 16384,
+            )
+        else:
+            raise self._error("UNKNOWN_TOOL")
+        return ToolResult.model_validate(
+            {
+                "tool_call_id": request.tool_call_id,
+                "status": "succeeded",
+                "data": data,
+                "truncated": truncated,
+            }
+        )

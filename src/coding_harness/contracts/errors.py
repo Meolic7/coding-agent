@@ -1,0 +1,11 @@
+from coding_harness.contracts.types import ErrorInfo
+
+
+class HarnessError(Exception):
+    def __init__(self, error: ErrorInfo) -> None:
+        super().__init__(error.code)
+        self.error = error
+
+
+class ExecutionUncertain(Exception):
+    """An execution may have happened; do not retry automatically."""

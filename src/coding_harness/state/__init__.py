@@ -1,0 +1,1 @@
+"""Local, authoritative persistence adapters."""

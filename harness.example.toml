@@ -1,0 +1,16 @@
+# Only use configurations explicitly chosen by the user, outside target project trust.
+[run]
+max_model_turns = 30
+max_tool_calls = 60
+max_active_seconds = 600
+max_repeated_failures = 3
+
+[sandbox]
+backend = "docker"
+network = "none"
+memory_mb = 1024
+cpus = 1.0
+pids_limit = 128
+command_timeout_seconds = 60
+# Set a locally available immutable image ID/digest before M1 acceptance.
+# image = "sha256:..."

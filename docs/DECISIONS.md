@@ -1,0 +1,30 @@
+# 实施决策
+
+## 2026-11-16：首轮交付 M0
+
+仓库为空。采用附件确定的 Python 单包架构，先固定 Python 3.12（本机 3.12.14）；声明
+范围为 >=3.12,<3.13。uv.lock 由实际依赖解析生成。Windows 同版本离线 CI 已配置，未实测。
+
+Docker daemon 可访问，但 MemoryLimit/PidsLimit/CpuCfsQuota 均为 false，不满足强制资源
+约束。选择完成 M0 并将 M1 保持 BLOCKED_ENVIRONMENT，不弱化限制、不改为宿主执行。
+镜像准备与 DockerRunner 等待具备验收条件后实施。
+
+## 2026-11-16：模拟执行入口显式隔离
+
+测试和 `demo` 使用 InMemoryRunner；模拟文件为字符串字典，命令为 argv 精确匹配的预设
+结果。真实 `run` 返回错误，不能自动选择此替身。没有网络模型或 API Key 时不妨碍离线验证。
+
+## 2026-11-16：原子状态用例与阶段接口
+
+StateStore 在 M0 暴露原子用例方法，由 SQLiteStore 内部事务绑定事件；不让核心循环跨异步
+等待持有 SQLite 事务。先实现当前使用的会话、run、消息、attempt、事件、usage 和迁移表。
+审批、artifacts、执行身份/UNKNOWN 状态和完整恢复协议按 M1/M2 增加，不创建未使用占位类。
+
+未知 token/费用保留 null。模型失败请求也记录一次 request 和 unknown usage。模型错误
+无自动重试，避免在部分流或不确定计费时重复请求。真实服务价格/预算协议留在 M3。
+
+## 2026-11-16：控制器超时保留不确定性
+
+等待模型超时可停止为 BUDGET_EXCEEDED；工具已进入执行时超时则保留 STARTED，并进入
+RECOVERY_REQUIRED。不能把协程被取消当成真实执行实体已经停止。M0 不提供 resume，禁止
+重放未完成 run；真实 reconcile 和取消协调必须在后续阶段补齐。

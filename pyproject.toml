@@ -1,0 +1,52 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "coding-agent-harness"
+version = "0.1.0a0"
+description = "An observable coding agent harness with a deterministic offline baseline"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "filelock>=3.16,<4",
+  "platformdirs>=4.3,<5",
+  "pydantic>=2.10,<3",
+  "rich>=13.9,<15",
+  "typer>=0.15,<1",
+]
+
+[project.scripts]
+harness = "coding_harness.cli.main:app"
+
+[dependency-groups]
+dev = ["mypy>=1.15,<2", "pytest>=8.3,<10", "pytest-asyncio>=0.25,<2", "ruff>=0.11,<1"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers -m 'unit or contract'"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+  "unit: deterministic unit checks without Docker or API credentials",
+  "contract: offline boundary and protocol checks",
+  "docker: real Docker acceptance; requires explicit preflight",
+  "windows: platform-specific checks",
+  "live_llm: paid model checks; never enabled implicitly",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+extend-exclude = ["docs/DEVELOPMENT_SPEC.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src/coding_harness"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/coding_harness"]
