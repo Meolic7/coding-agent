@@ -1,10 +1,24 @@
-from coding_harness.contracts.types import ErrorInfo
+from coding_harness.contracts.types import ErrorInfo, Usage
 
 
 class HarnessError(Exception):
-    def __init__(self, error: ErrorInfo) -> None:
+    def __init__(self, error: ErrorInfo, usage: Usage | None = None) -> None:
         super().__init__(error.code)
         self.error = error
+        self.usage = usage
+
+
+def model_failure_usage(error: BaseException) -> Usage | None:
+    # Preserve the original CancelledError type: asyncio.timeout recognizes it by identity.
+    current: BaseException | None = error
+    for _ in range(8):
+        if current is None:
+            break
+        usage = getattr(current, "model_usage", None)
+        if isinstance(usage, Usage):
+            return usage
+        current = current.__cause__
+    return None
 
 
 class CancellationRequested(HarnessError):

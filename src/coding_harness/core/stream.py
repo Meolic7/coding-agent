@@ -1,4 +1,6 @@
+import asyncio
 import json
+from collections.abc import AsyncIterator
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -8,6 +10,7 @@ from coding_harness.contracts.types import (
     ErrorInfo,
     Message,
     ModelError,
+    ModelEvent,
     ModelRequest,
     StopReason,
     TextDelta,
@@ -22,9 +25,10 @@ from coding_harness.contracts.types import (
 _ARGUMENTS = TypeAdapter(dict[str, object])
 
 
-def protocol_error(code: str) -> HarnessError:
+def protocol_error(code: str, usage: Usage | None = None) -> HarnessError:
     return HarnessError(
-        ErrorInfo(code=code, layer="protocol", message="Model turn violated the stream contract")
+        ErrorInfo(code=code, layer="protocol", message="Model turn violated the stream contract"),
+        usage,
     )
 
 
@@ -53,58 +57,80 @@ async def collect_turn(
     usage: Usage | None = None
     byte_count = 0
     event_count = 0
+
+    def fail(code: str) -> HarnessError:
+        return protocol_error(code, usage)
+
+    events: AsyncIterator[ModelEvent] | None = None
     try:
-        async for event in model.stream(request):
+        events = model.stream(request)
+        async for event in events:
             event_count += 1
             if event_count > 10000:
-                raise protocol_error("MODEL_EVENT_LIMIT")
+                raise fail("MODEL_EVENT_LIMIT")
             if isinstance(event, UsageEvent):
                 if usage is not None:
-                    raise protocol_error("DUPLICATE_USAGE")
+                    raise fail("DUPLICATE_USAGE")
                 usage = event.usage
                 continue
             if reason is not None:
-                raise protocol_error("EVENT_AFTER_COMPLETION")
+                raise fail("EVENT_AFTER_COMPLETION")
             if isinstance(event, ModelError):
-                raise HarnessError(event.error)
+                raise HarnessError(event.error, usage)
             if isinstance(event, TextDelta):
                 byte_count += len(event.text.encode("utf-8"))
                 if byte_count > 65536:
-                    raise protocol_error("MODEL_OUTPUT_LIMIT")
+                    raise fail("MODEL_OUTPUT_LIMIT")
                 text.append(event.text)
                 sink(event.text)
             elif isinstance(event, ToolCallDelta):
                 byte_count += len(event.arguments_json.encode("utf-8"))
                 if byte_count > 65536 or (event.tool_name and len(event.tool_name) > 128):
-                    raise protocol_error("MODEL_OUTPUT_LIMIT")
+                    raise fail("MODEL_OUTPUT_LIMIT")
                 if event.tool_name is not None:
                     if event.index in names:
-                        raise protocol_error("DUPLICATE_TOOL_NAME")
+                        raise fail("DUPLICATE_TOOL_NAME")
                     names[event.index] = event.tool_name
                 fragments.setdefault(event.index, []).append(event.arguments_json)
             elif isinstance(event, TurnCompleted):
                 reason = event.stop_reason
             else:
-                raise protocol_error("INVALID_MODEL_EVENT")
-    except HarnessError:
+                raise fail("INVALID_MODEL_EVENT")
+    except asyncio.CancelledError as exc:
+        exc.__dict__["model_usage"] = usage
         raise
-    except Exception as exc:
+    except HarnessError as exc:
+        if exc.usage is None and usage is not None:
+            raise HarnessError(exc.error, usage) from None
+        raise
+    except Exception:
         # Do not expose provider exceptions: they can contain headers, keys or request content.
         raise HarnessError(
             ErrorInfo(
                 code="MODEL_STREAM_ERROR",
                 layer="model",
                 message="Model stream failed; usage may be unknown",
-            )
-        ) from exc
+            ),
+            usage,
+        ) from None
+    finally:
+        try:
+            close = getattr(events, "aclose", None)
+            if close is not None:
+                await close()
+        except asyncio.CancelledError as exc:
+            exc.__dict__["model_usage"] = usage
+            raise
+        except Exception:
+            pass
     if reason is None:
-        raise protocol_error("STREAM_INTERRUPTED")
+        raise fail("STREAM_INTERRUPTED")
     calls: list[ToolCall] = []
     if set(fragments) != set(range(len(fragments))):
-        raise protocol_error("INVALID_TOOL_INDEX")
+        raise fail("INVALID_TOOL_INDEX")
     for index, parts in sorted(fragments.items()):
         if not names.get(index):
-            raise protocol_error("INCOMPLETE_TOOL_CALL")
+            raise fail("INCOMPLETE_TOOL_CALL")
         try:
             raw = json.loads(
                 "".join(parts), object_pairs_hook=_unique_object, parse_constant=_invalid_constant
@@ -118,15 +144,15 @@ async def collect_turn(
                     "arguments": raw,
                 }
             )
-        except (ValueError, ValidationError, RecursionError) as exc:
-            raise protocol_error("INVALID_TOOL_JSON") from exc
+        except (ValueError, ValidationError, RecursionError):
+            raise fail("INVALID_TOOL_JSON") from None
         calls.append(call)
     if reason == StopReason.TOOLS and not calls or reason == StopReason.END and calls:
-        raise protocol_error("STOP_REASON_MISMATCH")
+        raise fail("STOP_REASON_MISMATCH")
     if reason not in {StopReason.END, StopReason.TOOLS}:
-        raise protocol_error(f"MODEL_STOP_{reason.value.upper()}")
+        raise fail(f"MODEL_STOP_{reason.value.upper()}")
     if reason == StopReason.END and not "".join(text).strip():
-        raise protocol_error("EMPTY_FINAL_OUTPUT")
+        raise fail("EMPTY_FINAL_OUTPUT")
     return (
         Message(run_id=request.run_id, role="assistant", content="".join(text), tool_calls=calls),
         usage or Usage(),

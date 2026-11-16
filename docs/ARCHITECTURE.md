@@ -7,7 +7,7 @@ Docker、供应商 SDK、Rich、Typer 或文件锁实现。
 | 模块 | 当前实现 |
 | --- | --- |
 | contracts | Pydantic strict + extra=forbid 数据契约、Protocol、类型化错误 |
-| models | ScriptedModel 按轮次回放事件；显式有界 JSON 脚本，不访问网络 |
+| models | ScriptedModel；OpenAI 兼容协议库、显式环境引用、受限 SSE、凭据封装；实时 CLI 待预算 |
 | core | 顺序循环、流组装、预算、Application、取消监测、Cancellation/RecoveryCoordinator |
 | context | 完整历史视图；发起模型请求前验证 call/result 配对，无压缩 |
 | tools | 五种工具 schema、路径规范化、统一 Gateway |
@@ -34,7 +34,8 @@ AgentLoop 的 RunFinalizer 在 phase=finalizing、状态仍为 RUNNING 时执行
 报告后才提交 COMPLETED。导出失败保留执行事实并记录 FAILED。模拟与 Docker 模式的 summary
 分别标记 SIMULATED_NOT_GRADED / NOT_GRADED，不将 Agent 停止等同于任务评分通过。
 
-工具 ASK 衔接与完整恢复在 M2 后续；真实模型与 grader 在 M3。当前没有项目插件自动加载机制。
+工具 ASK 衔接与完整恢复在 M2 后续；M3 协议库已实现，实时预算/组装与 grader 待补齐。
+当前没有项目插件自动加载机制。
 
 Application 在 run 锁内执行 RunPreparer，成功后才进入模型循环。CLI 在创建控制状态前校验
 严格预检、脚本与状态/项目路径隔离。Docker Runner 必须绑定 WorkspaceGuard，不能省略命令
@@ -54,3 +55,8 @@ ApprovalService 只提供通用操作契约，不调用 Runner 或宿主文件�
 准备阶段的 RPC 先协调；RunCanceller 只在所有已知启动请求与执行实体停止后确认。SQLite
 对模型/工具开始意图和完成提交再次检查取消，已结束 run 不改写终态。跨进程接管的旧 RPC
 保守记为不确定；cleanup 独立于 CANCELLED。新 JSON 字段有默认值，SQL schema 仍为 2。
+
+供应商字段、HTTPX、SSE 与鉴权只存在 models 适配层。完整 [DONE] 前不交付工具调用，内部
+call ID 与供应商 ID 独立。核心收集器在失败/取消/超时中保留已观察 Usage，并主动关闭可关闭
+的流；保留 CancelledError 原类型以维持 asyncio.timeout 语义。缺失用量保留 unknown。
+实时组装在预算护栏完成前禁用，没有模型/服务自动 fallback。

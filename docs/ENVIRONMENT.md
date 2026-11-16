@@ -60,3 +60,7 @@ M2 首轮新增 resume 的已安装 wheel 检查：使用真实 daemon 查询随
 不可用 daemon 配置下确认取消，退出 130。旧执行意图/实体缺失的合成记录用当前实际 daemon
 查询后保留 RECOVERY_REQUIRED / UNKNOWN，退出 6。没有项目执行或新任务容器。
 真实 CAN01 独立用例仍在 fixture 预检阶段被三个资源 blocker 拒绝，主体未运行。
+
+M3 协议库引入 HTTPX 0.28.1，实际 uv 锁定总包数为 32；对应生产/镜像 requirements 带 hash
+导出并安装。独立 wheel 从仓库外对真实 loopback HTTP 服务验证 SSE 与合成 usage，
+没有调用真实模型服务。执行镜像含新 wheel/依赖，构建记录同步更新，资源验收仍保持阻塞。

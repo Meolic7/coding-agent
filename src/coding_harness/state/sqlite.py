@@ -256,10 +256,12 @@ class SQLiteStore:
                 },
             )
 
-    def record_model_failure(self, run_id: str, turn_id: str, error_code: str) -> None:
+    def record_model_failure(
+        self, run_id: str, turn_id: str, error_code: str, usage: Usage | None = None
+    ) -> None:
         with self.transaction():
             run = self.read_run(run_id)
-            usage = Usage()
+            usage = usage or Usage()
             self.db.execute(
                 "INSERT INTO usages(run_id, data) VALUES(?, ?)", (run_id, usage.model_dump_json())
             )

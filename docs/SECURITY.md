@@ -18,7 +18,8 @@ SQLite 位于项目外的用户数据目录，POSIX 文件权限为 0600，新�
 Windows ACL 未实测。消息、脚本副本与 artifacts 保存在本地；不含远程遥测。CLI 人读流在
 stderr，JSON/JSONL 在 stdout；控制字符转义，Rich markup 关闭。诊断只选取 Docker 能力，
 不打印代理、认证配置或整个环境。脚本为显式 JSON 数据，有字节/事件上限，不执行控制面代码。
-当前没有真实模型 API 或凭据加载器；不要把凭据写入任务文本、脚本或提交到仓库。
+已加入协议库的显式凭据解析，实时 CLI 仍禁用。只读取可信配置命名的环境变量；凭据为
+SecretStr，不进入模型消息、公开配置摘要、状态或异常。不要把凭据写入任务文本、脚本或仓库。
 
 Docker 容器固定使用 UID/GID 10001、断网、只读 rootfs、cap-drop、no-new-privileges、
 CPU/内存/PID 限制、有界 tmpfs/日志，不挂载原项目、用户 home、Docker socket 或控制数据库。
@@ -52,3 +53,9 @@ BoundedProcess 仅执行 Docker CLI 和固定可信工作区作业；工作区�
 
 Docker 隔离依赖宿主内核、daemon 和资源能力，不提供任意恶意多租户运行保证。
 云平台外层限制不计为本产品的隔离证据。实现细节见 WORKSPACES，验收记录见 PROGRESS。
+
+模型协议库的控制面请求要求 HTTPS，明确 loopback 服务可用 HTTP；远程禁止匿名模式，
+URL 禁止 userinfo/query/fragment。拒绝重定向，不把 Authorization 转发到另一个地址。
+响应只接受未压缩 UTF-8 SSE，字节/帧/事件有界，关闭失败或取消的流；错误不回显服务正文。
+配置声明不等于远程能力验收。关闭连接不证明服务未计费，缺失费用保持 unknown。
+token/费用护栏尚未接通，因此生产 run 保持脚本入口，不自动使用环境中的真实密钥。

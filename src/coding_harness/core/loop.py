@@ -1,6 +1,11 @@
 import asyncio
 
-from coding_harness.contracts.errors import CancellationRequested, ExecutionUncertain, HarnessError
+from coding_harness.contracts.errors import (
+    CancellationRequested,
+    ExecutionUncertain,
+    HarnessError,
+    model_failure_usage,
+)
 from coding_harness.contracts.interfaces import (
     ContextManager,
     ModelProvider,
@@ -68,7 +73,7 @@ class AgentLoop:
                         message, usage, reason = await collect_turn(self.model, request, self.sink)
                     except HarnessError as exc:
                         self.store.record_model_failure(
-                            run_id, request.model_turn_id, exc.error.code
+                            run_id, request.model_turn_id, exc.error.code, exc.usage
                         )
                         active_model = None
                         raise
@@ -118,9 +123,11 @@ class AgentLoop:
                                     message="Repeated failures exceeded limit",
                                 )
                             )
-        except TimeoutError:
+        except TimeoutError as exc:
             if active_model is not None:
-                self.store.record_model_failure(run_id, active_model, "ACTIVE_TIME_BUDGET")
+                self.store.record_model_failure(
+                    run_id, active_model, "ACTIVE_TIME_BUDGET", model_failure_usage(exc)
+                )
             return self._stop(
                 run_id,
                 policy,
@@ -149,9 +156,14 @@ class AgentLoop:
                 exc.error,
                 RunStatus.BUDGET_EXCEEDED if exc.error.layer == "budget" else RunStatus.FAILED,
             )
-        except (ExecutionUncertain, asyncio.CancelledError):
+        except (ExecutionUncertain, asyncio.CancelledError) as exc:
             if active_model is not None:
-                self.store.record_model_failure(run_id, active_model, "CONTROLLER_INTERRUPTED")
+                self.store.record_model_failure(
+                    run_id,
+                    active_model,
+                    "CONTROLLER_INTERRUPTED",
+                    model_failure_usage(exc),
+                )
             return self._stop(
                 run_id,
                 policy,

@@ -2,7 +2,7 @@ import tomllib
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from coding_harness.contracts.types import Budget, Contract, content_hash
 
@@ -17,9 +17,37 @@ class SandboxConfig(Contract):
     command_timeout_seconds: int = Field(default=60, ge=1, le=300)
 
 
+class OpenAIModelConfig(Contract):
+    provider: Literal["openai_compatible"]
+    base_url_env: str = Field(default="HARNESS_MODEL_BASE_URL", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    api_key_env: str | None = Field(
+        default="HARNESS_MODEL_API_KEY", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$"
+    )
+    model_env: str = Field(default="HARNESS_MODEL_ID", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    context_window_tokens: int = Field(ge=128, le=2000000)
+    max_output_tokens: int = Field(ge=1, le=65536)
+    output_token_field: Literal["max_tokens", "max_completion_tokens"]
+    supports_tools: Literal[True]
+    stream_usage: bool = True
+    temperature: float | None = Field(default=None, ge=0, le=2, allow_inf_nan=False)
+    request_timeout_seconds: int = Field(default=60, ge=1, le=300)
+
+    @model_validator(mode="after")
+    def explicit_limits(self) -> "OpenAIModelConfig":
+        if self.max_output_tokens >= self.context_window_tokens:
+            raise ValueError("Output limit must leave room for input")
+        references = [self.base_url_env, self.model_env]
+        if self.api_key_env is not None:
+            references.append(self.api_key_env)
+        if len(set(references)) != len(references):
+            raise ValueError("Model environment references must be distinct")
+        return self
+
+
 class Config(Contract):
     run: Budget = Field(default_factory=Budget)
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
+    model: OpenAIModelConfig | None = None
 
     @property
     def revision(self) -> str:

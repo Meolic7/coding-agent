@@ -1,0 +1,14 @@
+# Protocol-library profile only. Live CLI remains disabled pending budget integration.
+# Set actual values in a trusted user environment, never in a target repository.
+[model]
+provider = "openai_compatible"
+base_url_env = "HARNESS_MODEL_BASE_URL"
+api_key_env = "HARNESS_MODEL_API_KEY"
+model_env = "HARNESS_MODEL_ID"
+# Replace these capability declarations with values confirmed for the selected service/model.
+context_window_tokens = 32768
+max_output_tokens = 4096
+output_token_field = "max_completion_tokens"
+supports_tools = true
+stream_usage = true
+request_timeout_seconds = 60

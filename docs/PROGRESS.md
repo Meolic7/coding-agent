@@ -7,7 +7,8 @@
 | M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，未实测 |
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
 | M2 恢复与审批 | PARTIAL：UNKNOWN、reconcile/resume、通用审批、独立取消请求与当前控制者协调；工具 ASK/恢复决策待补齐 | 离线恢复/审批/取消 PASS；真实 REC01/CAN01 受环境阻塞 |
-| M3–M5 | NOT_STARTED | NOT_RUN |
+| M3 模型与评测 | PARTIAL：OpenAI 兼容协议库、显式配置与失败用量保留；预算/实时入口/grader 待补齐 | 离线协议 PASS；真实服务与评分 NOT_RUN |
+| M4–M5 | NOT_STARTED | NOT_RUN |
 
 ## 已实现
 
@@ -60,7 +61,7 @@ wheel hash 见 [image-build.json](../docker/image-build.json)。
 继续 M2 的工具 ASK 衔接、恢复后的明确决策及故障窗口验收。M1 在支持 cgroup 内存/CPU/PID
 控制的环境补真实 Docker F01/F04、超时、输出和隔离验收。无需因这一已知阻塞迁移整个开发。
 
-M3 的真实 API/独立 grader 与十项夹具、M4 压缩/记忆、M5 Windows/apply 仍未实现。
+M3 的实时入口预算、独立 grader 与十项夹具、M4 压缩/记忆、M5 Windows/apply 仍待实现。
 Windows 离线 CI 仅已配置，完整 Windows/Docker Desktop 保持 NOT_RUN_PLATFORM。
 数据库当前 schema=2，事务升级既有 schema=1；未知版本或缺失迁移链拒绝打开。
 
@@ -146,3 +147,28 @@ CLI run/demo/resume/cancel 的未确认 KeyboardInterrupt 返回 CONTROLLER_INTE
 daemon 配置下两次 cancel 均退出 130、请求事件只一次；仅有旧执行意图的记录通过真实 daemon
 缺失资源查询返回 6 / RECOVERY_REQUIRED / UNKNOWN，没有启动项目操作。镜像与 wheel 同步重建。
 最终 wheel 的仓库外中断注入也返回 6 / STOP_NOT_CONFIRMED，保留已知 run_id，没有项目执行。
+
+## M3：OpenAI 兼容协议库
+
+新增显式模型配置/环境引用解析、HTTPS（或明确 loopback HTTP）、Bearer 凭据封装、
+Chat Completions 文本/函数工具流适配器。声明模型上下文、输出字段和工具能力，不猜模型、
+不自动探测、不重试/跳转/切换服务。凭据不进入请求消息、配置摘要或事件。
+
+SSE 按字节分段并有行/帧/总量/事件/可见输出上限，等待 [DONE] 后才交付完整工具调用，
+支持名称与参数分段、CR/LF、UTF-8、usage 尾块及 cached 输入子集。异常响应与重定向不回显
+供应商原文。中断、取消、超时或无效调用前已收到的用量保留，缺失保持 null，不假设免费。
+核心仍只依赖契约；取消保留原 CancelledError 类型，避免改变 asyncio.timeout 的预算分类。
+
+新增 73 个配置/SSE/协议案例，包括实际 loopback HTTP 服务；完整离线实测
+**322 passed / 6 deselected**，Linux 无 skip；Ruff 检查/格式与 mypy（46 源文件）通过。
+Mock/loopback 不是模型能力或任务评分成绩。
+HTTPX 0.28.1 与新增依赖已由实际 uv 解析锁定，总锁定 32 个包。
+
+实时 CLI 仍为 DISABLED_PENDING_BUDGET_GUARD；库调用未提供金额上限保证，不能直接当作
+已具备 token/费用护栏的生产运行入口。未发出真实服务或付费模型请求，也未运行 grader。
+接续先做预算保留/结算和实时组装，再做十项夹具与独立 grader；详见 [MODELS](MODELS.md)。
+
+wheel/sdist 与带新依赖的执行镜像重建成功，依赖由哈希锁文件安装。独立 wheel 环境从仓库外
+加载模型示例配置，连接实际 loopback HTTP 服务，完成 SSE/usage/输出字段检查；
+input=10/output=2 为合成服务报告，cost=null、external_api_requests=0，没有项目执行。
+docker/image-build.json 已记录新 image ID、wheel 与 requirements hash；附件原文保持不变。

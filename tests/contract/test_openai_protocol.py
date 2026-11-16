@@ -1,0 +1,457 @@
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from coding_harness.config import OpenAIModelConfig
+from coding_harness.contracts.errors import HarnessError
+from coding_harness.contracts.types import (
+    Message,
+    ModelRequest,
+    RunStatus,
+)
+from coding_harness.core.stream import collect_turn
+from coding_harness.models.configuration import resolve_model
+from coding_harness.models.openai_compatible import OpenAICompatibleModel
+from coding_harness.tools.schema import definitions
+
+pytestmark = pytest.mark.contract
+SECRET = "synthetic-provider-secret"
+
+
+def settings(**changes):
+    config = OpenAIModelConfig.model_validate(
+        {
+            "provider": "openai_compatible",
+            "context_window_tokens": 2048,
+            "max_output_tokens": 64,
+            "supports_tools": True,
+            "output_token_field": "max_tokens",
+            **changes,
+        }
+    )
+    return resolve_model(
+        config,
+        {
+            "HARNESS_MODEL_BASE_URL": "https://model.example/v1",
+            "HARNESS_MODEL_ID": "fixture-model",
+            "HARNESS_MODEL_API_KEY": SECRET,
+        },
+    )
+
+
+def choice(delta, finish=None):
+    return {"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+
+
+def usage(**changes):
+    return {
+        "choices": [],
+        "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "total_tokens": 12,
+            "prompt_tokens_details": {"cached_tokens": 3},
+            **changes,
+        },
+    }
+
+
+def wire(*frames, done=True):
+    encoded = b"".join(
+        b"data: "
+        + (json.dumps(frame, ensure_ascii=False).encode() if isinstance(frame, dict) else frame)
+        + b"\r\n\r\n"
+        for frame in frames
+    )
+    return encoded + (b"data: [DONE]\r\n\r\n" if done else b"")
+
+
+class Bytes(httpx.AsyncByteStream):
+    def __init__(self, raw, *, failure=None):
+        self.raw, self.closed, self.failure = raw, False, failure
+        self.iterated = False
+
+    async def __aiter__(self):
+        self.iterated = True
+        for index in range(0, len(self.raw), 11):
+            yield self.raw[index : index + 11]
+        if self.failure:
+            raise self.failure
+
+    async def aclose(self):
+        self.closed = True
+
+
+def model_for(raw, *, status=200, headers=None, failure=None, profile=None):
+    observed, streams = [], []
+
+    def handler(request):
+        observed.append(request)
+        stream = Bytes(raw, failure=failure)
+        streams.append(stream)
+        return httpx.Response(
+            status,
+            headers=headers or {"content-type": "text/event-stream; charset=utf-8"},
+            stream=stream,
+        )
+
+    model = OpenAICompatibleModel(
+        profile or settings(), transport_factory=lambda: httpx.MockTransport(handler)
+    )
+    return model, observed, streams
+
+
+def request():
+    return ModelRequest(
+        run_id="run-fixture",
+        model_turn_id="turn-fixture",
+        messages=[Message(run_id="run-fixture", role="user", content="repair")],
+        tools=definitions(),
+    )
+
+
+def tool_frames():
+    return [
+        choice({"tool_calls": [{"index": 0, "id": "vendor-original", "type": "function"}]}),
+        choice(
+            {"tool_calls": [{"index": 0, "function": {"name": "read_", "arguments": '{"path":'}}]}
+        ),
+        choice(
+            {
+                "tool_calls": [
+                    {"index": 0, "function": {"name": "file", "arguments": '"calculator.py"}'}}
+                ]
+            }
+        ),
+        choice({}, "tool_calls"),
+    ]
+
+
+async def test_split_tool_name_arguments_usage_and_internal_ids_roundtrip(system, store):
+    received, streams = [], []
+
+    def handler(http_request):
+        body = json.loads(http_request.content)
+        received.append(body)
+        assert http_request.headers["authorization"] == "Bearer " + SECRET
+        assert http_request.headers["accept-encoding"] == "identity"
+        assert body["max_tokens"] == 64 and body["stream_options"] == {"include_usage": True}
+        if len(received) == 1:
+            raw = wire(*tool_frames(), usage())
+        else:
+            assistant = next(
+                message for message in body["messages"] if message["role"] == "assistant"
+            )
+            result = next(message for message in body["messages"] if message["role"] == "tool")
+            local_id = assistant["tool_calls"][0]["id"]
+            assert local_id.startswith("call_") and local_id != "vendor-original"
+            assert result["tool_call_id"] == local_id
+            assert json.loads(result["content"])["status"] == "succeeded"
+            raw = wire(choice({"content": "Read completed."}, "stop"), usage())
+        stream = Bytes(raw)
+        streams.append(stream)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=stream)
+
+    model = OpenAICompatibleModel(
+        settings(), transport_factory=lambda: httpx.MockTransport(handler)
+    )
+    application, runner, _, run = system([], model=model)
+    summary = await application.execute(run.run_id)
+    assert summary.run.status == RunStatus.COMPLETED
+    assert len(runner.executions) == 1 and len(received) == 2
+    assert all(stream.closed for stream in streams)
+    assert [item.input_tokens for item in summary.usage] == [10, 10]
+    assert [item.cached_input_tokens for item in summary.usage] == [3, 3]
+    assert all(item.cost is None for item in summary.usage)
+    assert SECRET not in json.dumps(
+        [event.model_dump(mode="json") for event in store.events(run.run_id)]
+    )
+
+
+@pytest.mark.parametrize(
+    "kind", ["missing_done", "disconnected", "bad_arguments", "oversized_usage"]
+)
+async def test_incomplete_or_invalid_response_never_dispatches_tools_and_preserves_known_usage(
+    system, kind
+):
+    frames = tool_frames()
+    profile, failure, done = settings(), None, True
+    if kind == "bad_arguments":
+        frames = [
+            choice(
+                {"tool_calls": [{"index": 0, "function": {"name": "read_file", "arguments": "{"}}]}
+            ),
+            choice({}, "tool_calls"),
+        ]
+    if kind in {"missing_done", "disconnected"}:
+        done = False
+    if kind == "disconnected":
+        failure = httpx.ReadError("synthetic secret: " + SECRET)
+    if kind == "oversized_usage":
+        profile = settings(max_output_tokens=1)
+    model, observed, streams = model_for(
+        wire(*frames, usage(), done=done),
+        failure=failure,
+        profile=profile,
+    )
+    application, runner, _, run = system([], model=model)
+    summary = await application.execute(run.run_id)
+    assert summary.run.status == RunStatus.FAILED and not runner.executions
+    assert len(observed) == 1 and streams[0].closed
+    assert summary.usage[0].input_tokens == 10 and summary.usage[0].output_tokens == 2
+    assert SECRET not in str(summary.run.error)
+
+
+@pytest.mark.parametrize(
+    "status,code",
+    [
+        (401, "MODEL_AUTH_ERROR"),
+        (403, "MODEL_AUTH_ERROR"),
+        (429, "MODEL_RATE_LIMITED"),
+        (500, "MODEL_SERVICE_ERROR"),
+        (400, "MODEL_REQUEST_REJECTED"),
+        (302, "MODEL_REDIRECT_DENIED"),
+    ],
+)
+async def test_http_failures_are_fixed_no_retry_no_redirect_and_no_usage_fabrication(status, code):
+    model, observed, streams = model_for(
+        b'{"error":"' + SECRET.encode() + b'"}',
+        status=status,
+        headers={"location": "https://untrusted.example/?key=" + SECRET},
+    )
+    with pytest.raises(HarnessError) as failed:
+        await collect_turn(model, request(), lambda _: None)
+    assert failed.value.error.code == code and failed.value.usage is None
+    assert SECRET not in str(failed.value) and len(observed) == 1 and streams[0].closed
+
+
+@pytest.mark.parametrize(
+    "frames,code",
+    [
+        ([b'{"choices":[],"choices":[]}'], "PROVIDER_JSON_INVALID"),
+        ([b'{"choices":[],"usage":{"prompt_tokens":NaN}}'], "PROVIDER_JSON_INVALID"),
+        (
+            [choice({"content": "x"}, "stop"), choice({"content": "late"})],
+            "PROVIDER_CHOICE_AFTER_FINISH",
+        ),
+        ([choice({"content": ["image"]}, "stop")], "PROVIDER_CONTENT_UNSUPPORTED"),
+        ([choice({"refusal": SECRET}, "stop")], "MODEL_REFUSAL"),
+        ([usage(prompt_tokens=True)], "PROVIDER_USAGE_INVALID"),
+        ([usage(prompt_tokens_details={"cached_tokens": 11})], "PROVIDER_USAGE_INVALID"),
+        ([usage(), usage()], "PROVIDER_USAGE_DUPLICATE"),
+        ([choice({}, "function_call")], "MODEL_STOP_UNKNOWN"),
+        ([choice({}, "length"), usage()], "MODEL_STOP_LENGTH"),
+        (
+            [
+                choice(
+                    {
+                        "tool_calls": [
+                            {"index": 1, "function": {"name": "read_file", "arguments": "{}"}}
+                        ]
+                    },
+                    "tool_calls",
+                )
+            ],
+            "PROVIDER_TOOL_INDEX_INVALID",
+        ),
+    ],
+)
+async def test_protocol_variants_fail_without_silent_normalization(frames, code):
+    model, _, streams = model_for(wire(*frames))
+    with pytest.raises(HarnessError) as failed:
+        await collect_turn(model, request(), lambda _: None)
+    assert failed.value.error.code == code and streams[0].closed
+    assert SECRET not in str(failed.value)
+
+
+async def test_valid_usage_survives_invalid_choices_in_the_same_chunk():
+    malformed = usage()
+    malformed["choices"] = "bad"
+    model, _, _ = model_for(wire(malformed))
+    with pytest.raises(HarnessError) as failed:
+        await collect_turn(model, request(), lambda _: None)
+    assert failed.value.usage.input_tokens == 10
+
+
+async def test_absent_usage_remains_null():
+    model, _, _ = model_for(wire(choice({"content": "done"}, "stop")))
+    _, accounted, _ = await collect_turn(model, request(), lambda _: None)
+    assert accounted.input_tokens is None and accounted.output_tokens is None
+    assert accounted.cost is None and accounted.source == "unknown"
+
+
+async def test_unsupported_compression_is_rejected_before_decompression_or_body_read():
+    model, _, streams = model_for(
+        b"not-read",
+        headers={"content-type": "text/event-stream", "content-encoding": "gzip"},
+    )
+    with pytest.raises(HarnessError, match="PROVIDER_RESPONSE_ENCODING_UNSUPPORTED"):
+        await collect_turn(model, request(), lambda _: None)
+    assert streams[0].closed and not streams[0].iterated
+
+
+async def test_visible_output_limit_closes_connection_without_waiting_for_done():
+    frames = [choice({"content": "x" * 40000}), choice({"content": "y" * 40000}, "stop")]
+    model, _, streams = model_for(wire(*frames))
+    with pytest.raises(HarnessError, match="MODEL_OUTPUT_LIMIT"):
+        await collect_turn(model, request(), lambda _: None)
+    assert streams[0].closed
+
+
+async def test_total_deadline_expires_even_when_heartbeats_keep_arriving():
+    closed = asyncio.Event()
+
+    class Heartbeats(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            while True:
+                yield b": heartbeat\n\n"
+                await asyncio.sleep(0.01)
+
+        async def aclose(self):
+            closed.set()
+
+    model = OpenAICompatibleModel(
+        settings(request_timeout_seconds=1),
+        transport_factory=lambda: httpx.MockTransport(
+            lambda _: httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=Heartbeats(),
+            )
+        ),
+    )
+    with pytest.raises(HarnessError, match="MODEL_REQUEST_TIMEOUT"):
+        await asyncio.wait_for(collect_turn(model, request(), lambda _: None), 2)
+    assert closed.is_set()
+
+
+async def test_invalid_history_is_rejected_before_network_request():
+    model, observed, _ = model_for(wire(choice({"content": "done"}, "stop")))
+    invalid = request().model_copy(
+        update={
+            "messages": [
+                Message(run_id="run-fixture", role="tool"),
+            ]
+        }
+    )
+    with pytest.raises(HarnessError, match="MODEL_HISTORY_UNPAIRED"):
+        await collect_turn(model, invalid, lambda _: None)
+    assert observed == []
+
+
+async def test_trusted_model_stream_raises_synchronously_without_leaking_provider_exception(system):
+    class Broken:
+        def stream(self, request):
+            raise RuntimeError("secret " + SECRET)
+
+    application, runner, _, run = system([], model=Broken())
+    summary = await application.execute(run.run_id)
+    assert summary.run.status == RunStatus.FAILED and not runner.executions
+    assert summary.usage[0].input_tokens is None
+    assert SECRET not in str(summary.run.error)
+
+
+async def test_cancelled_stream_closes_response_and_preserves_observed_usage(system, store):
+    entered, closed = asyncio.Event(), asyncio.Event()
+
+    class Waiting(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield wire(usage(), done=False)
+            entered.set()
+            await asyncio.Event().wait()
+
+        async def aclose(self):
+            closed.set()
+
+    model = OpenAICompatibleModel(
+        settings(),
+        transport_factory=lambda: httpx.MockTransport(
+            lambda _: httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, stream=Waiting()
+            )
+        ),
+    )
+    application, _, _, run = system([], model=model)
+    task = asyncio.create_task(application.execute(run.run_id))
+    await asyncio.wait_for(entered.wait(), 2)
+    store.request_cancel(run.run_id)
+    summary = await asyncio.wait_for(task, 2)
+    assert summary.run.status == RunStatus.CANCELLED and closed.is_set()
+    assert summary.usage[0].input_tokens == 10 and summary.usage[0].output_tokens == 2
+
+
+async def test_active_budget_timeout_preserves_observed_usage_and_budget_status(system):
+    from coding_harness.contracts.types import Budget
+
+    closed = asyncio.Event()
+
+    class Waiting(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield wire(usage(), done=False)
+            await asyncio.Event().wait()
+
+        async def aclose(self):
+            closed.set()
+
+    model = OpenAICompatibleModel(
+        settings(),
+        transport_factory=lambda: httpx.MockTransport(
+            lambda _: httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, stream=Waiting()
+            )
+        ),
+    )
+    application, _, _, run = system([], model=model, budget=Budget(max_active_seconds=1))
+    summary = await application.execute(run.run_id)
+    assert summary.run.status == RunStatus.BUDGET_EXCEEDED and closed.is_set()
+    assert summary.usage[0].input_tokens == 10 and summary.usage[0].output_tokens == 2
+
+
+async def test_actual_loopback_http_stream_uses_control_plane_protocol_without_external_api():
+    received = []
+
+    async def handle(reader, writer):
+        try:
+            header = await reader.readuntil(b"\r\n\r\n")
+            length = next(
+                int(line.split(b":", 1)[1])
+                for line in header.split(b"\r\n")
+                if line.lower().startswith(b"content-length:")
+            )
+            received.append(json.loads(await reader.readexactly(length)))
+            body = wire(choice({"content": "本地协议检查"}, "stop"), usage())
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: "
+                + str(len(body)).encode()
+                + b"\r\nConnection: close\r\n\r\n"
+            )
+            for index in range(0, len(body), 13):
+                writer.write(body[index : index + 13])
+                await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    try:
+        port = server.sockets[0].getsockname()[1]
+        config = settings().config.model_copy(update={"api_key_env": None})
+        resolved = resolve_model(
+            config,
+            {
+                "HARNESS_MODEL_BASE_URL": f"http://127.0.0.1:{port}/v1",
+                "HARNESS_MODEL_ID": "loopback-fixture",
+            },
+        )
+        model = OpenAICompatibleModel(
+            resolved,
+            transport_factory=lambda: httpx.AsyncHTTPTransport(trust_env=False),
+        )
+        result, accounted, _ = await collect_turn(model, request(), lambda _: None)
+        assert result.content == "本地协议检查" and accounted.input_tokens == 10
+        assert received[0]["model"] == "loopback-fixture"
+    finally:
+        server.close()
+        await server.wait_closed()
