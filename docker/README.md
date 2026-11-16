@@ -47,3 +47,16 @@ tests and return success. Offline fake transport tests do not satisfy this accep
 The CLI now accepts explicit JSON scripts through the Docker backend; see ../README.md and
 ../examples/f01-script.json. Required preflight runs before workspace preparation and rejects missing
 resource capabilities. Resource acceptance and Windows testing retain separate pending statuses.
+
+The independent local10 grader uses the immutable image recorded in each versioned fixture manifest:
+
+```sh
+uv run harness --state-dir /CONTROL/grading eval validate-fixtures \
+  --fixtures /ABSOLUTE/PATH/evals/local10 --suite local10 --json
+uv run pytest -m docker tests/docker/test_fixture_grading.py
+```
+
+These commands require the fixture's recorded image to be available; HARNESS_TEST_IMAGE does not
+silently replace a frozen fixture image. Changing that identity requires a fixture version update.
+Each original/reference/empty grading job uses a fresh task volume and controlled trusted tests.
+Missing resource controls fail before grading starts, rather than executing fixture tests on the host.

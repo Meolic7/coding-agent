@@ -159,6 +159,7 @@ class Run(Contract):
     status: RunStatus = RunStatus.CREATED
     phase: str = "created"
     execution_mode: Literal["simulated", "docker"]
+    purpose: Literal["agent", "grader"] = "agent"
     cancel_requested: bool = False
     cleanup_status: Literal["NOT_RECORDED", "NOT_REQUIRED", "WORKSPACE_RETAINED", "INCOMPLETE"] = (
         "NOT_RECORDED"

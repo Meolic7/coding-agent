@@ -7,6 +7,8 @@ from pydantic import Field
 from coding_harness.contracts.types import Budget, Contract, content_hash
 from coding_harness.contracts.workspace import FileEntry
 
+type GradeCase = Literal["original", "reference", "empty", "candidate"]
+
 
 class GradingPolicy(Contract):
     schema_version: Literal[1] = 1
@@ -52,3 +54,42 @@ class FixtureManifest(Contract):
     pass_to_pass: list[str] = Field(min_length=1, max_length=100)
     grader_timeout_seconds: int = Field(default=30, ge=1, le=300)
     budget: Budget
+
+
+class TestObservation(Contract):
+    node_id: str
+    outcome: Literal["PASSED", "FAILED", "ERROR", "SKIPPED"]
+
+
+class GradingResult(Contract):
+    schema_version: Literal[1] = 1
+    run_id: str = Field(pattern=r"^run_[a-f0-9]{32}$")
+    fixture_id: str
+    fixture_version: str
+    case: GradeCase
+    status: Literal[
+        "PASSED", "FAILED_TESTS", "INVALID_CHANGESET", "TIMEOUT", "INFRA_ERROR", "CANCELLED"
+    ]
+    execution_mode: Literal["docker"] = "docker"
+    image_id: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+    sandbox_config_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    effective_timeout_seconds: int = Field(ge=1)
+    manifest_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    final_manifest_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    exit_code: int | None = None
+    tests: list[TestObservation] = Field(default_factory=list)
+    error_code: str | None = None
+    preparation_seconds: float = Field(ge=0, allow_inf_nan=False)
+    execution_seconds: float = Field(ge=0, allow_inf_nan=False)
+    total_seconds: float = Field(ge=0, allow_inf_nan=False)
+    model_requests: Literal[0] = 0
+    package_version: str
+
+
+class FixtureValidation(Contract):
+    fixture_id: str
+    fixture_version: str
+    status: Literal["VALIDATED", "INVALID", "INFRA_ERROR", "CANCELLED"]
+    results: list[GradingResult]
+    not_run_cases: list[str] = Field(default_factory=list)
+    error_code: str | None = None

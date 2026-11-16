@@ -39,6 +39,15 @@ uv run harness eval inspect-fixtures --fixtures /ABSOLUTE/PATH/evals/local10 --j
 This reads bytes, parses Python syntax and verifies selectors/patches without importing task code.
 It creates temporary controlled snapshots for inventory comparison, then removes them. Actual
 original-failure/reference-success checks must use isolated fresh grading volumes and trusted tests.
+The implemented runtime entry is:
+
+```sh
+uv run harness --state-dir /CONTROL/grading eval validate-fixtures \
+  --fixtures /ABSOLUTE/PATH/evals/local10 --suite local10 --json
+```
+
+It plans three separate jobs per fixture and stops on infrastructure failures or cancellation.
+Current cloud preflight rejects the missing memory/CPU/PID controls before any grading job starts.
 Ordinary pytest selects repository tests/ only; fixture tests must never be collected on the host.
 Ruff excludes this versioned data directory so formatting cannot silently change its hashes.
 Git keeps these text files at LF line endings on every platform to preserve the recorded hashes.

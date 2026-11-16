@@ -14,7 +14,7 @@ Docker、供应商 SDK、Rich、Typer 或文件锁实现。
 | policy | workspace / readonly ALLOW/DENY；通用 ASK 审批的参数/候选/基线/revision/有效期与一次性绑定 |
 | state | SQLite schema 3：会话、run、消息、usage、模型预算账本、attempt/执行身份、审批、事件、锁和有界 artifacts |
 | testing | InMemoryRunner；仅测试与显式 simulated 演示使用 |
-| evaluation | 独立基线/编辑策略/候选字节校验、冻结重建、十题开发集静态检查；不执行评分 |
+| evaluation | 独立基线/候选校验、local10、DockerGrader、JUnit 与原始/参考/空候选验证；真实执行待验证 |
 | runtime | DockerRunner、worker、任务卷、有界传输、快照/归档、监测、finalizer、DockerReconciler |
 | cli | help/version/doctor/demo/status/trace/run/resume/cancel/approvals/approve/eval inspect-candidate |
 
@@ -70,4 +70,7 @@ schema 1/2 事务升级到 3，保留旧 JSON。没有模型/服务自动 fallba
 不执行 Agent 的 diff 或复用其工作目录；read-only inspect-candidate 始终标记 VALIDATED_NOT_GRADED。
 local10 开发集从显式可信目录读取，通过 AST/文件清单/引用/hash/patch 一致性检查后，
 分别重建原始与参考输入。数据文件不导入、测试不在宿主机执行，全部标记 DEVELOPMENT_REVIEWED。
-完整 grader 的可信测试注入与真实容器执行尚未接入。
+DockerGrader 不使用模型：在新 run/任务卷导入冻结输入和可信测试，经同一 Gateway 执行固定
+pytest，再只读导出有界 JUnit。核对真实退出、逐测试结果和评分文件完整性，准备 artifact 后
+提交 SQL 终态；未知执行不重放，取消先核对停止。Run.purpose 默认 agent，评分设为 grader，
+兼容旧 JSON，无新 SQL 迁移。FixtureValidation 将三次独立证据合并，不将静态成功当作运行成绩。

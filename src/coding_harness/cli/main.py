@@ -24,13 +24,22 @@ from coding_harness.bootstrap import (
     prepare_live_model,
 )
 from coding_harness.config import Config, load_config
-from coding_harness.contracts.errors import ApprovalRejected, HarnessError, RecoveryNotAllowed
+from coding_harness.contracts.errors import (
+    ApprovalRejected,
+    ExecutionUncertain,
+    HarnessError,
+    RecoveryNotAllowed,
+)
+from coding_harness.contracts.evaluation import FixtureValidation
 from coding_harness.contracts.types import Budget, RunStatus, content_hash
 from coding_harness.evaluation.candidates import CandidateRejected
-from coding_harness.evaluation.catalog import inspect_suite
+from coding_harness.evaluation.catalog import inspect_suite, load_fixture
+from coding_harness.evaluation.docker_grader import DockerGrader
 from coding_harness.evaluation.files import inspect_candidate
+from coding_harness.evaluation.validation import validate_fixture
 from coding_harness.models.scripts import load_script
 from coding_harness.policy.approvals import ApprovalService
+from coding_harness.runtime.docker_plan import SandboxUnavailable
 from coding_harness.runtime.doctor import DockerReport, doctor
 from coding_harness.state.sqlite import SQLiteStore
 
@@ -145,6 +154,141 @@ def inspect_fixtures_command(
     except CandidateRejected as exc:
         output({"status": "INVALID_FIXTURE", "error_code": str(exc)}, as_json=as_json)
         raise typer.Exit(2) from None
+
+
+@eval_app.command(name="validate-fixtures")
+def validate_fixtures_command(
+    ctx: typer.Context,
+    fixtures: Annotated[Path, typer.Option(help="Explicit trusted fixture directory.")],
+    suite: Annotated[Literal["local10"], typer.Option()] = "local10",
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Run original/reference/empty tests in independent strictly preflighted grading volumes."""
+    settings = options(ctx)
+    config = settings.config()
+    try:
+        source, control = fixtures.resolve(strict=True), settings.state_dir.resolve()
+        if control.is_relative_to(source) or source.is_relative_to(control):
+            raise CandidateRejected("EVALUATION_CONTROL_DIRECTORY_OVERLAP")
+        inspected = inspect_suite(source)
+        bundles = [
+            load_fixture(source / item.fixture_id, item.fixture_id) for item in inspected.fixtures
+        ]
+        reports = {}
+        for image_ref in sorted({bundle.manifest.image_ref for bundle in bundles}):
+            sandbox = config.sandbox.model_copy(update={"image": image_ref})
+            diagnostics = doctor(sandbox)
+            docker = diagnostics.get("docker")
+            if (
+                not isinstance(docker, dict)
+                or docker.get("status") != "PREFLIGHT_READY_NOT_VERIFIED"
+            ):
+                output(
+                    {
+                        "status": "BLOCKED_ENVIRONMENT",
+                        "error_code": "STRICT_DOCKER_PREFLIGHT_REQUIRED",
+                        "suite": suite,
+                        "fixture_structure": inspected.status,
+                        "doctor": diagnostics,
+                        "graded_jobs": 0,
+                    },
+                    as_json=as_json,
+                )
+                raise typer.Exit(4)
+            reports[image_ref] = DockerReport.model_validate(docker)
+    except CandidateRejected as exc:
+        output({"status": "INVALID_FIXTURE", "error_code": str(exc)}, as_json=as_json)
+        raise typer.Exit(2) from None
+    except (ValueError, OSError):
+        output(
+            {"status": "INVALID_FIXTURE", "error_code": "FIXTURE_INPUT_INVALID"}, as_json=as_json
+        )
+        raise typer.Exit(2) from None
+
+    store: SQLiteStore | None = None
+    current_run_id: str | None = None
+    validations: list[FixtureValidation] = []
+
+    def remember(run_id: str) -> None:
+        nonlocal current_run_id
+        current_run_id = run_id
+
+    try:
+        store = SQLiteStore(settings.state_dir / "state.sqlite3")
+
+        async def execute() -> None:
+            assert store is not None
+            for bundle in bundles:
+                if not as_json:
+                    console.print(
+                        f"Validating {bundle.manifest.fixture_id} in fresh grading volumes."
+                    )
+                grader = DockerGrader(
+                    settings.state_dir,
+                    config.sandbox.model_copy(update={"image": bundle.manifest.image_ref}),
+                    reports[bundle.manifest.image_ref],
+                    store,
+                    on_created=remember,
+                )
+                validation = await validate_fixture(bundle, grader)
+                validations.append(validation)
+                if validation.status in {"INFRA_ERROR", "CANCELLED"}:
+                    return
+
+        asyncio.run(execute())
+        cancelled = any(result.status == "CANCELLED" for result in validations)
+        pending = [bundle.manifest.fixture_id for bundle in bundles[len(validations) :]]
+        incomplete = bool(pending) or any(result.not_run_cases for result in validations)
+        valid = all(result.status == "VALIDATED" for result in validations) and not incomplete
+        state = (
+            "CANCELLED"
+            if cancelled
+            else "INCOMPLETE"
+            if incomplete
+            else ("VALIDATED" if valid else "VALIDATION_FAILED")
+        )
+        output(
+            {
+                "status": state,
+                "suite": suite,
+                "version": inspected.version,
+                "development_usage": "DEVELOPMENT_REVIEWED",
+                "planned_grading_jobs": len(bundles) * 3,
+                "graded_jobs": sum(len(result.results) for result in validations),
+                "not_run_fixtures": pending,
+                "fixtures": [result.model_dump(mode="json") for result in validations],
+                "model_requests": 0,
+            },
+            as_json=as_json,
+        )
+        recovery = current_run_id is not None and (
+            store.read_run(current_run_id).status == RunStatus.RECOVERY_REQUIRED
+        )
+        raise typer.Exit(130 if cancelled else 6 if recovery else 0 if valid else 7)
+    except KeyboardInterrupt:
+        interrupted_controller(as_json, current_run_id)
+    except (
+        sqlite3.Error,
+        OSError,
+        ValueError,
+        HarnessError,
+        ExecutionUncertain,
+        Timeout,
+        SandboxUnavailable,
+    ):
+        output(
+            {
+                "status": "RECOVERY_REQUIRED",
+                "error_code": "GRADING_CONTROL_UNAVAILABLE",
+                "run_id": current_run_id,
+                "completed_fixtures": len(validations),
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    finally:
+        if store is not None:
+            store.close()
 
 
 @app.command(name="doctor")

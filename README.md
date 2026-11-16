@@ -55,10 +55,13 @@ uv run harness --state-dir /tmp/harness-f01-state run \
 7 模型/协议或任务准备失败、130 已确认取消。
 
 `resume` 已开放保守协调入口，支持 cancel 与审批记录查询/决定；apply、memory、cleanup 尚未开放。
-禁止盲目重放未完成 run。eval 目前仅开放只读 inspect-candidate 产物校验，
-不执行评分，见 [EVALUATION](docs/EVALUATION.md)。
+禁止盲目重放未完成 run。eval 提供只读产物检查与严格 Docker 夹具验证，
+见 [EVALUATION](docs/EVALUATION.md)。
 十题开发集已提供，`eval inspect-fixtures --fixtures /ABSOLUTE/PATH/evals/local10`
 只核对静态结构，原始/参考容器测试仍待验证。
+在具备强制资源限制且存在 fixture 固定镜像的环境，可运行
+`eval validate-fixtures --fixtures /ABSOLUTE/PATH/evals/local10 --suite local10`。
+它分别执行原始、参考和空候选；当前云端在预检处退出 4，不执行评分或模型请求。
 
 ## 显式模型运行
 

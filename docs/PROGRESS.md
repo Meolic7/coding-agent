@@ -244,3 +244,29 @@ wheel/sdist 和执行镜像重建通过。仓库外独立 wheel CLI 读取显式
 STRUCTURE_VALID_NOT_EXECUTED；sdist 核对包含全部 76 个 fixture/说明文件。
 版本化 fixture 数据使用 Git LF 属性并排除自动格式化；固定数据镜像保持其声明版本，
 本轮控制/执行包镜像另在 image-build.json 记录，不静默改写 fixture 身份。
+
+## M3：Docker 评分后端、JUnit 与夹具运行入口
+
+新增 DockerGrader、GradingResult/TestObservation、严格 JUnit 解析、FixtureValidation，
+以及 eval validate-fixtures。每题原始/参考/空候选各新建 run/session/任务卷，不使用模型；
+在私有临时输入重建冻结字节并注入可信 grader，经同一 Gateway、监测和 Docker 约束运行固定 pytest。
+原始 fixture 不改写，参考目录/patch 不挂入评分进程。run.purpose 默认 agent，评分标为 grader，
+新 JSON 字段兼容旧记录，SQL 继续 schema 3。
+
+报告解析逐测试匹配 node ID，结合实际退出状态，拒绝缺失/重复/未知/跳过/收集错误、DTD/entity、
+计数矛盾与不完整证据；评分文件修改返回无效候选。原始与空候选必须目标全失败/回归全通过，
+参考全部通过才验证夹具。报告先准备 artifact，再提交 SQL，失败提交不返回 PASSED。
+保留超时/未知/取消边界；基础设施或取消停止后续调度，并列明原计划与未运行项。
+
+新增 45 个离线报告/评分/组合/CLI 用例，完整 **469 passed / 7 deselected**，
+Ruff / 格式 / mypy（56 源文件）通过。使用 fake Docker、合成 XML 和合成验证后端，
+未在宿主机执行 fixture，也不是真实评分或模型成绩。
+
+真实 CLI validate-fixtures 实测退出 4 / BLOCKED_ENVIRONMENT / graded_jobs=0，状态目录未创建，
+三个内存/CPU/PID blocker 不变。新增真实 local10 30-job 验收用例；显式选择时预检退出 1，
+评分主体未执行，没有把七个 Docker deselected 当通过。真实模型、Windows 和 coding eval
+trial/Agent 候选评分衔接尚待接续。详情见 [EVALUATION](EVALUATION.md)。
+
+wheel/sdist 与执行镜像重建通过，image-build.json 已同步实际 ID 和 wheel hash。
+仓库外独立 wheel 验证新命令与合成 JUnit 解析；实际 daemon 预检仍退出 4、graded_jobs=0，
+状态目录未创建，没有执行 fixture 或请求外部模型。附件原文 hash 未变。

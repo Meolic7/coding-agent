@@ -65,6 +65,7 @@ class Application:
         model_hash: str,
         project_id: str,
         execution_mode: Literal["simulated", "docker"],
+        purpose: Literal["agent", "grader"] = "agent",
     ) -> Run:
         session = Session(session_id=new_id("session"), project_id=project_id)
         store.create_session(session)
@@ -73,6 +74,7 @@ class Application:
             session_id=session.session_id,
             task_text=task,
             execution_mode=execution_mode,
+            purpose=purpose,
             model_config_hash=model_hash,
             budget=budget,
         )
