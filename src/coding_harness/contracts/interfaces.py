@@ -13,6 +13,7 @@ from coding_harness.contracts.types import (
     ModelRequest,
     PolicyContext,
     ProposedAction,
+    RecoveryReport,
     Run,
     RunStatus,
     Session,
@@ -66,6 +67,12 @@ class WorkspaceGuard(Protocol):
     async def check(self, run_id: str, attempt_id: str, stage: str) -> None: ...
 
 
+class RecoveryBackend(Protocol):
+    async def reconcile(
+        self, run: Run, attempts: list[ToolAttempt], events: list[Event]
+    ) -> RecoveryReport: ...
+
+
 class StateStore(Protocol):
     def create_session(self, session: Session) -> None: ...
     def create_run(self, run: Run) -> None: ...
@@ -83,6 +90,7 @@ class StateStore(Protocol):
     def start_attempt(self, attempt_id: str, identity: ExecutionIdentity | None = None) -> None: ...
     def finish_attempt(self, attempt_id: str, result: ToolResult) -> None: ...
     def attempts(self, run_id: str) -> list[ToolAttempt]: ...
+    def record_recovery(self, report: RecoveryReport) -> Run: ...
 
 
 class RunLock(Protocol):

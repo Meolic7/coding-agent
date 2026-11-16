@@ -26,8 +26,10 @@ CPU/内存/PID 限制、有界 tmpfs/日志，不挂载原项目、用户 home�
 root 安装可信依赖，与 Agent 执行面分离；BuildKit CA secret 不 COPY 到镜像或保留为运行 env。
 
 容器创建后保存身份，再启动；停止被确认且结果提交后才删除。未知 create/start 回复、
-结果持久化失败或停止不确定时保留证据，不自动重放。当前没有完整 resume/cancel/审批/
-reconcile 命令或后台看门狗；客户端退出不能证明任务停止。完整恢复协调属于 M2。
+结果持久化失败或停止不确定时保留证据，不自动重放。resume 现支持保守 reconcile，
+但没有完整 cancel/审批、恢复后继续或后台看门狗。客户端退出不能证明任务停止。
+观察到停止也不表示未知启动 RPC 已协调或工具结果完整，因此本轮恢复保持
+RECOVERY_REQUIRED；不提前宣布 CANCELLED。
 
 BoundedProcess 仅执行 Docker CLI 和固定可信工作区作业；工作区子进程只做字节快照/
 归档/diff，超时会被回收，不导入目标模块。镜像内 worker 的入口检查协议标志与 UID，

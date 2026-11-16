@@ -14,8 +14,9 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from coding_harness import __version__
-from coding_harness.bootstrap import DemoScenario, build_demo, build_docker_run
+from coding_harness.bootstrap import DemoScenario, build_demo, build_docker_run, build_recovery
 from coding_harness.config import Config, load_config
+from coding_harness.contracts.errors import RecoveryNotAllowed
 from coding_harness.contracts.types import Budget, RunStatus, content_hash
 from coding_harness.models.scripts import load_script
 from coding_harness.runtime.doctor import DockerReport, doctor
@@ -193,6 +194,54 @@ def trace(
         raise typer.Exit(2) from None
     except (sqlite3.Error, OSError, ValueError):
         console.print("State is unavailable or has an unsupported schema.")
+        raise typer.Exit(6) from None
+    finally:
+        if store is not None:
+            store.close()
+
+
+@app.command()
+def resume(
+    ctx: typer.Context,
+    run_id: str,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Reconcile an interrupted Docker run. Never replays tools or resumes model requests."""
+    settings = options(ctx)
+    if not (settings.state_dir / "state.sqlite3").is_file():
+        output({"status": "INVALID_INPUT", "error_code": "RUN_NOT_FOUND"}, as_json=as_json)
+        raise typer.Exit(2)
+    store: SQLiteStore | None = None
+    try:
+        store = SQLiteStore(settings.state_dir / "state.sqlite3")
+        store.read_run(run_id)
+        report = asyncio.run(build_recovery(settings.state_dir, store).reconcile(run_id))
+        output(
+            {
+                "run": store.read_run(run_id).model_dump(mode="json"),
+                "recovery": report.model_dump(mode="json"),
+                "attempts": [attempt.model_dump(mode="json") for attempt in store.attempts(run_id)],
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(6)
+    except KeyError:
+        output({"status": "INVALID_INPUT", "error_code": "RUN_NOT_FOUND"}, as_json=as_json)
+        raise typer.Exit(2) from None
+    except Timeout:
+        output(
+            {"status": "RECOVERY_PENDING", "error_code": "RUN_CONTROLLER_ACTIVE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    except RecoveryNotAllowed:
+        output({"status": "INVALID_INPUT", "error_code": "RUN_NOT_RECOVERABLE"}, as_json=as_json)
+        raise typer.Exit(2) from None
+    except (sqlite3.Error, OSError, ValueError):
+        output(
+            {"status": "RECOVERY_REQUIRED", "error_code": "CONTROL_STATE_UNAVAILABLE"},
+            as_json=as_json,
+        )
         raise typer.Exit(6) from None
     finally:
         if store is not None:

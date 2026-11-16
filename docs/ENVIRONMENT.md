@@ -50,3 +50,8 @@ setup 阶段报 BLOCKED_ENVIRONMENT（pytest 退出 1），没有执行 Agent �
 已安装 CLI 在仓库外使用该镜像/F01 脚本执行，退出 4；镜像 AVAILABLE、protocol=1，
 仍缺三个资源能力。状态目录未创建、源文件字节未改变。doctor 当前标记
 production_runner=DOCKER_SCRIPTED，不能将实现状态解读为真实隔离已通过。
+
+M2 首轮新增 resume 的已安装 wheel 检查：使用真实 daemon 查询随机生成、从未创建实体的
+持久化意图，确认 ABSENT / MISSING 并保留 UNKNOWN / RECOVERY_REQUIRED，trace 可解析。
+这是实际缺失资源查询路径的验证；未运行目标代码或真实容器崩溃用例。执行镜像同步重建，
+最新 ID / wheel hash 继续以 docker/image-build.json 为准。

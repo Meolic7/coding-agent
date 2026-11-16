@@ -1,0 +1,285 @@
+"""Conservative Docker reconciliation. No create, start, exec, copy or deletion operations."""
+
+from __future__ import annotations
+
+import json
+import re
+
+from coding_harness.contracts.types import (
+    Event,
+    ExecutionIdentity,
+    RecoveryObservation,
+    RecoveryReport,
+    Run,
+    ToolAttempt,
+)
+from coding_harness.runtime.docker_client import DockerOutput, DockerTransport
+from coding_harness.runtime.docker_runner import _INSPECT
+
+_ATTEMPT = re.compile(r"attempt_[a-f0-9]{32}")
+_ID = re.compile(r"[a-f0-9]{64}")
+
+
+class ObservationUnavailable(Exception):
+    pass
+
+
+class OwnershipMismatch(Exception):
+    pass
+
+
+class DockerReconciler:
+    def __init__(self, client: DockerTransport) -> None:
+        self.client = client
+
+    async def _call(self, arguments: list[str], *, limit: int = 16384) -> DockerOutput:
+        try:
+            return await self.client.call(arguments, timeout_seconds=10, limit=limit)
+        except Exception as exc:
+            raise ObservationUnavailable from exc
+
+    async def _inspect(
+        self,
+        run_id: str,
+        attempt_id: str,
+        expected: ExecutionIdentity | None,
+    ) -> tuple[ExecutionIdentity, dict[str, object]] | None:
+        name = f"harness-{attempt_id}"
+        output = await self._call(["inspect", "--format", _INSPECT, name])
+        if output.returncode or output.truncated:
+            # An inspect error alone cannot distinguish absence from daemon failure.
+            inventory = await self._call(
+                ["ps", "--all", "--no-trunc", "--filter", f"name=^/{name}$", "--format", "{{.ID}}"],
+                limit=4096,
+            )
+            if (
+                inventory.returncode == 0
+                and not inventory.truncated
+                and not inventory.stdout.strip()
+            ):
+                return None
+            raise ObservationUnavailable
+        try:
+            data = json.loads(output.stdout)
+            labels, state = data["labels"], data["state"]
+            if (
+                not isinstance(data["id"], str)
+                or _ID.fullmatch(data["id"]) is None
+                or data["name"] != f"/{name}"
+                or labels.get("com.coding-harness.managed") != "true"
+                or labels.get("com.coding-harness.run") != run_id
+                or labels.get("com.coding-harness.attempt") != attempt_id
+                or (
+                    expected is not None
+                    and (
+                        expected.backend != "docker"
+                        or expected.run_id != run_id
+                        or expected.attempt_id != attempt_id
+                        or expected.execution_id != data["id"]
+                        or expected.container_name != name
+                    )
+                )
+            ):
+                raise OwnershipMismatch
+            if (
+                not isinstance(state, dict)
+                or type(state.get("Running")) is not bool
+                or type(state.get("Paused")) is not bool
+            ):
+                raise ObservationUnavailable
+            identity = ExecutionIdentity(
+                backend="docker",
+                execution_id=data["id"],
+                container_name=name,
+                run_id=run_id,
+                attempt_id=attempt_id,
+            )
+            return identity, state
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise ObservationUnavailable from exc
+
+    async def _observe(
+        self, run_id: str, attempt_id: str, expected: ExecutionIdentity | None, persisted: bool
+    ) -> RecoveryObservation:
+        identity = None
+        try:
+            found = await self._inspect(run_id, attempt_id, expected)
+            if found is None:
+                return RecoveryObservation(
+                    attempt_id=attempt_id,
+                    state="ABSENT",
+                    reason="EXECUTION_NOT_FOUND",
+                    result_persisted=persisted,
+                )
+            identity, state = found
+            stopped_here = False
+            if state["Running"] or state["Paused"]:
+                stopped_here = True
+                await self._call(["stop", "--time", "2", identity.execution_id], limit=4096)
+                found = await self._inspect(run_id, attempt_id, identity)
+                if found is None:
+                    raise ObservationUnavailable
+                identity, state = found
+                if state["Running"] or state["Paused"]:
+                    await self._call(["kill", identity.execution_id], limit=4096)
+                    found = await self._inspect(run_id, attempt_id, identity)
+                    if found is None:
+                        raise ObservationUnavailable
+                    identity, state = found
+            if (
+                state["Running"]
+                or state["Paused"]
+                or state.get("Status") not in {"created", "exited", "dead"}
+            ):
+                raise ObservationUnavailable
+            return RecoveryObservation(
+                attempt_id=attempt_id,
+                identity=identity,
+                state="STOPPED_BY_RECOVERY" if stopped_here else "STOPPED",
+                reason="RESULT_PERSISTED" if persisted else "RESULT_OR_START_OUTCOME_UNCONFIRMED",
+                result_persisted=persisted,
+            )
+        except OwnershipMismatch:
+            return RecoveryObservation(
+                attempt_id=attempt_id,
+                state="UNTRUSTED",
+                reason="EXECUTION_OWNERSHIP_MISMATCH",
+                result_persisted=persisted,
+            )
+        except ObservationUnavailable:
+            return RecoveryObservation(
+                attempt_id=attempt_id,
+                identity=identity,
+                state="UNAVAILABLE",
+                reason="EXECUTION_STOP_OR_QUERY_UNCONFIRMED",
+                result_persisted=persisted,
+            )
+
+    async def _workspace(self, run_id: str) -> str:
+        name = f"harness-{run_id}"
+        try:
+            listed = await self._call(
+                ["volume", "ls", "--filter", f"name=^{name}$", "--format", "{{.Name}}"],
+                limit=4096,
+            )
+            if listed.returncode or listed.truncated:
+                return "UNAVAILABLE"
+            if not listed.stdout.strip():
+                return "MISSING"
+            if listed.stdout.decode().strip() != name:
+                return "UNTRUSTED"
+            output = await self._call(
+                [
+                    "volume",
+                    "inspect",
+                    "--format",
+                    '{"name":{{json .Name}},"labels":{{json .Labels}}}',
+                    name,
+                ],
+                limit=4096,
+            )
+            if output.returncode or output.truncated:
+                return "UNAVAILABLE"
+            data = json.loads(output.stdout)
+            if (
+                data["name"] != name
+                or data["labels"].get("com.coding-harness.managed") != "true"
+                or data["labels"].get("com.coding-harness.run") != run_id
+            ):
+                return "UNTRUSTED"
+            return "AVAILABLE"
+        except (ObservationUnavailable, ValueError, KeyError, TypeError, AttributeError):
+            return "UNAVAILABLE"
+
+    async def reconcile(
+        self, run: Run, attempts: list[ToolAttempt], events: list[Event]
+    ) -> RecoveryReport:
+        if re.fullmatch(r"run_[a-f0-9]{32}", run.run_id) is None:
+            raise ValueError("Invalid recovery run")
+        records: dict[str, tuple[ExecutionIdentity | None, bool]] = {}
+        blockers = ["EXPLICIT_REPLAN_REQUIRED"]
+        for attempt in sorted(attempts, key=lambda item: item.result is not None):
+            if attempt.run_id != run.run_id or _ATTEMPT.fullmatch(attempt.attempt_id) is None:
+                raise ValueError("Invalid recovery attempt")
+            records[attempt.attempt_id] = (attempt.execution_identity, attempt.result is not None)
+        for event in events:
+            if event.run_id != run.run_id:
+                raise ValueError("Foreign recovery event")
+            if event.kind == "recovery.observed":
+                previous = RecoveryReport.model_validate(event.payload)
+                for observation in previous.observations:
+                    identity = observation.identity
+                    if identity is not None and identity.attempt_id in records:
+                        expected, persisted = records[identity.attempt_id]
+                        if expected is None:
+                            records[identity.attempt_id] = (identity, persisted)
+                        elif expected != identity:
+                            blockers.append("CONFLICTING_RESOURCE_RECORD")
+            if event.kind in {
+                "workspace.prepare_intent",
+                "workspace.export_intent",
+                "workspace.monitor_intent",
+                "workspace.execution_created",
+            }:
+                attempt_id = event.payload.get("attempt_id")
+                if not isinstance(attempt_id, str) or _ATTEMPT.fullmatch(attempt_id) is None:
+                    blockers.append("INVALID_HELPER_RECORD")
+                    continue
+                if event.kind == "workspace.execution_created":
+                    try:
+                        identity = ExecutionIdentity.model_validate(event.payload)
+                        if identity.run_id != run.run_id or identity.backend != "docker":
+                            raise ValueError("Foreign helper")
+                        records.setdefault(attempt_id, (identity, False))
+                        # Replace an earlier intent's missing identity.
+                        if records[attempt_id][0] is None:
+                            records[attempt_id] = (identity, False)
+                    except ValueError:
+                        blockers.append("INVALID_HELPER_RECORD")
+                else:
+                    records.setdefault(attempt_id, (None, False))
+        if len(records) > 512:
+            blockers.append("RECOVERY_RESOURCE_LIMIT")
+        observations = []
+        for attempt_id, (expected, persisted) in list(records.items())[:512]:
+            observations.append(await self._observe(run.run_id, attempt_id, expected, persisted))
+        try:
+            inventory = await self._call(
+                [
+                    "ps",
+                    "--all",
+                    "--no-trunc",
+                    "--filter",
+                    "label=com.coding-harness.managed=true",
+                    "--filter",
+                    f"label=com.coding-harness.run={run.run_id}",
+                    "--format",
+                    "{{.ID}}",
+                ],
+                limit=65536,
+            )
+            if inventory.returncode or inventory.truncated:
+                raise ObservationUnavailable
+            ids = inventory.stdout.decode("ascii").split()
+            if any(_ID.fullmatch(value) is None for value in ids):
+                raise ObservationUnavailable
+            observed_ids = {
+                item.identity.execution_id for item in observations if item.identity is not None
+            }
+            if set(ids) - observed_ids:
+                blockers.append("UNRECORDED_EXECUTION_RESOURCE")
+        except (ObservationUnavailable, UnicodeError):
+            blockers.append("RUN_INVENTORY_UNAVAILABLE")
+        workspace = await self._workspace(run.run_id)
+        if workspace != "AVAILABLE":
+            blockers.append(f"WORKSPACE_{workspace}")
+        if any(item.state in {"UNAVAILABLE", "UNTRUSTED"} for item in observations):
+            blockers.append("EXECUTION_RECONCILIATION_INCOMPLETE")
+        return RecoveryReport.model_validate(
+            {
+                "run_id": run.run_id,
+                "observations": observations,
+                "workspace": workspace,
+                "blockers": sorted(set(blockers)),
+            }
+        )

@@ -2,7 +2,7 @@
 
 面向个人开发者的 Python Coding Agent CLI。已实现 M0 离线骨架和 M1 的 Docker 执行链：
 显式 JSON ScriptedModel → 顺序工具网关 → 隔离任务卷 → 有界执行 → 冻结变更报告。
-真实模型 API、恢复/审批、独立评分和回写原项目仍待后续阶段。
+真实模型 API、完整恢复/审批、独立评分和回写原项目仍待后续阶段。
 
 当前云端 Docker daemon 缺少内存/CPU/PID 限制能力，因此实际项目执行会在预检时退出 4。
 已构建执行镜像，离线协议测试已通过；真实容器隔离和 F01/F04 验收保持待验证。
@@ -52,7 +52,22 @@ uv run harness --state-dir /tmp/harness-f01-state run \
 `--state-dir`、`--config` 写在子命令之前。配置只读显式或可信用户 TOML，不自动加载项目配置。
 退出码：0 完成、2 参数错误、4 环境受阻、5 预算停止、6 需恢复、7 模型/协议或任务准备失败。
 
-`resume`、审批、apply、eval、memory、cleanup 尚未开放。禁止盲目重放未完成 run。
+`resume` 已开放保守协调入口；审批、cancel、apply、eval、memory、cleanup 尚未开放。
+禁止盲目重放未完成 run。
+
+## 中断后的协调
+
+```sh
+uv run harness --state-dir PATH resume RUN_ID --json
+```
+
+仅接受 Docker 模式的 RUNNING / RECOVERY_REQUIRED，并先取得同一 run 锁。核对容器 ID、
+名称和持久化归属记录后，停止观察到的遗留执行。结果未落库的 attempt 记为 UNKNOWN，
+已有结果保持不变；保留容器与任务卷以便检查。归属不匹配的资源不被操作。
+
+该版本协调后保持 RECOVERY_REQUIRED（退出 6），不重放工具、不请求模型、不导出不确定
+工作区。继续规划、确认取消及审批仍待 M2 后续实现。资源能力不足不阻止查询和停止已有容器，
+但继续创建任务仍受严格预检约束。行为和限制见 [RECOVERY](docs/RECOVERY.md)。
 
 ## 开发验证
 

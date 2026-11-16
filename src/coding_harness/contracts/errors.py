@@ -9,3 +9,7 @@ class HarnessError(Exception):
 
 class ExecutionUncertain(Exception):
     """An execution may have happened; do not retry automatically."""
+
+
+class RecoveryNotAllowed(ValueError):
+    """The selected run state does not permit reconciliation."""

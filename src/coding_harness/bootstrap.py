@@ -19,11 +19,13 @@ from coding_harness.contracts.types import (
     new_id,
 )
 from coding_harness.core.application import Application
+from coding_harness.core.recovery import RecoveryCoordinator
 from coding_harness.models.scripted import ScriptedModel
 from coding_harness.models.scripts import ScriptDefinition
 from coding_harness.policy.workspace import WorkspacePolicy
 from coding_harness.runtime.docker_client import DockerCLI, DockerTransport
 from coding_harness.runtime.docker_plan import create_plan
+from coding_harness.runtime.docker_recovery import DockerReconciler
 from coding_harness.runtime.docker_runner import DockerRunner
 from coding_harness.runtime.docker_workspace import DockerWorkspace
 from coding_harness.runtime.doctor import DockerReport
@@ -182,3 +184,11 @@ def build_docker_run(
         stop_handler=workspace,
     )
     return application, run, workspace
+
+
+def build_recovery(state_dir: Path, store: SQLiteStore) -> RecoveryCoordinator:
+    return RecoveryCoordinator(
+        store,
+        DockerReconciler(DockerCLI()),
+        lambda run_id: run_lock(state_dir / "locks", run_id),
+    )

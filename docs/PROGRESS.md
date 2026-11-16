@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，未实测 |
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
-| M2 恢复与审批 | NOT_STARTED | NOT_RUN |
+| M2 恢复与审批 | PARTIAL：UNKNOWN、保守 reconcile、resume 已实现；取消/审批待补齐 | 离线恢复协议 PASS；真实 REC01 受环境阻塞 |
 | M3–M5 | NOT_STARTED | NOT_RUN |
 
 ## 已实现
@@ -57,7 +57,7 @@ wheel hash 见 [image-build.json](../docker/image-build.json)。
 
 ## 下一步
 
-继续 M2 的取消/恢复协调、UNKNOWN/审批协议与故障注入。M1 在支持 cgroup 内存/CPU/PID
+继续 M2 的取消协调、审批协议与恢复后的明确决策。M1 在支持 cgroup 内存/CPU/PID
 控制的环境补真实 Docker F01/F04、超时、输出和隔离验收。无需因这一已知阻塞迁移整个开发。
 
 M3 的真实 API/独立 grader 与十项夹具、M4 压缩/记忆、M5 Windows/apply 仍未实现。
@@ -72,3 +72,26 @@ image-build.json，镜像 AVAILABLE / worker_protocol=1。
 
 仓库外的已安装 CLI 使用该镜像和 F01 脚本运行：预期退出 4，准确列出三个资源 blocker，
 没有创建控制状态，也没有修改原项目。这验证预检拒绝路径，不计为真实任务成功。
+
+## M2：保守恢复的首轮实现
+
+新增 UNKNOWN attempt、恢复观察契约、RecoveryCoordinator / DockerReconciler 和
+`harness resume`。持同一 run 锁查询/核对/停止已有执行，恢复观察和 UNKNOWN 状态原子
+提交。保留已提交结果与未决消息，禁止普通执行接口覆盖 UNKNOWN。创建后 ID 未落库的
+窗口通过持久化 attempt 与确定性名称定位；恢复观察到的身份后续继续绑定。
+
+新增 18 个离线恢复案例，包括固定可信测试进程在标记写入后、结果提交前 os._exit(91)，
+随后 CLI 重开两次，标记仍只有一次。此用例的执行面是 fake，不是容器隔离证据。
+完整离线套件 **191 passed / 5 deselected**；Ruff 与 mypy（41 源文件）通过。
+
+真实 Docker REC01 已加入独立套件，使用容器内标记写入和真实控制进程退出；显式选择
+该用例时在 fixture 预检处失败（pytest 退出 1），三个资源 blocker 不变，测试主体未执行。
+
+resume 仅做保守协调，始终保留 RECOVERY_REQUIRED / REPLAN_REQUIRED，不自动继续模型、
+重放命令、导出或删除证据。未实现完整取消/审批、结果补记及从检查点创建新 run。
+详见 [RECOVERY](RECOVERY.md)，不能将本轮结果记为完整 M2 验收通过。
+
+本轮 wheel/sdist 与执行镜像重建通过，镜像 ID / wheel hash 已更新到构建记录。
+独立安装 wheel 后，从仓库外对当前真实 Docker daemon 做一次“仅有持久化意图、实体/卷缺失”
+的恢复检查：resume 退出 6、attempt=UNKNOWN、workspace=MISSING、观察=ABSENT，
+trace JSONL 可解析且序号连续。此检查没有创建或启动执行容器，不等同于 REC01 通过。

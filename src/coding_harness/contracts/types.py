@@ -149,9 +149,29 @@ class ToolAttempt(Contract):
     tool_call_id: str
     action: ProposedAction
     decision: Decision
-    status: Literal["PREPARED", "STARTED", "SUCCEEDED", "FAILED", "DENIED", "NOT_EXECUTED"]
+    status: Literal[
+        "PREPARED", "STARTED", "SUCCEEDED", "FAILED", "DENIED", "NOT_EXECUTED", "UNKNOWN"
+    ]
     result: ToolResult | None = None
     execution_identity: ExecutionIdentity | None = None
+    recovery_reason: str | None = None
+
+
+class RecoveryObservation(Contract):
+    attempt_id: str | None
+    identity: ExecutionIdentity | None = None
+    state: Literal["ABSENT", "STOPPED", "STOPPED_BY_RECOVERY", "UNAVAILABLE", "UNTRUSTED"]
+    reason: str
+    result_persisted: bool = False
+
+
+class RecoveryReport(Contract):
+    run_id: str
+    observations: list[RecoveryObservation]
+    workspace: Literal["AVAILABLE", "MISSING", "UNAVAILABLE", "UNTRUSTED"]
+    blockers: list[str]
+    # Reconciliation alone cannot authorize a replay or a new model request.
+    continuation: Literal["REPLAN_REQUIRED"] = "REPLAN_REQUIRED"
 
 
 class Event(Contract):

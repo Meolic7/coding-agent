@@ -7,9 +7,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from coding_harness.contracts.types import (
+    ErrorInfo,
     Event,
     ExecutionIdentity,
     Message,
+    RecoveryReport,
     Run,
     RunStatus,
     Session,
@@ -327,6 +329,8 @@ class SQLiteStore:
             attempt = self._attempt(attempt_id)
             if attempt.result is not None or result.tool_call_id != attempt.tool_call_id:
                 raise ValueError("Duplicate or mismatched tool result")
+            if attempt.status == "UNKNOWN":
+                raise ValueError("Unknown execution requires an explicit recovery decision")
             if result.status in {"succeeded", "failed"} and attempt.status != "STARTED":
                 raise ValueError("Execution result without started attempt")
             self._save_attempt(
@@ -358,3 +362,67 @@ class SQLiteStore:
                 "SELECT data FROM tool_attempts WHERE run_id=? ORDER BY ordinal", (run_id,)
             )
         ]
+
+    def record_recovery(self, report: RecoveryReport) -> Run:
+        """Commit observations and uncertainty together; never synthesize a tool result."""
+        with self.transaction():
+            run = self.read_run(report.run_id)
+            if run.status not in {RunStatus.RUNNING, RunStatus.RECOVERY_REQUIRED}:
+                raise ValueError("Run is not recoverable")
+            known = {attempt.attempt_id: attempt for attempt in self.attempts(run.run_id)}
+            identities: dict[str, ExecutionIdentity] = {}
+            for observation in report.observations:
+                identity = observation.identity
+                if identity and (
+                    identity.run_id != run.run_id or identity.attempt_id != observation.attempt_id
+                ):
+                    raise ValueError("Recovery identity binding mismatch")
+                attempt = known.get(observation.attempt_id or "")
+                if (
+                    attempt is not None
+                    and identity
+                    and attempt.execution_identity not in (None, identity)
+                ):
+                    raise ValueError("Recovery changed a persisted execution identity")
+                if attempt is not None and identity is not None:
+                    if (
+                        attempt.attempt_id in identities
+                        and identities[attempt.attempt_id] != identity
+                    ):
+                        raise ValueError("Conflicting recovery observations")
+                    identities[attempt.attempt_id] = identity
+            for attempt in known.values():
+                if attempt.result is not None:
+                    continue
+                if attempt.status not in {"PREPARED", "STARTED", "NOT_EXECUTED", "UNKNOWN"}:
+                    raise ValueError("Invalid unresolved attempt")
+                identity = identities.get(attempt.attempt_id, attempt.execution_identity)
+                if attempt.status != "UNKNOWN" or identity != attempt.execution_identity:
+                    self._save_attempt(
+                        attempt.model_copy(
+                            update={
+                                "status": "UNKNOWN",
+                                "recovery_reason": "RESULT_NOT_PERSISTED",
+                                "execution_identity": identity,
+                            }
+                        )
+                    )
+                if attempt.status != "UNKNOWN":
+                    self._event(
+                        run.run_id,
+                        "tool.unknown",
+                        {"attempt_id": attempt.attempt_id, "reason": "RESULT_NOT_PERSISTED"},
+                    )
+            error = ErrorInfo(
+                code="RECONCILIATION_REQUIRES_DECISION",
+                layer="state",
+                message="Inspect observations and choose a new plan; tools are not replayed",
+            )
+            recovered = run.model_copy(
+                update={"status": RunStatus.RECOVERY_REQUIRED, "phase": "recovery", "error": error}
+            )
+            self._save_run(recovered)
+            self._event(run.run_id, "recovery.observed", report.model_dump(mode="json"))
+            if run.status != RunStatus.RECOVERY_REQUIRED:
+                self._event(run.run_id, "run.recovery_required", {"error_code": error.code})
+            return recovered
