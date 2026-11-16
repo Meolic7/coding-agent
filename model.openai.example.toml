@@ -1,5 +1,10 @@
-# Protocol-library profile only. Live CLI remains disabled pending budget integration.
+# Explicit live profile. This file alone does not issue requests.
 # Set actual values in a trusted user environment, never in a target repository.
+[run]
+max_total_tokens = 200000
+# Optional USD ceiling; requires a complete current [pricing] profile.
+# max_cost_usd = "1.00"
+
 [model]
 provider = "openai_compatible"
 base_url_env = "HARNESS_MODEL_BASE_URL"
@@ -12,3 +17,10 @@ output_token_field = "max_completion_tokens"
 supports_tools = true
 stream_usage = true
 request_timeout_seconds = 60
+
+# For a USD ceiling, add [pricing] with the exact HARNESS_MODEL_ID value:
+# model, input_per_million, output_per_million (quoted decimal USD rates),
+# source (verified price reference), valid_from / valid_until ("YYYY-MM-DD").
+# Optional cached_input_per_million is a separate quoted rate; with this rate
+# configured, absent cached usage keeps the full money reservation.
+# No commercial prices are supplied here.

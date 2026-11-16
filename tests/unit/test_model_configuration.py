@@ -2,7 +2,7 @@ from collections.abc import Mapping
 
 import pytest
 
-from coding_harness.config import OpenAIModelConfig
+from coding_harness.config import Config, OpenAIModelConfig
 from coding_harness.contracts.errors import HarnessError
 from coding_harness.models.configuration import resolve_model
 
@@ -142,3 +142,9 @@ def test_unauthenticated_remote_and_header_injection_are_rejected():
         resolve_model(configuration(), environment(HARNESS_MODEL_API_KEY="secret\r\nheader"))
     with pytest.raises(HarnessError, match="MODEL_ID_INVALID"):
         resolve_model(configuration(), environment(HARNESS_MODEL_ID="YOUR_MODEL_ID"))
+
+
+@pytest.mark.parametrize("value", [0.1, "-1", "NaN", "1e-3", "0.0000000000000000001"])
+def test_money_budget_requires_nonnegative_exact_decimal_strings(value):
+    with pytest.raises(ValueError):
+        Config.model_validate({"run": {"max_cost_usd": value}})

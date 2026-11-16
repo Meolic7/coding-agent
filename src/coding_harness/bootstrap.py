@@ -1,11 +1,12 @@
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 from coding_harness.config import Config
 from coding_harness.context.history import HistoryContext
 from coding_harness.contracts.errors import HarnessError
-from coding_harness.contracts.interfaces import TextSink
+from coding_harness.contracts.interfaces import ModelBudget, ModelProvider, TextSink
 from coding_harness.contracts.types import (
     ErrorInfo,
     ModelError,
@@ -21,6 +22,9 @@ from coding_harness.contracts.types import (
 from coding_harness.core.application import Application
 from coding_harness.core.cancellation import CancellationCoordinator
 from coding_harness.core.recovery import RecoveryCoordinator
+from coding_harness.models.budget import ModelBudgetPlanner
+from coding_harness.models.configuration import invalid, resolve_model
+from coding_harness.models.openai_compatible import OpenAICompatibleModel
 from coding_harness.models.scripted import ScriptedModel
 from coding_harness.models.scripts import ScriptDefinition
 from coding_harness.policy.workspace import WorkspacePolicy
@@ -171,6 +175,104 @@ def build_docker_run(
         "model.configured",
         {"provider": "scripted", "script_hash": script.digest, "config_revision": config.revision},
     )
+    return _assemble_docker(
+        state_dir, config, project, sink, store, report, model, run, artifacts, client=client
+    )
+
+
+@dataclass(frozen=True)
+class LiveModelSetup:
+    planner: ModelBudgetPlanner
+
+
+def prepare_live_model(config: Config) -> LiveModelSetup:
+    if config.model is None:
+        raise invalid("MODEL_CONFIGURATION_REQUIRED")
+    settings = resolve_model(config.model)
+    planner = ModelBudgetPlanner(settings, config.pricing)
+    planner.validate_budget(config.run)
+    return LiveModelSetup(planner)
+
+
+def build_live_run(
+    state_dir: Path,
+    config: Config,
+    setup: LiveModelSetup,
+    project: Path,
+    task: str,
+    sink: TextSink,
+    store: SQLiteStore,
+    report: DockerReport,
+    *,
+    client: DockerTransport | None = None,
+) -> tuple[Application, Run, DockerWorkspace]:
+    create_plan(config.sandbox, report, new_id("run"), new_id("attempt"), ["true"])
+    planner = setup.planner
+    if config.model != planner.settings.config or config.pricing != planner.profile.price:
+        raise ValueError("Live model setup configuration mismatch")
+    planner.validate_budget(config.run)
+    run = Application.initialize_run(
+        store,
+        task,
+        config.run,
+        planner.profile.identity_hash,
+        content_hash(str(project.resolve())),
+        "docker",
+    )
+    artifacts = LocalArtifacts(state_dir, run.run_id)
+    profile_path = artifacts.root.parent / "model-profile.json"
+    with profile_path.open("x", encoding="utf-8", newline="\n") as stream:
+        profile_path.chmod(0o600)
+        stream.write(
+            json.dumps(
+                {
+                    "profile": planner.profile.model_dump(mode="json"),
+                    "budget": config.run.model_dump(mode="json"),
+                    "sandbox": config.sandbox.model_dump(mode="json"),
+                    "descriptor": planner.settings.descriptor,
+                },
+                ensure_ascii=True,
+            )
+        )
+    store.event(
+        run.run_id,
+        "model.configured",
+        {
+            "provider": "openai_compatible",
+            "profile_hash": planner.profile.identity_hash,
+            "price_revision": planner.profile.price.revision if planner.profile.price else None,
+            "config_revision": config.revision,
+        },
+    )
+    return _assemble_docker(
+        state_dir,
+        config,
+        project,
+        sink,
+        store,
+        report,
+        OpenAICompatibleModel(planner.settings),
+        run,
+        artifacts,
+        client=client,
+        model_budget=planner,
+    )
+
+
+def _assemble_docker(
+    state_dir: Path,
+    config: Config,
+    project: Path,
+    sink: TextSink,
+    store: SQLiteStore,
+    report: DockerReport,
+    model: ModelProvider,
+    run: Run,
+    artifacts: LocalArtifacts,
+    *,
+    client: DockerTransport | None = None,
+    model_budget: ModelBudget | None = None,
+) -> tuple[Application, Run, DockerWorkspace]:
     runner = DockerRunner(config.sandbox, report, run.run_id, client or DockerCLI(), artifacts)
     workspace = DockerWorkspace(runner, state_dir, store)
     application = Application(
@@ -184,6 +286,7 @@ def build_docker_run(
         preparer=ProjectPreparer(workspace, project),
         stop_handler=workspace,
         canceller=workspace,
+        model_budget=model_budget,
     )
     return application, run, workspace
 

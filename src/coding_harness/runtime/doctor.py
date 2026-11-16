@@ -118,10 +118,10 @@ def doctor(sandbox: SandboxConfig) -> dict[str, object]:
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "offline_demo": "AVAILABLE_SIMULATED",
-        "production_runner": "DOCKER_SCRIPTED",
+        "production_runner": "DOCKER",
         "model": {
-            "provider": "ScriptedModel",
-            "live_api": "ADAPTER_LIBRARY_ONLY_PENDING_BUDGET_GUARD",
+            "providers": ["ScriptedModel", "OpenAICompatibleModel"],
+            "live_api": "EXPLICIT_CONFIG_AND_BUDGET_REQUIRED_NOT_LIVE_VERIFIED",
         },
         "docker": docker_report(sandbox).model_dump(),
         "windows_verification": "NOT_RUN_PLATFORM",

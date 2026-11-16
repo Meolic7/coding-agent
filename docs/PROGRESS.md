@@ -172,3 +172,33 @@ wheel/sdist 与带新依赖的执行镜像重建成功，依赖由哈希锁文�
 加载模型示例配置，连接实际 loopback HTTP 服务，完成 SSE/usage/输出字段检查；
 input=10/output=2 为合成服务报告，cost=null、external_api_requests=0，没有项目执行。
 docker/image-build.json 已记录新 image ID、wheel 与 requirements hash；附件原文保持不变。
+
+## M3：持久化模型预算与实时入口
+
+新增显式 max_total_tokens、可选十进制 max_cost_usd，以及按模型 ID / 来源 / UTC 有效期绑定
+的价格配置。每次请求按完整声明输入窗口和最大输出预留 token/费用，预留与开始事件原子提交；
+完整服务用量后结算，未知、估算、失败和中断保留至少原预留。缓存输入作为输入子集计价，
+无缓存计数且配置折扣价时不释放未知费用。更大的已知消耗仍被记账，工具开始前再次查预算。
+
+SQLite schema 3 模型账本保存公开配置/价格版本、prompt hash、预留与结算，1/2 升级失败回滚，
+旧 JSON 不改写。两个独立连接竞争同一剩余额度仅一个成功；进程退出或数据库重开不释放未知预留。
+usage 区分精确 cost_usd / configured_price 与实际预算占用，浮点 cost 仅用于兼容展示。
+
+run 省略 --script 时才使用显式模型配置；仍先做严格 Docker 预检，再解析模型引用与预算，
+最后创建状态/工作区。传入 --script 不解析实时凭据，也没有自动服务切换、重试或付费试跑。
+公开 model-profile.json 不包含端点明文与 API Key，status / summary 可查询用量和账本。
+
+新增 40 个预算/实时 CLI/迁移/金额配置验证，完整离线实测 **362 passed / 6 deselected**，
+Ruff 检查/格式、mypy（48 源文件）通过。CLI 合成 HTTPX + fake Docker 完成读/改/命令/最终
+diff 串联，验证原项目不变；覆盖不足额度不 dispatch、原子回滚、重启/并发和取消后保留预留。
+这些不等同于真实 Docker 或模型任务成绩。
+
+当前容量按操作者声明处理，无自动 tokenizer/上下文压缩。计价仅覆盖所配置 token 单价，
+不代表服务账单或额外工具费用。真实模型与十题独立 grader 未运行；当前云端的三个 Docker
+资源限制 blocker 仍然存在，M2 后续协调/ASK 衔接及 M4/M5 尚未完成。
+
+云端执行器更新曾中断连接，恢复后已核对工作区改动仍在、镜像构建已完成，未重复构建。
+独立安装 wheel 在仓库外使用真实 loopback HTTP 完成一轮合成响应：
+schema=[1,2,3]、input=10/output=2/cached=3、配置计价 USD 0.000025、账本 SETTLED，
+verification=SIMULATED_NOT_GRADED；没有外部 API 请求或项目代码执行。
+安装后 CLI 使用当前真实 daemon 和新镜像确认预检返回 4，状态目录未创建，模型环境值未提供。

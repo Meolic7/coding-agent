@@ -136,7 +136,7 @@ def parse_object(raw: str) -> dict[str, object]:
 def tokens(value: object) -> int | None:
     if value is None:
         return None
-    if type(value) is not int or value < 0:
+    if type(value) is not int or not 0 <= value <= 10**12:
         raise wire_error("PROVIDER_USAGE_INVALID")
     return value
 

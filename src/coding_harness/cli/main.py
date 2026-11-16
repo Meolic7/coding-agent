@@ -19,10 +19,12 @@ from coding_harness.bootstrap import (
     build_cancellation,
     build_demo,
     build_docker_run,
+    build_live_run,
     build_recovery,
+    prepare_live_model,
 )
 from coding_harness.config import Config, load_config
-from coding_harness.contracts.errors import ApprovalRejected, RecoveryNotAllowed
+from coding_harness.contracts.errors import ApprovalRejected, HarnessError, RecoveryNotAllowed
 from coding_harness.contracts.types import Budget, RunStatus, content_hash
 from coding_harness.models.scripts import load_script
 from coding_harness.policy.approvals import ApprovalService
@@ -184,6 +186,10 @@ def status(
             {
                 "run": run.model_dump(mode="json"),
                 "attempts": [attempt.model_dump(mode="json") for attempt in store.attempts(run_id)],
+                "model_requests": [
+                    row.model_dump(mode="json") for row in store.model_requests(run_id)
+                ],
+                "usage": [row.model_dump(mode="json") for row in store.usages(run_id)],
             },
             as_json=as_json,
         )
@@ -418,7 +424,7 @@ def run(
     ] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """Run an explicit JSON script through strict Docker isolation and export a frozen diff."""
+    """Run the explicitly configured model or JSON script in Docker and export a frozen diff."""
     settings = options(ctx)
     config = settings.config()
     if image is not None:
@@ -445,22 +451,23 @@ def run(
             as_json=as_json,
         )
         raise typer.Exit(4)
-    if script is None:
-        output(
-            {
-                "status": "INVALID_INPUT",
-                "error_code": "SCRIPT_REQUIRED",
-                "message": "This version requires an explicit --script JSON file.",
-            },
-            as_json=as_json,
-        )
-        raise typer.Exit(2)
     try:
-        definition = load_script(script)
         source, control = project.resolve(strict=True), settings.state_dir.resolve()
         if control.is_relative_to(source) or source.is_relative_to(control):
             raise ValueError("Control directory overlaps selected project")
         report = DockerReport.model_validate(docker)
+        definition = load_script(script) if script is not None else None
+        live_setup = prepare_live_model(config) if script is None else None
+    except HarnessError as exc:
+        is_budget = exc.error.layer == "budget"
+        output(
+            {
+                "status": "BUDGET_EXCEEDED" if is_budget else "INVALID_INPUT",
+                "error_code": exc.error.code,
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(5 if is_budget else 2) from None
     except (OSError, ValueError):
         output(
             {
@@ -475,16 +482,32 @@ def run(
     current_run_id: str | None = None
     try:
         store = SQLiteStore(settings.state_dir / "state.sqlite3")
-        application, created, workspace = build_docker_run(
-            settings.state_dir,
-            config,
-            definition,
-            project,
-            task,
-            (lambda _: None) if as_json else lambda value: console.print(safe_text(value), end=""),
-            store,
-            report,
+        sink = (
+            (lambda _: None) if as_json else lambda value: console.print(safe_text(value), end="")
         )
+        if definition is not None:
+            application, created, workspace = build_docker_run(
+                settings.state_dir,
+                config,
+                definition,
+                project,
+                task,
+                sink,
+                store,
+                report,
+            )
+        else:
+            assert live_setup is not None
+            application, created, workspace = build_live_run(
+                settings.state_dir,
+                config,
+                live_setup,
+                project,
+                task,
+                sink,
+                store,
+                report,
+            )
         current_run_id = created.run_id
         summary = asyncio.run(application.execute(created.run_id))
         artifacts = {}

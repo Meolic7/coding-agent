@@ -5,6 +5,7 @@ from coding_harness.contracts.errors import CancellationRequested, ExecutionUnce
 from coding_harness.contracts.interfaces import (
     ContextManager,
     LockFactory,
+    ModelBudget,
     ModelProvider,
     RunCanceller,
     RunFinalizer,
@@ -42,9 +43,10 @@ class Application:
         preparer: RunPreparer | None = None,
         stop_handler: RunStopHandler | None = None,
         canceller: RunCanceller | None = None,
+        model_budget: ModelBudget | None = None,
     ) -> None:
         self.store, self.lock_factory = store, lock_factory
-        self.loop = AgentLoop(model, context, tools, store, sink, finalizer)
+        self.loop = AgentLoop(model, context, tools, store, sink, finalizer, model_budget)
         self.preparer = preparer
         self.stop_handler = stop_handler
         self.canceller = canceller
@@ -218,6 +220,7 @@ class Application:
             usage=self.store.usages(run_id),
             messages=self.store.messages(run_id),
             attempts=self.store.attempts(run_id),
+            model_requests=self.store.model_requests(run_id),
             verification="SIMULATED_NOT_GRADED"
             if run.execution_mode == "simulated"
             else "NOT_GRADED",

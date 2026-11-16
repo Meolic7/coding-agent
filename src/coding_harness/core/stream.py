@@ -154,7 +154,13 @@ async def collect_turn(
     if reason == StopReason.END and not "".join(text).strip():
         raise fail("EMPTY_FINAL_OUTPUT")
     return (
-        Message(run_id=request.run_id, role="assistant", content="".join(text), tool_calls=calls),
+        Message(
+            run_id=request.run_id,
+            model_turn_id=request.model_turn_id,
+            role="assistant",
+            content="".join(text),
+            tool_calls=calls,
+        ),
         usage or Usage(),
         reason,
     )

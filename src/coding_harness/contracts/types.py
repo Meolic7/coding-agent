@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
@@ -56,20 +56,93 @@ class ErrorInfo(Contract):
     retryable: bool = False
 
 
+type UsdAmount = Annotated[str, Field(pattern=r"^(?:0|[1-9][0-9]{0,23})(?:\.[0-9]{1,18})?$")]
+type TokenRate = Annotated[str, Field(pattern=r"^(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,12})?$")]
+
+
+class ModelPrice(Contract):
+    model: str = Field(min_length=1, max_length=256)
+    currency: Literal["USD"] = "USD"
+    input_per_million: TokenRate
+    output_per_million: TokenRate
+    cached_input_per_million: TokenRate | None = None
+    source: str = Field(min_length=1, max_length=2048)
+    valid_from: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    valid_until: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+    @property
+    def revision(self) -> str:
+        return content_hash(self.model_dump_json())
+
+    @model_validator(mode="after")
+    def valid_dates(self) -> ModelPrice:
+        if date.fromisoformat(self.valid_from) > date.fromisoformat(self.valid_until):
+            raise ValueError("Invalid price validity")
+        return self
+
+
 class Budget(Contract):
     max_model_turns: int = Field(default=30, ge=1, le=1000)
     max_tool_calls: int = Field(default=60, ge=1, le=10000)
     max_active_seconds: int = Field(default=600, ge=1, le=86400)
     max_repeated_failures: int = Field(default=3, ge=1, le=100)
+    max_total_tokens: int | None = Field(default=None, ge=1, le=10**12)
+    max_cost_usd: UsdAmount | None = None
 
 
 class Usage(Contract):
-    input_tokens: int | None = Field(default=None, ge=0)
-    output_tokens: int | None = Field(default=None, ge=0)
-    cached_input_tokens: int | None = Field(default=None, ge=0)
+    input_tokens: int | None = Field(default=None, ge=0, le=10**12)
+    output_tokens: int | None = Field(default=None, ge=0, le=10**12)
+    cached_input_tokens: int | None = Field(default=None, ge=0, le=10**12)
     request_count: int = Field(default=1, ge=0)
     source: Literal["provider", "estimated", "unknown"] = "unknown"
     cost: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    cost_usd: UsdAmount | None = None
+    cost_source: Literal["configured_price", "unknown"] = "unknown"
+    price_revision: str | None = None
+
+
+class ModelBudgetProfile(Contract):
+    provider: Literal["openai_compatible"] = "openai_compatible"
+    model: str
+    endpoint_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    configuration_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    context_window_tokens: int = Field(ge=128, le=2000000)
+    max_output_tokens: int = Field(ge=1, le=65536)
+    output_token_field: Literal["max_tokens", "max_completion_tokens"]
+    price: ModelPrice | None = None
+
+    @property
+    def identity_hash(self) -> str:
+        return content_hash(self.model_dump_json())
+
+    @model_validator(mode="after")
+    def bound_price(self) -> ModelBudgetProfile:
+        if self.price is not None and self.price.model != self.model:
+            raise ValueError("Price model mismatch")
+        if self.max_output_tokens >= self.context_window_tokens:
+            raise ValueError("Invalid model capacity")
+        return self
+
+
+class ModelReservation(Contract):
+    profile: ModelBudgetProfile
+    prompt_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+    @property
+    def tokens(self) -> int:
+        return self.profile.context_window_tokens + self.profile.max_output_tokens
+
+
+class ModelRequestRecord(Contract):
+    run_id: str
+    model_turn_id: str
+    reservation: ModelReservation
+    status: Literal["RESERVED", "SETTLED", "FAILED"] = "RESERVED"
+    accounted_tokens: int = Field(ge=0)
+    accounted_cost_usd: UsdAmount | None
+    usage: Usage | None = None
+    error_code: str | None = None
 
 
 class Session(Contract):
@@ -122,6 +195,7 @@ class ToolResult(Contract):
 class Message(Contract):
     message_id: str = Field(default_factory=lambda: new_id("msg"))
     run_id: str
+    model_turn_id: str | None = None
     role: Literal["user", "assistant", "tool"]
     content: str = ""
     tool_calls: list[ToolCall] = Field(default_factory=list)
@@ -335,4 +409,5 @@ class RunSummary(Contract):
     usage: list[Usage]
     messages: list[Message]
     attempts: list[ToolAttempt]
+    model_requests: list[ModelRequestRecord] = Field(default_factory=list)
     verification: Literal["SIMULATED_NOT_GRADED", "NOT_GRADED"] = "SIMULATED_NOT_GRADED"

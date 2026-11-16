@@ -8,6 +8,7 @@ from coding_harness.contracts.errors import (
 )
 from coding_harness.contracts.interfaces import (
     ContextManager,
+    ModelBudget,
     ModelProvider,
     RunFinalizer,
     StateStore,
@@ -36,10 +37,12 @@ class AgentLoop:
         store: StateStore,
         sink: TextSink,
         finalizer: RunFinalizer | None = None,
+        model_budget: ModelBudget | None = None,
     ) -> None:
         self.model, self.context, self.tools = model, context, tools
         self.store, self.sink = store, sink
         self.finalizer = finalizer
+        self.model_budget = model_budget
 
     async def execute(self, run_id: str) -> Run:
         run = self.store.read_run(run_id)
@@ -67,7 +70,11 @@ class AgentLoop:
                         tools=self.tools.definitions(),
                     )
                     self.store.set_phase(run_id, "model")
-                    self.store.start_model(run_id, request.model_turn_id)
+                    if self.model_budget is None:
+                        self.store.start_model(run_id, request.model_turn_id)
+                    else:
+                        reservation = self.model_budget.prepare(request)
+                        self.store.start_model(run_id, request.model_turn_id, reservation)
                     try:
                         active_model = request.model_turn_id
                         message, usage, reason = await collect_turn(self.model, request, self.sink)
@@ -80,6 +87,7 @@ class AgentLoop:
                     active_model = None
                     self.store.record_turn(message, usage)
                     pending = list(message.tool_calls)
+                    self.store.check_model_budget(run_id)
                     if self.store.read_run(run_id).cancel_requested:
                         raise CancellationRequested()
                     if reason == StopReason.END:

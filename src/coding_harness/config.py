@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from coding_harness.contracts.types import Budget, Contract, content_hash
+from coding_harness.contracts.types import Budget, Contract, ModelPrice, content_hash
 
 
 class SandboxConfig(Contract):
@@ -48,6 +48,7 @@ class Config(Contract):
     run: Budget = Field(default_factory=Budget)
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
     model: OpenAIModelConfig | None = None
+    pricing: ModelPrice | None = None
 
     @property
     def revision(self) -> str:

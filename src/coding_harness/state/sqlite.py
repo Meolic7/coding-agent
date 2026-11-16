@@ -4,10 +4,11 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal, localcontext
 from pathlib import Path
 
-from coding_harness.contracts.errors import ApprovalRejected, CancellationRequested
+from coding_harness.contracts.errors import ApprovalRejected, CancellationRequested, HarnessError
 from coding_harness.contracts.types import (
     Approval,
     ApprovalBinding,
@@ -15,6 +16,8 @@ from coding_harness.contracts.types import (
     Event,
     ExecutionIdentity,
     Message,
+    ModelRequestRecord,
+    ModelReservation,
     RecoveryReport,
     Run,
     RunCancellation,
@@ -25,6 +28,7 @@ from coding_harness.contracts.types import (
     Usage,
     utc_now,
 )
+from coding_harness.state.accounting import maximum_cost, settle
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
@@ -49,6 +53,11 @@ CREATE TABLE approvals(
     run_id TEXT NOT NULL REFERENCES runs, operation_id TEXT NOT NULL, data TEXT NOT NULL,
     UNIQUE(run_id, operation_id));
 """
+_MODEL_SCHEMA = """
+CREATE TABLE model_requests(
+    model_turn_id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs, data TEXT NOT NULL);
+CREATE INDEX model_requests_run ON model_requests(run_id);
+"""
 _TERMINAL = {
     RunStatus.COMPLETED,
     RunStatus.FAILED,
@@ -71,7 +80,7 @@ class SQLiteStore:
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
                 versions = self._schema_versions()
-                for version in (1, 2):
+                for version in (1, 2, 3):
                     if version not in versions:
                         self._apply_migration(version)
                         self.db.execute(
@@ -94,12 +103,12 @@ class SQLiteStore:
             if exists
             else []
         )
-        if versions not in ([], [1], [1, 2]):
+        if versions not in ([], [1], [1, 2], [1, 2, 3]):
             raise ValueError("Unsupported state schema version or migration chain")
         return versions
 
     def _apply_migration(self, version: int) -> None:
-        script = {1: _SCHEMA, 2: _APPROVAL_SCHEMA}[version]
+        script = {1: _SCHEMA, 2: _APPROVAL_SCHEMA, 3: _MODEL_SCHEMA}[version]
         # executescript implicitly commits; execute fixed statements inside our transaction.
         for statement in script.split(";"):
             if statement.strip():
@@ -237,6 +246,7 @@ class SQLiteStore:
     def record_turn(self, message: Message, usage: Usage) -> None:
         with self.transaction():
             run = self.read_run(message.run_id)
+            usage = self._settle_model(run.run_id, message.model_turn_id, usage, completed=True)
             self._message(message)
             self.db.execute(
                 "INSERT INTO usages(run_id, data) VALUES(?, ?)",
@@ -262,6 +272,9 @@ class SQLiteStore:
         with self.transaction():
             run = self.read_run(run_id)
             usage = usage or Usage()
+            usage = self._settle_model(
+                run_id, turn_id, usage, completed=False, error_code=error_code
+            )
             self.db.execute(
                 "INSERT INTO usages(run_id, data) VALUES(?, ?)", (run_id, usage.model_dump_json())
             )
@@ -277,14 +290,125 @@ class SQLiteStore:
                 },
             )
 
-    def start_model(self, run_id: str, turn_id: str) -> None:
+    def start_model(
+        self, run_id: str, turn_id: str, reservation: ModelReservation | None = None
+    ) -> None:
         with self.transaction():
             run = self.read_run(run_id)
             if run.status != RunStatus.RUNNING:
                 raise ValueError("Inactive model controller")
             if run.cancel_requested:
                 raise CancellationRequested()
+            if reservation is not None:
+                profile = reservation.profile
+                if profile.identity_hash != run.model_config_hash:
+                    raise ValueError("Model reservation configuration mismatch")
+                if run.budget.max_total_tokens is None:
+                    raise ValueError("Live model requires a token budget")
+                price = profile.price
+                if price is not None and not (
+                    date.fromisoformat(price.valid_from)
+                    <= utc_now().date()
+                    <= date.fromisoformat(price.valid_until)
+                ):
+                    raise ValueError("Model price expired or not yet valid")
+                if run.budget.max_cost_usd is not None and price is None:
+                    raise ValueError("Money budget requires model prices")
+                cost = maximum_cost(
+                    profile, profile.context_window_tokens, profile.max_output_tokens
+                )
+                record = ModelRequestRecord(
+                    run_id=run_id,
+                    model_turn_id=turn_id,
+                    reservation=reservation,
+                    accounted_tokens=reservation.tokens,
+                    accounted_cost_usd=cost,
+                )
+                self._check_model_budget(run, [*self.model_requests(run_id), record])
+                self.db.execute(
+                    "INSERT INTO model_requests VALUES(?, ?, ?)",
+                    (turn_id, run_id, record.model_dump_json()),
+                )
+                self._event(
+                    run_id,
+                    "model.reserved",
+                    {
+                        "model_turn_id": turn_id,
+                        "tokens": record.accounted_tokens,
+                        "cost_usd": cost,
+                        "profile_hash": profile.identity_hash,
+                        "prompt_hash": reservation.prompt_hash,
+                    },
+                )
+            elif self.model_requests(run_id):
+                raise ValueError("Cannot omit an established model reservation")
             self._event(run_id, "model.started", {"model_turn_id": turn_id})
+
+    def model_requests(self, run_id: str) -> list[ModelRequestRecord]:
+        return [
+            ModelRequestRecord.model_validate_json(row[0])
+            for row in self.db.execute(
+                "SELECT data FROM model_requests WHERE run_id=? ORDER BY rowid", (run_id,)
+            )
+        ]
+
+    @staticmethod
+    def _check_model_budget(run: Run, records: list[ModelRequestRecord]) -> None:
+        if any(r.reservation.profile.identity_hash != run.model_config_hash for r in records):
+            raise ValueError("Model ledger configuration mismatch")
+        code = None
+        if run.budget.max_total_tokens is not None and (
+            sum(r.accounted_tokens for r in records) > run.budget.max_total_tokens
+        ):
+            code = "MODEL_TOKEN_BUDGET"
+        with localcontext() as context:
+            context.prec = 60
+            if run.budget.max_cost_usd is not None and (
+                any(r.accounted_cost_usd is None for r in records)
+                or sum((Decimal(r.accounted_cost_usd or "0") for r in records), Decimal(0))
+                > Decimal(run.budget.max_cost_usd)
+            ):
+                code = "MODEL_COST_BUDGET"
+        if code is not None:
+            raise HarnessError(
+                ErrorInfo(code=code, layer="budget", message="Model budget exhausted")
+            )
+
+    def check_model_budget(self, run_id: str) -> None:
+        self._check_model_budget(self.read_run(run_id), self.model_requests(run_id))
+
+    def _settle_model(
+        self,
+        run_id: str,
+        turn_id: str | None,
+        usage: Usage,
+        *,
+        completed: bool,
+        error_code: str | None = None,
+    ) -> Usage:
+        records = self.model_requests(run_id)
+        if not records:
+            return usage  # Scripted/offline providers have no paid reservation.
+        record = next((row for row in records if row.model_turn_id == turn_id), None)
+        if record is None or record.status != "RESERVED":
+            raise ValueError("Missing or already settled model reservation")
+        updated = settle(record, usage, completed=completed, error_code=error_code)
+        self.db.execute(
+            "UPDATE model_requests SET data=? WHERE model_turn_id=?",
+            (updated.model_dump_json(), turn_id),
+        )
+        self._event(
+            run_id,
+            "model.accounted",
+            {
+                "model_turn_id": turn_id,
+                "status": updated.status,
+                "accounted_tokens": updated.accounted_tokens,
+                "accounted_cost_usd": updated.accounted_cost_usd,
+            },
+        )
+        assert updated.usage is not None
+        return updated.usage
 
     def usages(self, run_id: str) -> list[Usage]:
         return [

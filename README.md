@@ -1,9 +1,9 @@
 # Coding Agent Harness
 
 面向个人开发者的 Python Coding Agent CLI。已实现 M0 离线骨架和 M1 的 Docker 执行链：
-显式 JSON ScriptedModel → 顺序工具网关 → 隔离任务卷 → 有界执行 → 冻结变更报告。
-实时模型运行入口、完整恢复/审批、独立评分和回写原项目仍待后续阶段。
-OpenAI 兼容协议库已实现；接通 token/费用预算前，生产 run 仍只接受显式脚本，见 [MODELS](docs/MODELS.md)。
+显式模型配置或 JSON ScriptedModel → 顺序工具网关 → 隔离任务卷 → 有界执行 → 冻结变更报告。
+已接入 OpenAI 兼容实时入口、持久化 token/费用预算预留与结算，见 [MODELS](docs/MODELS.md)。
+真实模型任务验收、完整恢复/审批、独立评分和回写原项目仍待后续阶段。
 
 当前云端 Docker daemon 缺少内存/CPU/PID 限制能力，因此实际项目执行会在预检时退出 4。
 已构建执行镜像，离线协议测试已通过；真实容器隔离和 F01/F04 验收保持待验证。
@@ -57,6 +57,24 @@ uv run harness --state-dir /tmp/harness-f01-state run \
 `resume` 已开放保守协调入口，支持 cancel 与审批记录查询/决定；apply、eval、memory、cleanup 尚未开放。
 禁止盲目重放未完成 run。
 
+## 显式模型运行
+
+根据已选服务核对能力，在可信用户配置中设置 model、run.max_total_tokens；
+需要金额上限时另设 run.max_cost_usd 和匹配模型、带来源/有效期的 pricing。
+参考 [model.openai.example.toml](model.openai.example.toml) 和 [预算说明](docs/MODELS.md)。
+在可信环境中设置该配置指定的 base URL、模型 ID、API Key 引用，然后执行：
+
+```sh
+uv run harness --config /ABSOLUTE/PATH/config.toml --state-dir /tmp/harness-live run \
+  --project /ABSOLUTE/PATH/project --task "Describe the required change" \
+  --image sha256:ACTUAL_IMAGE_ID --json
+```
+
+省略 --script 才选择实时模型；显式 --script 始终保持离线模型，不读取模型凭据。
+Docker 预检在凭据解析之前。每次请求先预留完整声明输入窗口与最大输出，用量未知时保留额度，
+有效服务用量到达后才释放未使用部分。金额比较使用精确十进制；配置计价不等于供应商账单。
+当前开发仅使用合成服务验证，未发起真实 API 请求或付费评测。
+
 ## 中断后的协调
 
 ```sh
@@ -100,7 +118,7 @@ uv run harness --state-dir PATH approve RUN_ID APPROVAL_ID --deny --json
 
 当前默认工作区策略为 ALLOW/DENY，不逐次弹审批。通用 ASK 契约已用合成操作验证，
 生产工具批次的挂起/恢复和真实 apply 尚未接入。现有 schema 1 状态会事务升级到
-schema 2 审批表。详见 [APPROVALS](docs/APPROVALS.md)。
+schema 3，包含审批表及模型预算账本。详见 [APPROVALS](docs/APPROVALS.md)。
 
 ## 开发验证
 

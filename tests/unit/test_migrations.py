@@ -4,7 +4,7 @@ import sqlite3
 import pytest
 
 from coding_harness.contracts.types import Run, Session, content_hash, new_id, utc_now
-from coding_harness.state.sqlite import _SCHEMA, SQLiteStore
+from coding_harness.state.sqlite import _APPROVAL_SCHEMA, _SCHEMA, SQLiteStore
 
 pytestmark = pytest.mark.unit
 
@@ -52,7 +52,7 @@ def test_version_one_upgrade_preserves_existing_json_and_history(tmp_path):
         assert store.approvals(legacy.run_id) == []
         assert store.db.execute(
             "SELECT version FROM schema_migrations ORDER BY version"
-        ).fetchall() == [(1,), (2,)]
+        ).fetchall() == [(1,), (2,), (3,)]
     finally:
         store.close()
     reopened = SQLiteStore(path)
@@ -103,3 +103,36 @@ def test_missing_migration_history_is_rejected_without_creating_approval_table(t
         assert db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == [
             ("schema_migrations",)
         ]
+
+
+def test_version_two_upgrade_is_atomic_and_preserves_legacy_run(tmp_path, monkeypatch):
+    path = tmp_path / "version-two.sqlite3"
+    run = version_one(path)
+    with sqlite3.connect(path) as db:
+        db.executescript(_APPROVAL_SCHEMA)
+        db.execute("INSERT INTO schema_migrations VALUES(2, ?)", (utc_now().isoformat(),))
+    original = SQLiteStore._apply_migration
+
+    def fail_after_create(self, version):
+        original(self, version)
+        if version == 3:
+            raise sqlite3.OperationalError("injected model ledger migration failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SQLiteStore, "_apply_migration", fail_after_create)
+        with pytest.raises(sqlite3.OperationalError):
+            SQLiteStore(path)
+    with sqlite3.connect(path) as db:
+        assert not db.execute(
+            "SELECT name FROM sqlite_master WHERE name='model_requests'"
+        ).fetchall()
+        assert db.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall() == [
+            (1,),
+            (2,),
+        ]
+    store = SQLiteStore(path)
+    try:
+        assert store.read_run(run.run_id) == run
+        assert store.model_requests(run.run_id) == []
+    finally:
+        store.close()
