@@ -1,0 +1,97 @@
+import sqlite3
+
+import pytest
+
+from coding_harness.contracts.types import Run, Session, content_hash, new_id, utc_now
+from coding_harness.state.sqlite import _SCHEMA, SQLiteStore
+
+pytestmark = pytest.mark.unit
+
+
+def version_one(path):
+    session = Session(session_id=new_id("session"), project_id="legacy-project")
+    run = Run(
+        run_id=new_id("run"),
+        session_id=session.session_id,
+        task_text="legacy",
+        execution_mode="simulated",
+        model_config_hash=content_hash("legacy"),
+        budget={},
+    )
+    with sqlite3.connect(path) as db:
+        db.executescript(_SCHEMA)
+        db.execute("INSERT INTO schema_migrations VALUES(1, ?)", (utc_now().isoformat(),))
+        db.execute(
+            "INSERT INTO sessions VALUES(?,?)", (session.session_id, session.model_dump_json())
+        )
+        db.execute(
+            "INSERT INTO runs VALUES(?,?,?)",
+            (
+                run.run_id,
+                run.session_id,
+                run.model_dump_json(),
+            ),
+        )
+    return run
+
+
+def test_version_one_upgrade_preserves_existing_json_and_history(tmp_path):
+    path = tmp_path / "legacy.sqlite3"
+    legacy = version_one(path)
+    store = SQLiteStore(path)
+    try:
+        assert store.read_run(legacy.run_id) == legacy
+        assert store.approvals(legacy.run_id) == []
+        assert store.db.execute(
+            "SELECT version FROM schema_migrations ORDER BY version"
+        ).fetchall() == [(1,), (2,)]
+    finally:
+        store.close()
+    reopened = SQLiteStore(path)
+    try:
+        assert reopened.read_run(legacy.run_id) == legacy
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_failed_migration_leaves_no_partial_approval_schema(tmp_path, monkeypatch, legacy):
+    path = tmp_path / "state.sqlite3"
+    run = version_one(path) if legacy else None
+    original = SQLiteStore._apply_migration
+
+    def fail_after_create(self, version):
+        original(self, version)
+        if version == 2:
+            raise sqlite3.OperationalError("injected migration failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SQLiteStore, "_apply_migration", fail_after_create)
+        with pytest.raises(sqlite3.OperationalError):
+            SQLiteStore(path)
+    with sqlite3.connect(path) as db:
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "approvals" not in tables
+        if legacy:
+            assert db.execute("SELECT version FROM schema_migrations").fetchall() == [(1,)]
+        else:
+            assert tables == set()
+    recovered = SQLiteStore(path)
+    try:
+        if run:
+            assert recovered.read_run(run.run_id) == run
+    finally:
+        recovered.close()
+
+
+def test_missing_migration_history_is_rejected_without_creating_approval_table(tmp_path):
+    path = tmp_path / "unsupported.sqlite3"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT)")
+        db.execute("INSERT INTO schema_migrations VALUES(2, 'invalid-chain')")
+    with pytest.raises(ValueError, match="schema"):
+        SQLiteStore(path)
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == [
+            ("schema_migrations",)
+        ]

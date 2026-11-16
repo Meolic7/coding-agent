@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，未实测 |
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
-| M2 恢复与审批 | PARTIAL：UNKNOWN、保守 reconcile、resume 已实现；取消/审批待补齐 | 离线恢复协议 PASS；真实 REC01 受环境阻塞 |
+| M2 恢复与审批 | PARTIAL：UNKNOWN、reconcile/resume、通用审批契约/CLI；取消与工具 ASK 衔接待补齐 | 离线恢复/审批 PASS；真实 REC01 受环境阻塞 |
 | M3–M5 | NOT_STARTED | NOT_RUN |
 
 ## 已实现
@@ -57,12 +57,12 @@ wheel hash 见 [image-build.json](../docker/image-build.json)。
 
 ## 下一步
 
-继续 M2 的取消协调、审批协议与恢复后的明确决策。M1 在支持 cgroup 内存/CPU/PID
+继续 M2 的取消协调、工具 ASK 衔接与恢复后的明确决策。M1 在支持 cgroup 内存/CPU/PID
 控制的环境补真实 Docker F01/F04、超时、输出和隔离验收。无需因这一已知阻塞迁移整个开发。
 
 M3 的真实 API/独立 grader 与十项夹具、M4 压缩/记忆、M5 Windows/apply 仍未实现。
 Windows 离线 CI 仅已配置，完整 Windows/Docker Desktop 保持 NOT_RUN_PLATFORM。
-数据库 schema=1；未来不兼容版本拒绝打开，当前未新增 SQL 迁移。
+数据库当前 schema=2，事务升级既有 schema=1；未知版本或缺失迁移链拒绝打开。
 
 ## 本轮安装包与入口复核
 
@@ -95,3 +95,25 @@ resume 仅做保守协调，始终保留 RECOVERY_REQUIRED / REPLAN_REQUIRED，�
 独立安装 wheel 后，从仓库外对当前真实 Docker daemon 做一次“仅有持久化意图、实体/卷缺失”
 的恢复检查：resume 退出 6、attempt=UNKNOWN、workspace=MISSING、观察=ABSENT，
 trace JSONL 可解析且序号连续。此检查没有创建或启动执行容器，不等同于 REC01 通过。
+
+## M2：通用审批契约与状态迁移
+
+新增 ApprovalBinding / Approval、ApprovalService、持久化审批表，以及 approvals / approve
+CLI。批准绑定 run、operation ID/类型、最终参数、候选 hash、基线、策略版本和有效期。
+创建记录始终 PENDING；approve 只记录决定。消费按受控 operation 查找，不接受模型提供的
+approval ID；完整绑定、当前 ASK 判定、有效期和一次性消费均需重新核对。
+
+相同 operation 的重复请求幂等，不更换动作或延长有效期；不同候选需新 operation。
+决定与消费均绑定审计事件并原子提交。审批对象可关联已完成来源 run，不改变其终态。
+新增 SQL schema=2；升级失败不留下部分表或版本记录，旧会话/run JSON 保留。
+
+新增 25 个审批契约、4 个迁移用例；完整离线套件 **220 passed / 5 deselected**。
+Ruff 与 mypy（42 源文件）通过。两个独立连接竞争同一批准时只有一个消费成功。
+
+通用非交互 ASK 返回 WAITING_APPROVAL；默认工作区策略仍为 ALLOW/DENY，
+生产 run 的工具批次挂起/恢复及专用等待退出码尚未接入。没有宿主 apply 或真实取消实现，
+不能将通用审批契约通过记为完整 M2/M5 通过。详见 [APPROVALS](APPROVALS.md)。
+
+本轮 wheel/sdist 与执行镜像重建通过。已安装 wheel 在仓库外验证旧 schema 1 的合成来源
+数据 → CLI 查询触发升级 → 请求/批准 → 一次性消费 → 重复消费拒绝；迁移历史为 [1,2]，
+来源终态与数据不变，没有执行项目操作。image-build.json 已同步新 image ID 与 wheel hash。

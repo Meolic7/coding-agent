@@ -4,9 +4,13 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
+from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.types import (
+    Approval,
+    ApprovalBinding,
     ErrorInfo,
     Event,
     ExecutionIdentity,
@@ -38,6 +42,12 @@ CREATE TABLE IF NOT EXISTS events(
 CREATE TABLE IF NOT EXISTS usages(
     ordinal INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs, data TEXT NOT NULL);
 """
+_APPROVAL_SCHEMA = """
+CREATE TABLE approvals(
+    ordinal INTEGER PRIMARY KEY, approval_id TEXT NOT NULL UNIQUE,
+    run_id TEXT NOT NULL REFERENCES runs, operation_id TEXT NOT NULL, data TEXT NOT NULL,
+    UNIQUE(run_id, operation_id));
+"""
 _TERMINAL = {
     RunStatus.COMPLETED,
     RunStatus.FAILED,
@@ -54,25 +64,45 @@ class SQLiteStore:
         self.db = sqlite3.connect(path, isolation_level=None, timeout=5)
         path.chmod(0o600)
         try:
-            exists = self.db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
-            ).fetchone()
-            if exists:
-                versions = [
-                    row[0] for row in self.db.execute("SELECT version FROM schema_migrations")
-                ]
-                if any(version != 1 for version in versions):
-                    raise ValueError("Unsupported state schema version")
+            self._schema_versions()  # Reject unknown versions before PRAGMAs or schema writes.
+            self.db.execute("PRAGMA foreign_keys=ON")
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA synchronous=FULL")
+            with self.transaction():
+                versions = self._schema_versions()
+                for version in (1, 2):
+                    if version not in versions:
+                        self._apply_migration(version)
+                        self.db.execute(
+                            "INSERT INTO schema_migrations VALUES(?, ?)",
+                            (version, utc_now().isoformat()),
+                        )
         except BaseException:
             self.close()
             raise
-        self.db.execute("PRAGMA foreign_keys=ON")
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("PRAGMA synchronous=FULL")
-        self.db.executescript(_SCHEMA)
-        self.db.execute(
-            "INSERT OR IGNORE INTO schema_migrations VALUES(1, ?)", (utc_now().isoformat(),)
+
+    def _schema_versions(self) -> list[int]:
+        exists = self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+        ).fetchone()
+        versions = (
+            [
+                row[0]
+                for row in self.db.execute("SELECT version FROM schema_migrations ORDER BY version")
+            ]
+            if exists
+            else []
         )
+        if versions not in ([], [1], [1, 2]):
+            raise ValueError("Unsupported state schema version or migration chain")
+        return versions
+
+    def _apply_migration(self, version: int) -> None:
+        script = {1: _SCHEMA, 2: _APPROVAL_SCHEMA}[version]
+        # executescript implicitly commits; execute fixed statements inside our transaction.
+        for statement in script.split(";"):
+            if statement.strip():
+                self.db.execute(statement)
 
     def close(self) -> None:
         self.db.close()
@@ -426,3 +456,135 @@ class SQLiteStore:
             if run.status != RunStatus.RECOVERY_REQUIRED:
                 self._event(run.run_id, "run.recovery_required", {"error_code": error.code})
             return recovered
+
+    def approvals(self, run_id: str) -> list[Approval]:
+        self.read_run(run_id)
+        return [
+            Approval.model_validate_json(row[0])
+            for row in self.db.execute(
+                "SELECT data FROM approvals WHERE run_id=? ORDER BY ordinal", (run_id,)
+            )
+        ]
+
+    def _save_approval(self, approval: Approval) -> None:
+        self.db.execute(
+            "UPDATE approvals SET data=? WHERE approval_id=?",
+            (approval.model_dump_json(), approval.approval_id),
+        )
+
+    def create_approval(self, approval: Approval) -> Approval:
+        # Revalidate nested mutable dictionaries before making a durable authority record.
+        approval = Approval.model_validate_json(approval.model_dump_json())
+        if approval.decision != "PENDING" or approval.consumed_at or approval.decided_at:
+            raise ApprovalRejected("APPROVAL_MUST_START_PENDING")
+        with self.transaction():
+            self.read_run(approval.run_id)  # The source run can already be terminal (M5 apply).
+            existing = self.db.execute(
+                "SELECT data FROM approvals WHERE run_id=? AND operation_id=?",
+                (approval.run_id, approval.operation_id),
+            ).fetchone()
+            if existing:
+                current = Approval.model_validate_json(existing[0])
+                if current.binding != approval.binding or current.action != approval.action:
+                    raise ApprovalRejected("APPROVAL_OPERATION_REUSED")
+                return current
+            self.db.execute(
+                "INSERT INTO approvals(approval_id, run_id, operation_id, data) VALUES(?, ?, ?, ?)",
+                (
+                    approval.approval_id,
+                    approval.run_id,
+                    approval.operation_id,
+                    approval.model_dump_json(),
+                ),
+            )
+            self._event(
+                approval.run_id,
+                "approval.required",
+                {
+                    "approval_id": approval.approval_id,
+                    **approval.binding.model_dump(),
+                    "expires_at": approval.expires_at.isoformat(),
+                },
+            )
+            return approval
+
+    @staticmethod
+    def _approval_time(approval: Approval, at: datetime) -> None:
+        if at.utcoffset() is None:
+            raise ValueError("Approval clock requires a timezone")
+        if at < approval.created_at:
+            raise ApprovalRejected("APPROVAL_CLOCK_BEFORE_REQUEST")
+        if at >= approval.expires_at:
+            raise ApprovalRejected("APPROVAL_EXPIRED")
+
+    def decide_approval(
+        self, run_id: str, approval_id: str, approved: bool, at: datetime
+    ) -> Approval:
+        if type(approved) is not bool:
+            raise ValueError("Approval decision requires a boolean")
+        with self.transaction():
+            row = self.db.execute(
+                "SELECT data FROM approvals WHERE approval_id=?", (approval_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(approval_id)
+            approval = Approval.model_validate_json(row[0])
+            if approval.run_id != run_id:
+                raise ApprovalRejected("APPROVAL_RUN_MISMATCH")
+            if approval.consumed_at is not None:
+                raise ApprovalRejected("APPROVAL_ALREADY_CONSUMED")
+            self._approval_time(approval, at)
+            decision = "APPROVED" if approved else "DENIED"
+            if approval.decision != "PENDING":
+                if approval.decision != decision:
+                    raise ApprovalRejected("APPROVAL_ALREADY_DECIDED")
+                return approval
+            updated = Approval.model_validate(
+                {
+                    **approval.model_dump(),
+                    "decision": decision,
+                    "decided_at": at,
+                }
+            )
+            self._save_approval(updated)
+            self._event(
+                run_id,
+                "approval.decided",
+                {
+                    "approval_id": approval_id,
+                    "operation_id": approval.operation_id,
+                    "decision": decision,
+                },
+            )
+            return updated
+
+    def consume_approval(self, binding: ApprovalBinding, at: datetime) -> Approval:
+        with self.transaction():
+            row = self.db.execute(
+                "SELECT data FROM approvals WHERE run_id=? AND operation_id=?",
+                (binding.run_id, binding.operation_id),
+            ).fetchone()
+            if row is None:
+                raise ApprovalRejected("APPROVAL_NOT_FOUND")
+            approval = Approval.model_validate_json(row[0])
+            if approval.binding != binding:
+                raise ApprovalRejected("APPROVAL_BINDING_MISMATCH")
+            if approval.consumed_at is not None:
+                raise ApprovalRejected("APPROVAL_ALREADY_CONSUMED")
+            self._approval_time(approval, at)
+            if approval.decision != "APPROVED":
+                raise ApprovalRejected(
+                    "WAITING_APPROVAL" if approval.decision == "PENDING" else "APPROVAL_DENIED"
+                )
+            consumed = Approval.model_validate({**approval.model_dump(), "consumed_at": at})
+            self._save_approval(consumed)
+            self._event(
+                binding.run_id,
+                "approval.consumed",
+                {
+                    "approval_id": approval.approval_id,
+                    "operation_id": binding.operation_id,
+                    "arguments_hash": binding.arguments_hash,
+                },
+            )
+            return consumed

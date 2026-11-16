@@ -16,9 +16,10 @@ from rich.console import Console
 from coding_harness import __version__
 from coding_harness.bootstrap import DemoScenario, build_demo, build_docker_run, build_recovery
 from coding_harness.config import Config, load_config
-from coding_harness.contracts.errors import RecoveryNotAllowed
+from coding_harness.contracts.errors import ApprovalRejected, RecoveryNotAllowed
 from coding_harness.contracts.types import Budget, RunStatus, content_hash
 from coding_harness.models.scripts import load_script
+from coding_harness.policy.approvals import ApprovalService
 from coding_harness.runtime.doctor import DockerReport, doctor
 from coding_harness.state.sqlite import SQLiteStore
 
@@ -194,6 +195,80 @@ def trace(
         raise typer.Exit(2) from None
     except (sqlite3.Error, OSError, ValueError):
         console.print("State is unavailable or has an unsupported schema.")
+        raise typer.Exit(6) from None
+    finally:
+        if store is not None:
+            store.close()
+
+
+@app.command()
+def approvals(
+    ctx: typer.Context,
+    run_id: str,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """List durable operation approvals and their exact bindings; never executes an operation."""
+    database = options(ctx).state_dir / "state.sqlite3"
+    store: SQLiteStore | None = None
+    try:
+        if not database.is_file():
+            raise KeyError(run_id)
+        store = SQLiteStore(database)
+        output(
+            {
+                "run_id": run_id,
+                "approvals": [
+                    {"status": gate.status, **gate.approval.model_dump(mode="json")}
+                    for gate in ApprovalService(store).list(run_id)
+                ],
+            },
+            as_json=as_json,
+        )
+    except KeyError:
+        output({"status": "INVALID_INPUT", "error_code": "RUN_NOT_FOUND"}, as_json=as_json)
+        raise typer.Exit(2) from None
+    except (sqlite3.Error, OSError, ValueError):
+        output(
+            {"status": "RECOVERY_REQUIRED", "error_code": "CONTROL_STATE_UNAVAILABLE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    finally:
+        if store is not None:
+            store.close()
+
+
+@app.command()
+def approve(
+    ctx: typer.Context,
+    run_id: str,
+    approval_id: str,
+    deny: Annotated[bool, typer.Option(help="Record a denial instead of approval.")] = False,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Record a local user's decision only; the operation must revalidate before execution."""
+    database = options(ctx).state_dir / "state.sqlite3"
+    store: SQLiteStore | None = None
+    try:
+        if not database.is_file():
+            raise KeyError(approval_id)
+        store = SQLiteStore(database)
+        decided = ApprovalService(store).decide(run_id, approval_id, not deny)
+        output(
+            {"approval": decided.model_dump(mode="json"), "operation_executed": False},
+            as_json=as_json,
+        )
+    except KeyError:
+        output({"status": "INVALID_INPUT", "error_code": "APPROVAL_NOT_FOUND"}, as_json=as_json)
+        raise typer.Exit(2) from None
+    except ApprovalRejected as exc:
+        output({"status": "APPROVAL_REJECTED", "error_code": exc.code}, as_json=as_json)
+        raise typer.Exit(2) from None
+    except (sqlite3.Error, OSError, ValueError):
+        output(
+            {"status": "RECOVERY_REQUIRED", "error_code": "CONTROL_STATE_UNAVAILABLE"},
+            as_json=as_json,
+        )
         raise typer.Exit(6) from None
     finally:
         if store is not None:

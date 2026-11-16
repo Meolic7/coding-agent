@@ -7,7 +7,7 @@ from enum import StrEnum
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 
 def new_id(prefix: str) -> str:
@@ -141,6 +141,65 @@ class Decision(Contract):
     reason_code: str
     policy_revision: str
     action_hash: str
+
+
+class ApprovalBinding(Contract):
+    run_id: str = Field(pattern=r"^run_[a-f0-9]{32}$")
+    operation_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")
+    operation: str = Field(pattern=r"^[a-z][a-z0-9_.-]{0,63}$")
+    arguments_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    artifact_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    baseline_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    policy_revision: str = Field(min_length=1, max_length=128)
+
+
+class Approval(ApprovalBinding):
+    approval_id: str = Field(
+        default_factory=lambda: new_id("approval"), pattern=r"^approval_[a-f0-9]{32}$"
+    )
+    action: ProposedAction
+    created_at: datetime = Field(default_factory=utc_now)
+    expires_at: datetime
+    decision: Literal["PENDING", "APPROVED", "DENIED"] = "PENDING"
+    decided_at: datetime | None = None
+    consumed_at: datetime | None = None
+
+    @property
+    def binding(self) -> ApprovalBinding:
+        return ApprovalBinding.model_validate(
+            {name: getattr(self, name) for name in ApprovalBinding.model_fields}
+        )
+
+    @model_validator(mode="after")
+    def consistent_record(self) -> Approval:
+        timestamps = [self.created_at, self.expires_at, self.decided_at, self.consumed_at]
+        if any(value is not None and value.utcoffset() is None for value in timestamps):
+            raise ValueError("Approval timestamps require a timezone")
+        if self.expires_at <= self.created_at:
+            raise ValueError("Approval validity must be positive")
+        if (self.decision == "PENDING") != (self.decided_at is None):
+            raise ValueError("Approval decision timestamp mismatch")
+        if self.consumed_at is not None and self.decision != "APPROVED":
+            raise ValueError("Only approved records can be consumed")
+        if self.decided_at is not None and not self.created_at <= self.decided_at < self.expires_at:
+            raise ValueError("Approval decision is outside its validity")
+        if self.consumed_at is not None and (
+            self.decided_at is None or not self.decided_at <= self.consumed_at < self.expires_at
+        ):
+            raise ValueError("Approval consumption is outside its validity")
+        json.dumps(self.action.arguments, allow_nan=False)
+        if (
+            len(self.action.model_dump_json().encode()) > 128 * 1024
+            or self.action.arguments_hash != self.arguments_hash
+            or action_hash(self.action.tool_name, self.action.arguments) != self.arguments_hash
+        ):
+            raise ValueError("Approval action binding mismatch")
+        return self
+
+
+class ApprovalGate(Contract):
+    status: Literal["WAITING_APPROVAL", "APPROVED", "DENIED", "CONSUMED", "EXPIRED"]
+    approval: Approval
 
 
 class ToolAttempt(Contract):

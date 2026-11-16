@@ -1,8 +1,11 @@
 from collections.abc import AsyncIterator, Callable
+from datetime import datetime
 from types import TracebackType
 from typing import Protocol
 
 from coding_harness.contracts.types import (
+    Approval,
+    ApprovalBinding,
     Decision,
     ErrorInfo,
     Event,
@@ -91,6 +94,12 @@ class StateStore(Protocol):
     def finish_attempt(self, attempt_id: str, result: ToolResult) -> None: ...
     def attempts(self, run_id: str) -> list[ToolAttempt]: ...
     def record_recovery(self, report: RecoveryReport) -> Run: ...
+    def create_approval(self, approval: Approval) -> Approval: ...
+    def approvals(self, run_id: str) -> list[Approval]: ...
+    def decide_approval(
+        self, run_id: str, approval_id: str, approved: bool, at: datetime
+    ) -> Approval: ...
+    def consume_approval(self, binding: ApprovalBinding, at: datetime) -> Approval: ...
 
 
 class RunLock(Protocol):

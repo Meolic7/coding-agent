@@ -52,7 +52,7 @@ uv run harness --state-dir /tmp/harness-f01-state run \
 `--state-dir`、`--config` 写在子命令之前。配置只读显式或可信用户 TOML，不自动加载项目配置。
 退出码：0 完成、2 参数错误、4 环境受阻、5 预算停止、6 需恢复、7 模型/协议或任务准备失败。
 
-`resume` 已开放保守协调入口；审批、cancel、apply、eval、memory、cleanup 尚未开放。
+`resume` 已开放保守协调入口，审批记录可查询/决定；cancel、apply、eval、memory、cleanup 尚未开放。
 禁止盲目重放未完成 run。
 
 ## 中断后的协调
@@ -66,8 +66,24 @@ uv run harness --state-dir PATH resume RUN_ID --json
 已有结果保持不变；保留容器与任务卷以便检查。归属不匹配的资源不被操作。
 
 该版本协调后保持 RECOVERY_REQUIRED（退出 6），不重放工具、不请求模型、不导出不确定
-工作区。继续规划、确认取消及审批仍待 M2 后续实现。资源能力不足不阻止查询和停止已有容器，
+工作区。继续规划、确认取消及工具批次审批衔接仍待 M2 后续实现。资源能力不足不阻止查询和停止已有容器，
 但继续创建任务仍受严格预检约束。行为和限制见 [RECOVERY](docs/RECOVERY.md)。
+
+## 通用审批记录
+
+```sh
+uv run harness --state-dir PATH approvals RUN_ID --json
+uv run harness --state-dir PATH approve RUN_ID APPROVAL_ID --json
+uv run harness --state-dir PATH approve RUN_ID APPROVAL_ID --deny --json
+```
+
+查询显示具体动作、参数、候选 hash、基线、策略版本、有效期及消费状态。approve 仅记录
+决定，不执行操作；实际消费时重新核对完整绑定与有效期，一次批准只能消费一次。
+旧操作不能换参数复用，也不会通过重复请求延长有效期。
+
+当前默认工作区策略为 ALLOW/DENY，不逐次弹审批。通用 ASK 契约已用合成操作验证，
+生产工具批次的挂起/恢复和真实 apply 尚未接入。现有 schema 1 状态会事务升级到
+schema 2 审批表。详见 [APPROVALS](docs/APPROVALS.md)。
 
 ## 开发验证
 
