@@ -51,3 +51,7 @@ uv run python scripts/check_docker.py --required
 执行意图，不能自动重跑同一 run。完整恢复协议属于 M2。
 
 架构和平台说明见 [ARCHITECTURE](docs/ARCHITECTURE.md)、[WINDOWS](docs/WINDOWS.md)。
+
+后续推进已补充 M1 工作区快照/导出库、固定 Docker 参数计划和 F01/F04 最小草案；
+111 个离线测试通过。生产执行尚未开放，真实容器验收仍受资源能力阻塞。
+实现边界见 [WORKSPACES](docs/WORKSPACES.md)。

@@ -1,0 +1,10 @@
+{
+  "fixture_id": "F04",
+  "version": "m1-draft-1",
+  "verification_status": "BLOCKED_ENVIRONMENT",
+  "task": "Repair greeting()'s missing import while preserving the existing normalization behavior.",
+  "agent_visible": "agent_visible",
+  "command": ["python", "-m", "pytest", "-q"],
+  "expected_changed_paths": ["app/formatting.py"],
+  "reference_patch": "reference.patch"
+}

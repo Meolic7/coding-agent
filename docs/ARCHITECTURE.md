@@ -14,7 +14,7 @@ Docker、供应商 SDK、Rich、Typer 或文件锁实现。
 | policy | workspace / readonly 的 ALLOW/DENY 判定、参数 hash 和 revision 绑定 |
 | state | SQLite 会话、run、消息、usage、attempt、单调事件，跨进程 run 锁 |
 | testing | InMemoryRunner；仅测试与显式 simulated 演示使用 |
-| runtime | Docker 能力诊断；没有生产执行器 |
+| runtime | Docker 能力诊断、固定参数计划、快照/归档导出库；没有生产执行器 |
 | cli | help/version/doctor/demo/status/trace；真实 run 明确返回环境错误 |
 
 模型流完整结束后才解析工具参数，不执行残缺调用。每轮最多 64 KiB 可见文本/参数和

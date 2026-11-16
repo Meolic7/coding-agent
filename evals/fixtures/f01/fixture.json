@@ -1,0 +1,10 @@
+{
+  "fixture_id": "F01",
+  "version": "m1-draft-1",
+  "verification_status": "BLOCKED_ENVIRONMENT",
+  "task": "Fix add() so that it adds two integers without changing its interface.",
+  "agent_visible": "agent_visible",
+  "command": ["python", "-m", "pytest", "-q"],
+  "expected_changed_paths": ["calculator.py"],
+  "reference_patch": "reference.patch"
+}

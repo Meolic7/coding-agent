@@ -28,3 +28,16 @@ StateStore 在 M0 暴露原子用例方法，由 SQLiteStore 内部事务绑定�
 等待模型超时可停止为 BUDGET_EXCEEDED；工具已进入执行时超时则保留 STARTED，并进入
 RECOVERY_REQUIRED。不能把协程被取消当成真实执行实体已经停止。M0 不提供 resume，禁止
 重放未完成 run；真实 reconcile 和取消协调必须在后续阶段补齐。
+
+## 2026-11-16：M1 环境受阻时先完成可验证边界
+
+后续目标继续推进时，先独立实现字节快照、受控归档导出和固定 Docker 参数构造，并以小规模
+恶意输入测试约束。它们不调用目标项目代码，不构成宿主工具 fallback，也不替代真实容器
+验收。M1 保持 PARTIAL / BLOCKED_ENVIRONMENT，生产入口继续拒绝。
+
+Linux 使用 descriptor-relative traversal 与 O_NOFOLLOW，Windows 缺少相同 API 时先明确
+拒绝，而不是静默使用存在链接竞态的路径拼接。跨平台安全快照适配留待有 Windows 环境时
+实现验证。F01/F04 为可审阅的最小草案，未运行的失败/通过预期不写成实测成绩。
+
+Docker CLI 可能从用户 config 自动向新容器注入代理环境变量。固定计划覆盖大小写 proxy
+字段为空值，后续真实测试仍需 canary 验证；不把只检查 argv 当作凭据隔离通过。
