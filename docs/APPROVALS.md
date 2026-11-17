@@ -32,7 +32,8 @@ SQLite BEGIN IMMEDIATE 使消费和 approval.consumed 事件在同一事务提�
 ## 当前范围
 
 通用契约和工具阶段的应用 API 已离线验证，不执行目标代码。默认工作区策略仍为 ALLOW/DENY；
-生产 Docker/CLI 的 ASK 配置、工作区指纹与重新组装尚未接入，真正 apply 与宿主基线重验待 M5。
+Docker 工作区指纹与 binder 已实现；生产 ASK 配置、CLI 重新组装尚未接入，真实 Docker 待验收。
+真正 apply 与宿主基线重验待 M5。
 本模块不读取宿主项目以计算基线；实际操作的可信调用者必须在执行前重新计算当前状态。
 
 审批隶属于 operation，允许关联已完成的来源 run，不把来源 run 改回 WAITING_APPROVAL。
@@ -42,8 +43,8 @@ SQLite BEGIN IMMEDIATE 使消费和 approval.consumed 事件在同一事务提�
 
 可信调用者可向 Gateway 注入 ToolApprovalBinder 和返回 ASK 的策略。binder 必须先确认
 执行面静止，以 baseline_hash 绑定当前工作区文件，以 artifact_hash 绑定镜像/沙箱/执行范围，
-返回规范化参数 hash 和当前策略。生产组装暂未提供这样的 Docker adapter，因此没有自动
-开启 ASK 的配置入口；没有 binder 的 ASK 明确拒绝，不假装已获得批准。
+返回规范化参数 hash 和当前策略。DockerApprovalBinder 已提供这样的 adapter；生产组装
+尚未自动接入，因此没有开启 ASK 的配置入口。没有 binder 的 ASK 明确拒绝，不当作批准。
 
 网关只准备 PREPARED/ASK 意图，不创建待批准工具的执行实体。控制器原子保存 approval、
 最终未决批次的消息/历史 hash、活动时间与连续失败计数，把 run 置为 WAITING_APPROVAL。
@@ -67,6 +68,30 @@ model/tool/token 预算继续使用原持久计数/账本，已预留的待批�
 API 调用者负责恢复同一可信执行面、配置和模型位置；当前没有生产 CLI 的自动恢复入口，
 `harness resume` 仍只做协调、不执行待批动作。重启测试显式重建内存执行器和剩余脚本轮次，
 不将它当成已实现真实 Docker/实时模型恢复。
+
+## Docker 审批范围指纹
+
+DockerApprovalBinder 使用已准备的同一任务卷：捕获前后检查运行状态、取消、管理器中的
+RPC/身份和整个 run 的容器 inventory；任何遗留容器都要求先协调，不自动停止/删除未知资源。
+预检和 fingerprint v1 能力声明必须满足，镜像/卷准备审计须一致。固定 helper 以相同 UID、
+断网、只读根文件系统、资源限制和只读任务卷执行，只返回版本/hash/计数，不回传文件内容。
+
+指纹包含所有普通文件的字节 hash、相对路径、大小、权限、UID/GID、mtime/ctime，以及根和
+空目录。拒绝链接、特殊文件、大小写/类型碰撞和超限；流式读取后复查整树的路径及元信息，
+检测扫描期间变化。最多 200 MiB / 10,000 个枚举项，atime 不参与 hash，避免读取使自身失效。
+权限或时间戳变化也会使旧批准失效，不只比较文本内容。
+
+baseline_hash 绑定当前卷清单，artifact_hash 绑定 run/卷/实际镜像、沙箱配置、读写模式和
+执行/指纹协议。新沙箱执行契约 docker-tools-v2 固定 volume-nocopy，避免默认镜像填充
+改变空任务卷。初始化依赖受控 UID/GID=10001 的导入归档，空/非空卷真实验收单独保留。
+
+helper 意图和身份先保存，完整/失败结果及 artifact 引用落库后才清理其停止资源；持久化失败
+保留身份供协调。拒绝缺失/重复/错误版本、截断或状态矛盾的输出，已确认捕获失败为待批
+工具保存 not_executed，既不消费批准也不再次请求模型。未知执行则保持恢复语义。
+
+旧 worker protocol=1 镜像仍可用于普通运行/评分；只有声明 workspace-fingerprint=1 的
+镜像才能进入此 binder。协议与离线测试不证明真实隔离，也不抵御有 Docker 管理权限的恶意
+操作者；当前云端仍未通过资源预检，生产 CLI 续接和真实恢复验收待后续。
 
 ## 存储与验证
 

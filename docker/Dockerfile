@@ -4,6 +4,7 @@ ARG BASE_IMAGE=docker.io/library/python@sha256:935c3c5b12357a7e10caa9c1e6ca56923
 FROM ${BASE_IMAGE}
 
 LABEL com.coding-harness.worker-protocol="1"
+LABEL com.coding-harness.workspace-fingerprint="1"
 USER root
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ripgrep \

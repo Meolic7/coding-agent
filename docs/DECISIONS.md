@@ -240,3 +240,17 @@ exactly-once；中断/结果提交失败保留 RUNNING/RECOVERY_REQUIRED，不�
 内容/沙箱指纹与安全重组仍须在后续模块实现；内存执行器重建只证明状态和调度协议。
 Run/attempt 新增可选 JSON 字段与 checkpoint schema=1，SQL 结构继续 schema 4，旧 JSON
 按默认值读取，不以字段兼容性冒充真实 Docker 或 live 模型恢复通过。
+
+## 2026-11-17：审批指纹由只读容器生成，关闭任务卷自动填充
+
+新增固定 fingerprint v1 helper 与 DockerApprovalBinder，独立能力声明不改变基础 worker
+protocol=1 的兼容性。严格预检先于 helper 资源创建，run 容器 inventory 必须为空，卷/镜像/
+管理器来源须一致；只清理本次已保存结果的 helper，不以指纹捕获替代未知执行的恢复。
+
+指纹覆盖当前卷所有普通文件字节、空目录和权限/UID/GID/mtime/ctime，atime 排除；有界
+流式读取加整树路径/元信息复查，不能用部分枚举当作有效状态。配置/实际镜像/卷/读写模式
+另入 scope hash，批准消费前仍由原网关复核，不凭观察事件授予权限。
+
+Docker 卷挂载固定 volume-nocopy，执行契约标 docker-tools-v2，防止空卷被镜像目录默认
+填充或变更元信息。初始化 UID/GID 来自明确的受控归档，不依赖自动填充；真实空/非空卷
+所有权与稳定性验收单独列出，当前资源限制使这些用例保持未运行。没有关闭资源边界或改走宿主执行。

@@ -57,3 +57,14 @@ complete=false 与原因，不推断删除。未知执行状态保留证据，�
 
 真实任务卷权限、stdin/容器输出、限额与超时/取消、F01/F04 的端到端行为均需在合格 Docker
 环境实测，未由离线测试替代。
+
+审批指纹增加固定 image-side fingerprint v1 命令，完整读取普通文件字节及必要元信息，
+再复查路径/元信息；不导入项目模块、不写任务文件。DockerWorkspace.capture_fingerprint
+只通过严格沙箱内的只读 helper 取得它，不提供宿主回退。只保存摘要/counts，scope 另绑定
+不可变镜像、同一 run/卷和沙箱配置。目录/空目录、权限/UID/GID/mtime/ctime 均参与，
+读取 atime 排除。链接、特殊文件、碰撞、变化与软限额失败均不能返回部分有效指纹。
+
+所有任务卷挂载固定 volume-nocopy，内容只来自明确导入或任务自身修改，避免 Docker 的
+默认镜像填充改变空卷。导入归档明确带根目录及 UID/GID；空卷所有权与指纹稳定性新增独立
+Docker 用例，未在资源不满足的环境冒充通过。旧镜像不强制具备新指纹能力，审批 binder
+会检查单独的 workspace-fingerprint=1 能力声明。详见 [APPROVALS](APPROVALS.md)。

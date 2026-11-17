@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 
 from coding_harness.contracts.errors import CancellationRequested, ExecutionUncertain, HarnessError
@@ -13,8 +14,10 @@ from coding_harness.contracts.types import (
     ExecutionRequest,
     RunCancellation,
     RunStatus,
+    content_hash,
     new_id,
 )
+from coding_harness.contracts.workspace import WorkspaceFingerprint
 from coding_harness.runtime.docker_plan import create_plan
 from coding_harness.runtime.docker_runner import DockerRunner
 from coding_harness.runtime.workspace_jobs import run_job
@@ -200,6 +203,194 @@ class DockerWorkspace:
         await readonly.result_committed(identity)
         archive.unlink()
         return result
+
+    async def _fingerprint_quiescent(self) -> None:
+        if (
+            self.control_uncertain
+            or self.runner.uncertain_launches
+            or self.exporter.uncertain_launches
+            or self.runner.active
+            or self.exporter.active
+        ):
+            raise ExecutionUncertain("Fingerprint requires settled workspace control")
+        # An empty run-wide inventory also catches resources absent from these in-memory managers.
+        output = await self.runner.client.call(
+            [
+                "ps",
+                "--all",
+                "--no-trunc",
+                "--filter",
+                f"label=com.coding-harness.run={self.runner.run_id}",
+                "--format",
+                "{{.ID}}",
+            ],
+            limit=16384,
+        )
+        if output.returncode or output.truncated or output.stdout.strip():
+            raise ExecutionUncertain("Fingerprint requires an empty execution inventory")
+        if self.runner.identities or self.exporter.identities:
+            raise ExecutionUncertain("Fingerprint execution records need reconciliation")
+        await self._verify_volume()
+
+    def _fingerprint_scope(self) -> dict[str, object]:
+        if (
+            self.runner.config != self.exporter.config
+            or self.runner.report != self.exporter.report
+            or self.runner.client is not self.exporter.client
+            or self.runner.run_id != self.exporter.run_id
+            or self.volume_name != f"harness-{self.runner.run_id}"
+            or not self.exporter.readonly
+        ):
+            raise ExecutionUncertain("Fingerprint sandbox binding mismatch")
+        return {
+            "contract": "docker-tools-v2",
+            "run_id": self.runner.run_id,
+            "volume_name": self.volume_name,
+            "image_id": self.runner.report.image_id,
+            "sandbox": self.runner.config.model_dump(mode="json"),
+            "tool_volume_readonly": self.runner.readonly,
+            "worker_protocol": self.runner.report.worker_protocol,
+            "fingerprint_version": self.runner.report.workspace_fingerprint_version,
+        }
+
+    async def capture_fingerprint(self, operation_id: str) -> tuple[WorkspaceFingerprint, str]:
+        self.cancel_checkpoint()
+        if (
+            not self.ready
+            or self.store.read_run(self.runner.run_id).status != RunStatus.RUNNING
+            or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", operation_id)
+        ):
+            raise ExecutionUncertain("Fingerprint workspace or operation is invalid")
+        request = self._helper_request(
+            [
+                "python",
+                "-I",
+                "-m",
+                "coding_harness.runtime.sandbox_worker",
+                "fingerprint",
+            ]
+        )
+        # Validate hard restrictions before any Docker resource is created or inspected.
+        try:
+            create_plan(
+                self.exporter.config,
+                self.exporter.report,
+                self.runner.run_id,
+                request.attempt_id,
+                ["true"],
+                readonly=True,
+            )
+        except ValueError as exc:
+            raise HarnessError(
+                ErrorInfo(
+                    code="STRICT_DOCKER_PREFLIGHT_REQUIRED",
+                    layer="environment",
+                    message="Strict fingerprint sandbox is unavailable",
+                )
+            ) from exc
+        if (
+            self.runner.report.workspace_fingerprint_version != "1"
+            or self.runner.report.worker_protocol != "1"
+        ):
+            raise HarnessError(
+                ErrorInfo(
+                    code="WORKSPACE_FINGERPRINT_UNAVAILABLE",
+                    layer="environment",
+                    message="Execution image does not advertise fingerprint v1",
+                )
+            )
+        prepared = [
+            event
+            for event in self.store.events(self.runner.run_id)
+            if event.kind == "workspace.prepared"
+        ]
+        if (
+            len(prepared) != 1
+            or prepared[0].payload.get("volume_name") != self.volume_name
+            or prepared[0].payload.get("image_id") != self.runner.report.image_id
+        ):
+            raise ExecutionUncertain("Fingerprint preparation evidence mismatch")
+        scope = self._fingerprint_scope()
+        scope_hash = content_hash(json.dumps(scope, sort_keys=True, ensure_ascii=True))
+        await self._fingerprint_quiescent()
+        self.cancel_checkpoint()
+        self.store.event(
+            self.runner.run_id,
+            "workspace.fingerprint_intent",
+            {
+                "attempt_id": request.attempt_id,
+                "operation_id": operation_id,
+                "scope": scope,
+                "scope_hash": scope_hash,
+            },
+        )
+        identity = await self.exporter.prepare_execution(request)
+        self.store.event(self.runner.run_id, "workspace.execution_created", identity.model_dump())
+        result = await self.exporter.execute(request)
+        self.cancel_checkpoint()
+        try:
+
+            def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+                values: dict[str, object] = {}
+                for key, value in pairs:
+                    if key in values:
+                        raise ValueError("Duplicate fingerprint field")
+                    values[key] = value
+                return values
+
+            raw = json.loads(result.stdout_preview, object_pairs_hook=unique)
+            if (
+                result.status != "succeeded"
+                or result.exit_code != 0
+                or result.truncated
+                or result.error is not None
+                or result.stderr_preview
+                or not isinstance(raw, dict)
+                or set(raw) != {"schema_version", "manifest_hash", "bytes", "files", "entries"}
+            ):
+                raise ValueError("Incomplete fingerprint result")
+            fingerprint = WorkspaceFingerprint.model_validate(raw)
+        except (ValueError, TypeError, RecursionError):
+            self.store.event(
+                self.runner.run_id,
+                "workspace.fingerprint_failed",
+                {
+                    "attempt_id": request.attempt_id,
+                    "operation_id": operation_id,
+                    "status": result.status,
+                    "exit_code": result.exit_code,
+                    "artifact_refs": result.artifact_refs,
+                },
+            )
+            await self.exporter.result_committed(identity)
+            await self._fingerprint_quiescent()
+            raise HarnessError(
+                ErrorInfo(
+                    code="WORKSPACE_FINGERPRINT_FAILED",
+                    layer="environment",
+                    message="Workspace fingerprint was not complete",
+                )
+            ) from None
+        self.store.event(
+            self.runner.run_id,
+            "workspace.fingerprinted",
+            {
+                "attempt_id": request.attempt_id,
+                "operation_id": operation_id,
+                "scope_hash": scope_hash,
+                "fingerprint": fingerprint.model_dump(),
+                "artifact_refs": result.artifact_refs,
+            },
+        )
+        await self.exporter.result_committed(identity)
+        await self._fingerprint_quiescent()
+        self.cancel_checkpoint()
+        if (
+            self._fingerprint_scope() != scope
+            or self.store.read_run(self.runner.run_id).status != RunStatus.RUNNING
+        ):
+            raise ExecutionUncertain("Fingerprint execution scope changed during capture")
+        return fingerprint, scope_hash
 
     async def check(self, run_id: str, attempt_id: str, stage: str) -> None:
         self.cancel_checkpoint()

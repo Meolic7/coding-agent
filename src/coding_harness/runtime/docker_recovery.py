@@ -219,6 +219,7 @@ class DockerReconciler:
                 "workspace.prepare_intent",
                 "workspace.export_intent",
                 "workspace.monitor_intent",
+                "workspace.fingerprint_intent",
                 "workspace.execution_created",
             }:
                 attempt_id = event.payload.get("attempt_id")

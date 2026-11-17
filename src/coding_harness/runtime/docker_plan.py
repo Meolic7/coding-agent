@@ -49,7 +49,9 @@ def create_plan(
     normalized = relative_path(cwd, directory=True)
     volume = f"harness-{run_id}"
     container = f"harness-{attempt_id}"
-    mount = f"type=volume,src={volume},dst=/workspace" + (",readonly" if readonly else "")
+    mount = f"type=volume,src={volume},dst=/workspace,volume-nocopy" + (
+        ",readonly" if readonly else ""
+    )
     argv = [
         "docker",
         "create",

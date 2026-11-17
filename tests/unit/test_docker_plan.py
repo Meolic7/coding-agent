@@ -36,7 +36,10 @@ def test_plan_has_fixed_isolation_flags_and_no_host_mount_or_published_ports():
     assert argv[argv.index("--cap-drop") + 1] == "ALL"
     assert argv[argv.index("--memory") + 1] == "1024m"
     assert argv[argv.index("--pids-limit") + 1] == "128"
-    assert argv[argv.index("--mount") + 1] == f"type=volume,src=harness-{RUN},dst=/workspace"
+    assert (
+        argv[argv.index("--mount") + 1]
+        == f"type=volume,src=harness-{RUN},dst=/workspace,volume-nocopy"
+    )
     assert "--read-only" in argv and "no-new-privileges=true" in argv
     assert (
         "--privileged" not in argv and "--publish" not in argv and "type=bind" not in " ".join(argv)

@@ -1,6 +1,8 @@
+from __future__ import annotations
+
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator, model_validator
 
 from coding_harness.contracts.types import Contract
 
@@ -51,3 +53,29 @@ class ChangeSet(Contract):
     changes: list[FileChange]
     changeset_hash: str
     diff_truncated: bool
+
+
+class FingerprintLimits(Contract):
+    max_total_bytes: int = Field(default=200 * 1024 * 1024, ge=1, le=200 * 1024 * 1024)
+    max_entries: int = Field(default=10000, ge=1, le=10000)
+
+
+class WorkspaceFingerprint(Contract):
+    schema_version: Literal[1] = 1
+    manifest_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    bytes: int = Field(ge=0, le=200 * 1024 * 1024)
+    files: int = Field(ge=0, le=10000)
+    entries: int = Field(ge=0, le=10000)
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def integer_version(cls, value: object) -> object:
+        if type(value) is not int:
+            raise ValueError("Fingerprint version must be an integer")
+        return value
+
+    @model_validator(mode="after")
+    def consistent_counts(self) -> WorkspaceFingerprint:
+        if self.files > self.entries or self.files == 0 and self.bytes != 0:
+            raise ValueError("Fingerprint counts are inconsistent")
+        return self

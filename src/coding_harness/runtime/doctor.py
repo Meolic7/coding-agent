@@ -22,6 +22,7 @@ class DockerReport(Contract):
     image_id: str | None = None
     image_reference: str | None = None
     worker_protocol: str | None = None
+    workspace_fingerprint_version: str | None = None
     blockers: list[str]
 
 
@@ -57,6 +58,7 @@ def docker_report(sandbox: SandboxConfig) -> DockerReport:
     if info.get("OSType") != "linux":
         blockers.append("LINUX_CONTAINERS_REQUIRED")
     image_status, image_id, worker_protocol = "NOT_CONFIGURED", None, None
+    fingerprint_version = None
     if sandbox.image is not None:
         if not re.fullmatch(r"(?:sha256:|[^\s]+@sha256:)[a-f0-9]{64}", sandbox.image):
             image_status = "IMMUTABLE_IMAGE_REQUIRED"
@@ -70,7 +72,9 @@ def docker_report(sandbox: SandboxConfig) -> DockerReport:
                         "--format",
                         '{"id":{{json .Id}},"user":{{json .Config.User}},'
                         '"protocol":{{json (index .Config.Labels '
-                        '"com.coding-harness.worker-protocol")}}}',
+                        '"com.coding-harness.worker-protocol")}},'
+                        '"fingerprint":{{json (index .Config.Labels '
+                        '"com.coding-harness.workspace-fingerprint")}}}',
                         sandbox.image,
                     ],
                     capture_output=True,
@@ -92,6 +96,7 @@ def docker_report(sandbox: SandboxConfig) -> DockerReport:
                         image_status = "EXECUTION_IMAGE_PROTOCOL_REQUIRED"
                     else:
                         image_status, image_id, worker_protocol = "AVAILABLE", metadata["id"], "1"
+                        fingerprint_version = "1" if metadata.get("fingerprint") == "1" else None
             except (OSError, subprocess.TimeoutExpired, ValueError):
                 image_status = "IMAGE_PROBE_FAILED"
     if image_status != "AVAILABLE":
@@ -106,6 +111,7 @@ def docker_report(sandbox: SandboxConfig) -> DockerReport:
         image_id=image_id,
         image_reference=sandbox.image,
         worker_protocol=worker_protocol,
+        workspace_fingerprint_version=fingerprint_version,
         blockers=blockers,
         **flags,
     )

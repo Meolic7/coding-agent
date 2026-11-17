@@ -34,6 +34,25 @@ from coding_harness.tools.schema import normalize
 pytestmark = pytest.mark.contract
 
 
+async def test_fingerprint_intent_without_created_identity_is_reconciled(system, store):
+    _, _, _, run = system([])
+    store.transition(run.run_id, RunStatus.RUNNING)
+    attempt_id = new_id("attempt")
+    store.event(
+        run.run_id,
+        "workspace.fingerprint_intent",
+        {"attempt_id": attempt_id, "operation_id": "synthetic", "scope_hash": "0" * 64},
+    )
+    backend = RecoveryDocker(run.run_id, [])
+    backend.add(attempt_id, status="running")
+    report = await DockerReconciler(backend).reconcile(
+        store.read_run(run.run_id), [], store.events(run.run_id)
+    )
+    assert report.observations[0].attempt_id == attempt_id
+    assert report.observations[0].state == "STOPPED_BY_RECOVERY"
+    assert not any(call[0] in {"create", "start", "exec", "cp", "rm"} for call in backend.calls)
+
+
 class RecoveryDocker:
     def __init__(self, run_id, attempts):
         self.run_id, self.calls = run_id, []

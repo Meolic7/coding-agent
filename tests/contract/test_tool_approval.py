@@ -9,12 +9,13 @@ from threading import Barrier
 import pytest
 
 from coding_harness.context.history import HistoryContext
-from coding_harness.contracts.errors import ApprovalRejected, ExecutionUncertain
+from coding_harness.contracts.errors import ApprovalRejected, ExecutionUncertain, HarnessError
 from coding_harness.contracts.history import message_groups
 from coding_harness.contracts.types import (
     ApprovalBinding,
     Budget,
     Decision,
+    ErrorInfo,
     ExecutionIdentity,
     ModelBudgetProfile,
     ModelReservation,
@@ -552,3 +553,31 @@ async def test_authorized_intent_cannot_start_after_controller_stops(store, tmp_
         )
     assert store.attempts(run.run_id)[1].status == "PREPARED"
     assert len(runner.executions) == 1
+
+
+@pytest.mark.parametrize("during_resume", [False, True])
+async def test_known_scope_failure_preserves_not_executed_results_and_stops_model_dispatch(
+    store, tmp_path, during_resume
+):
+    app, run, runner, model, _, binder, service = setup(store, tmp_path)
+    if during_resume:
+        await app.execute(run.run_id)
+        approve(service, run.run_id)
+
+    async def failed(*args):
+        raise HarnessError(
+            ErrorInfo(
+                code="WORKSPACE_FINGERPRINT_FAILED",
+                layer="environment",
+                message="synthetic incomplete scope capture",
+            )
+        )
+
+    binder.bind = failed
+    result = await (app.continue_approval(run.run_id) if during_resume else app.execute(run.run_id))
+    assert result.run.status == RunStatus.FAILED
+    assert result.attempts[1].result.status == "not_executed"
+    assert result.attempts[1].execution_identity is None
+    assert len(model.requests) == len(runner.executions) == 1
+    assert all(grant.consumed_at is None for grant in store.approvals(run.run_id))
+    message_groups(result.messages, run.run_id)

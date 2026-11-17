@@ -112,6 +112,14 @@ class Gateway:
                 ):
                     raise ApprovalRejected("APPROVAL_BINDING_MISMATCH")
                 approval = self.approvals.new_request(action, decision, binding)
+            except HarnessError as exc:
+                self.store.finish_attempt(
+                    attempt_id,
+                    ToolResult(
+                        tool_call_id=call.tool_call_id, status="not_executed", error=exc.error
+                    ),
+                )
+                raise
             except (ApprovalRejected, ValueError):
                 result = ToolResult(
                     tool_call_id=call.tool_call_id,
@@ -193,7 +201,14 @@ class Gateway:
             return result
         if self.approval_binder is None:
             raise ApprovalRejected("APPROVAL_CONTEXT_REQUIRED")
-        binding = await self.approval_binder.bind(context.run_id, grant.operation_id, action)
+        try:
+            binding = await self.approval_binder.bind(context.run_id, grant.operation_id, action)
+        except HarnessError as exc:
+            self.store.finish_attempt(
+                attempt.attempt_id,
+                ToolResult(tool_call_id=call.tool_call_id, status="not_executed", error=exc.error),
+            )
+            raise
         if action_hash(action.tool_name, action.arguments) != action.arguments_hash:
             raise ApprovalRejected("APPROVAL_BINDING_MISMATCH")
         self.store.authorize_tool_approval(

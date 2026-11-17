@@ -159,3 +159,34 @@ def test_image_preflight_requires_execution_worker_and_nonroot_image_user(
 
     monkeypatch.setattr("coding_harness.runtime.doctor.subprocess.run", fake_run)
     assert docker_report(SandboxConfig(image=image_id)).image_status == status
+
+
+@pytest.mark.parametrize(
+    "feature,expected", [(None, None), ("1", "1"), ("2", None), ({"private": "canary"}, None)]
+)
+def test_fingerprint_capability_is_optional_for_existing_execution_images(
+    monkeypatch, feature, expected
+):
+    image = "sha256:" + "f" * 64
+    monkeypatch.setattr("coding_harness.runtime.doctor.shutil.which", lambda _: "/bin/docker")
+
+    def result(argv, **kwargs):
+        value = (
+            {
+                "ServerVersion": "test",
+                "OSType": "linux",
+                "MemoryLimit": True,
+                "PidsLimit": True,
+                "CpuCfsQuota": True,
+                "SecurityOptions": ["name=seccomp"],
+            }
+            if argv[1] == "info"
+            else {"id": image, "protocol": "1", "user": "10001:10001", "fingerprint": feature}
+        )
+        return subprocess.CompletedProcess(argv, 0, json.dumps(value), "")
+
+    monkeypatch.setattr("coding_harness.runtime.doctor.subprocess.run", result)
+    report = docker_report(SandboxConfig(image=image))
+    assert report.status == "PREFLIGHT_READY_NOT_VERIFIED" and report.image_status == "AVAILABLE"
+    assert report.workspace_fingerprint_version == expected
+    assert "canary" not in report.model_dump_json()

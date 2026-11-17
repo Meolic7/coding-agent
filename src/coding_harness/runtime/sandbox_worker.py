@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from coding_harness.contracts.types import ExecutionRequest, ToolResult, new_id
+from coding_harness.runtime.fingerprint import fingerprint_workspace
 from coding_harness.tools.schema import (
     EditFile,
     ListFiles,
@@ -289,6 +290,12 @@ def main() -> int:
     if not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid != 10001:
         sys.stderr.write("Task volume is not owned by the execution user.\n")
         return 4
+    if len(sys.argv) == 2 and sys.argv[1] == "fingerprint":
+        try:
+            print(fingerprint_workspace(tools.root).model_dump_json())
+            return 0
+        except (OSError, ValueError):
+            return 7
     if len(sys.argv) == 2 and sys.argv[1] == "measure":
         try:
             entries = tools.inventory()

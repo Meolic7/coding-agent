@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，未实测 |
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
-| M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、通用审批与工具 ASK API 暂停/继续；Docker/CLI 续接与恢复决策待补齐 | 离线恢复/审批/取消 PASS；真实 REC01/CAN01 受环境阻塞 |
+| M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、工具 ASK API、Docker 范围指纹；CLI 续接与恢复决策待补齐 | 离线恢复/审批/取消/指纹 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、计划绑定的只读汇总；trial 编排待补齐 | 离线协议/评分/报告 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、视图审计、显式命令记忆及失效管理；模型摘要/记忆检索待实现 | 离线视图/记忆 PASS；真实质量/成本影响 NOT_RUN |
 | M5 Windows/apply | NOT_STARTED | NOT_RUN |
@@ -399,3 +399,35 @@ wheel/sdist 与执行镜像重建通过。独立安装 wheel，在仓库外验�
 本阶段不提供生产工具 ASK 配置或 CLI 自动继续：真实卷静止确认、内容/执行范围指纹与可信
 Docker/模型重组待后续接入，真实 Docker/Windows/live 恢复均 NOT_RUN。现有 harness resume
 仍只协调、不执行动作；API 重建测试不替代这些未实现或未运行项。详见 [APPROVALS](APPROVALS.md)。
+
+## M2：Docker 审批范围指纹与只读捕获
+
+新增受限镜像内 fingerprint v1、WorkspaceFingerprint/FingerprintLimits、
+DockerWorkspace.capture_fingerprint 与 DockerApprovalBinder。整个当前任务卷的文件字节
+hash、目录/空目录、权限/UID/GID/mtime/ctime 纳入清单，atime 排除；有界描述符读取后再
+核对整树路径/元信息，拒绝链接、特殊文件、碰撞、超限或读取中变化。仅回传版本/hash/计数，
+不执行/导入目标代码，也不回传文件内容。生产控制器只经 Docker helper 捕获，不提供宿主回退。
+
+捕获前后必须确认当前 run、卷归属、准备镜像和管理器一致，拒绝未结 RPC、不确定标记和
+任何遗留容器。严格预检及单独的 workspace-fingerprint=1 能力声明先于 helper 创建，旧
+worker protocol=1 镜像仍可运行普通工具/评分，不被默默当成支持指纹。只读 helper 意图和
+身份先保存，结果/失败元信息落库后清理；新 helper 意图可由现有协调器定位，未知执行不重放。
+已确认捕获失败会记录待批调用未执行，不消费批准或请求下一模型轮次。
+
+scope hash 另绑定 run/卷、实际镜像、沙箱配置、读写模式与协议。固定挂载增加
+volume-nocopy，执行契约为 docker-tools-v2，防止镜像默认填充空卷；初始化 UID/GID 来自
+明确的受控导入归档。空卷/非空卷的实际权限和重复指纹稳定性有独立 Docker 验收项。
+
+新增 53 项离线验证，完整 **665 passed / 10 deselected**，Linux 无 skip；Ruff、格式与
+mypy（68 源文件）通过。覆盖内容/目录/权限/时间变动、类型/大小写/链接/竞态/限额、旧
+镜像兼容、前后容器及配置变化、输出完整性/版本、审计失败保留身份、新 helper 恢复与
+原批次结果配对。新增两项真实 Docker 用例，默认不选；显式选择后退出 1，两项都在预检处
+因内存/PID/CPU 三项限制缺失而失败，尚未进入卷导入或指纹执行，不记为通过。
+
+wheel/sdist 与执行镜像重建通过。实际镜像能力标签经 daemon 检查为 fingerprint=1，
+required preflight 仍退出 4。仓库外已安装 wheel 以可信字节检查器验证重复指纹、变更失效和
+字节限额，宿主 worker 主入口明确退出 4；结果 TRUSTED_BYTE_INSPECTION_NOT_DOCKER_ACCEPTANCE，
+目标代码执行/模型请求为 0。新 image ID/wheel hash 已记录，附件原文保持不变。
+
+生产 ASK 配置、持久化组装信息与 CLI 安全续接仍待接入；真实 Docker/Windows/live 继续
+保持待验证。只读指纹假定可信控制面及 Docker 管理权限，不宣称抵御恶意 daemon/管理员。
