@@ -55,6 +55,13 @@ class PolicyConfig(Contract):
     profile: Literal["workspace", "ask_writes"] = "workspace"
 
 
+class MemoryConfig(Contract):
+    mode: Literal["observed_test_commands"]
+    max_input_tokens: int = Field(default=2048, ge=128, le=8192)
+    max_entries: int = Field(default=3, ge=1, le=10)
+    max_candidates: int = Field(default=16, ge=1, le=32)
+
+
 class Config(Contract):
     run: Budget = Field(default_factory=Budget)
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
@@ -62,6 +69,13 @@ class Config(Contract):
     pricing: ModelPrice | None = None
     context: ContextConfig | None = None
     policy: PolicyConfig = Field(default_factory=PolicyConfig)
+    memory: MemoryConfig | None = None
+
+    @model_validator(mode="after")
+    def bounded_memory(self) -> "Config":
+        if self.memory is not None and self.context is None:
+            raise ValueError("Project memory requires an explicit bounded context")
+        return self
 
     @property
     def policy_revision(self) -> str:
@@ -69,7 +83,10 @@ class Config(Contract):
 
     @property
     def revision(self) -> str:
-        return content_hash(self.model_dump_json())
+        # Preserve identities and paused-run compatibility when optional memory is disabled.
+        return content_hash(
+            self.model_dump_json(exclude={"memory"} if self.memory is None else None)
+        )
 
 
 def load_config(explicit_path: Path | None, default_path: Path) -> Config:

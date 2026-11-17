@@ -188,7 +188,7 @@ def load_saved_script(state_dir: Path, setup: RunSetup, turns: int) -> ScriptDef
 
 def validate_snapshot(
     root: Path, project_id: str, snapshot_id: object, expected_manifest: object
-) -> None:
+) -> WorkspaceSnapshot:
     """Read bounded control bytes only; never resolve or reimport the source project."""
     try:
         limits = WorkspaceLimits()
@@ -228,6 +228,7 @@ def validate_snapshot(
                     or hashlib.sha256(data).hexdigest() != entry.content_hash
                 ):
                     raise SetupRejected("WORKSPACE_SNAPSHOT_BLOB_MISMATCH")
+            return snapshot
     except SetupRejected:
         raise
     except (OSError, ValueError, RecursionError):

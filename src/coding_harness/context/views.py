@@ -1,12 +1,24 @@
 """Deterministic context baselines. Original facts remain in StateStore; no summarizer is called."""
 
 import json
+from collections.abc import Callable
+from typing import Protocol
 
 from coding_harness.config import ContextConfig
 from coding_harness.context.groups import message_groups
 from coding_harness.contracts.errors import HarnessError
 from coding_harness.contracts.interfaces import StateStore
 from coding_harness.contracts.types import ErrorInfo, Message, ToolDefinition, content_hash
+
+
+class ContextAugmenter(Protocol):
+    async def augment(
+        self,
+        run_id: str,
+        messages: list[Message],
+        estimate: Callable[[list[Message]], int],
+        limit: int,
+    ) -> list[Message]: ...
 
 
 class BoundedHistoryContext:
@@ -19,8 +31,10 @@ class BoundedHistoryContext:
         *,
         context_window_tokens: int | None = None,
         max_output_tokens: int = 0,
+        augmenter: ContextAugmenter | None = None,
     ) -> None:
         self.store, self.config = store, config
+        self.augmenter = augmenter
         self.limit = config.max_input_tokens
         if context_window_tokens is not None:
             self.limit = min(
@@ -117,6 +131,19 @@ class BoundedHistoryContext:
                     message="Selected context cannot fit the configured input budget",
                 )
             )
+        if self.augmenter is not None:
+            selected = await self.augmenter.augment(run_id, selected, self.estimate, self.limit)
+            message_groups(selected, run_id)
+            estimated = self.estimate(selected)
+            if estimated > self.limit:
+                raise HarnessError(
+                    ErrorInfo(
+                        code="CONTEXT_BUDGET_EXCEEDED",
+                        layer="budget",
+                        message="Augmented context exceeds its input budget",
+                    )
+                )
+        original_ids = {message.message_id for message in original}
         self.store.event(
             run_id,
             "context.view_built",
@@ -129,7 +156,11 @@ class BoundedHistoryContext:
                 "source_first_id": original[0].message_id if original else None,
                 "source_last_id": original[-1].message_id if original else None,
                 "retained_message_ids": [message.message_id for message in selected],
-                "dropped_messages": len(original) - len(selected),
+                "dropped_messages": len(original)
+                - sum(m.message_id in original_ids for m in selected),
+                "derived_message_ids": [
+                    m.message_id for m in selected if m.message_id not in original_ids
+                ],
                 "input_estimate": estimated,
                 "input_limit": self.limit,
                 "estimate_source": "utf8_json_bytes_estimated",

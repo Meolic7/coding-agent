@@ -8,7 +8,7 @@
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、工具 ASK API、Docker 范围指纹、显式写审批与 CLI 续接；未知执行的恢复决策待补齐 | 离线恢复/审批/取消/指纹/续接 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、显式脚本批次和只读汇总；实时模型批次待补齐 | 离线协议/评分/报告/登记/脚本编排 PASS；真实服务/评分与 Windows NOT_RUN |
-| M4 上下文与记忆 | PARTIAL：none/recent_only、视图审计、显式命令记忆及失效管理；模型摘要/记忆检索待实现 | 离线视图/记忆 PASS；真实质量/成本影响 NOT_RUN |
+| M4 上下文与记忆 | PARTIAL：none/recent_only、视图审计、命令记忆/失效管理及可选预算内引用；模型摘要/其他记忆类型待实现 | 离线视图/记忆/引用 PASS；真实质量/成本影响 NOT_RUN |
 | M5 Windows/apply | NOT_STARTED | NOT_RUN |
 
 ## 已实现
@@ -63,7 +63,7 @@ wheel hash 见 [image-build.json](../docker/image-build.json)。
 控制的环境补真实 Docker F01/F04、超时、输出和隔离验收。无需因这一已知阻塞迁移整个开发。
 
 M3 的实时入口预算、独立 grader、十项夹具、来源绑定、本地登记/分配、脚本批次与只读报告已实现，后续补实时模型编排；
-未知执行的恢复决策、M4 模型摘要/记忆检索、M5 Windows/apply 仍待实现。
+未知执行的恢复决策、M4 模型摘要/其他记忆类型及检索策略、M5 Windows/apply 仍待实现。
 Windows 离线 CI 仅已配置，完整 Windows/Docker Desktop 保持 NOT_RUN_PLATFORM。
 数据库当前 schema=5，事务升级既有 schema=1/2/3/4；未知版本或缺失迁移链拒绝打开。
 
@@ -536,3 +536,40 @@ wheel/sdist 与执行镜像重建通过；仓库外 /tmp 的独立安装环境�
 已安装 CLI 实际 doctor 退出 4，镜像 AVAILABLE/protocol=1/fingerprint=1；内存/PID/CPU
 限制仍缺失。真实 Docker/Windows/付费模型继续 NOT_RUN，没有推送 GitHub。
 格式、操作与边界见 [BATCHES](BATCHES.md)。
+
+## M4：显式预算内读取有来源的项目命令记忆
+
+新增 MemoryConfig、MemoryReference/Selection、只读检索模块和 ProjectMemoryContext。
+默认关闭；启用必须提供有界 context，先构造原完整/近期视图，再在独立引用预算及请求
+剩余容量内补充低权限历史引用，不挤掉用户约束或拆开工具组。引用是明确标为不可信的
+派生 assistant 数据，不写入原始 messages，不是当前工具结果或新的执行授权。
+
+固定 -I Python 子进程以一致性只读 SQL 快照核对当前导入基线及全部 hash blobs、项目/
+镜像/策略，以及来源已完成 run 的完整冻结字节和执行审计；仅返回结构化 pytest 命令、
+来源 IDs/hash。进程有 10 秒硬超时和输出限额，取消会回收。稳定 ID 扫描及条目上限限制
+工作量，无模型选择/摘要或网络请求。主进程再次核对禁用/删除和全部引用字段，拒绝并发
+变化或替换；缺失/损坏/超时不提供部分未经验证的数据。
+
+validity=IMPORTED_BASELINE_MATCHING 只描述本轮导入文件，不假定宿主项目或任务卷持续
+不变；不读取原项目、不修改上次显式 check 的缓存。编辑或通用命令曾可能执行后，保守
+停止后续引用，非零退出同样处理；只读工具可继续引用。最终 context.view_built 包含全部
+预算估算和派生 ID，context.memory_selected 保存选择/跳过原因、范围、来源与截断标记。
+
+评测/批次继续 memory_namespace=disabled，启用记忆的配置在分配前拒绝，CLI 也在解析
+模型环境前拒绝。报告不能将启用记忆的来源冒充 disabled 实验，失败/预留/未知费用仍完整
+保留。SQL 继续 schema 5。memory=None 不参与默认 Config.revision，系统提示/工具协议
+未改动，旧脚本和审批 setup 的身份保持兼容。结构化摘要及其他记忆类型仍待实现。
+
+新增 **25 项**离线验证；完整 **780 passed / 14 deselected**，Linux 无 skip；Ruff/格式与
+mypy（75 源文件）通过。覆盖真实只读字节进程、派生视图与原消息不变、预算不挤掉约束、
+读工具与可能写入的失效、来源/基线/镜像/策略/记录变化、超时/取消、并发禁用、字段替换、
+注册命名空间禁用、费用保留和旧 setup 缺少新字段的兼容。生产组装器配合 fake transport
+验证首轮/读后引用、命令执行后撤销，未执行目标模块。默认 2048 引用预算的独立合成检查
+实际增加 1529 个估算字节，仍在上限内，不计作真实 token 或模型成绩。
+
+wheel/sdist 与执行镜像重建通过。/tmp 独立安装环境加载 site-packages，新增 25 项全部
+通过；image ID 和 wheel/依赖 hash 已核对并记录，附件原文 SHA-256 不变。新增真实
+Docker 记忆引用验收，显式选择 **1 failed at preflight**、退出 1，尚未创建项目/控制状态或
+执行命令。已安装 CLI 实际 doctor 退出 4；镜像 AVAILABLE/protocol=1/fingerprint=1，
+内存/PID/CPU 限制仍缺失。真实 Docker/Windows/模型质量与成本影响继续 NOT_RUN；没有
+付费模型调用或 GitHub 推送。显式配置示例和完整规则见 [MEMORY](MEMORY.md)。

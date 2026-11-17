@@ -6,6 +6,7 @@ from typing import Literal
 
 from coding_harness.config import Config
 from coding_harness.context.history import HistoryContext
+from coding_harness.context.memory import ProjectMemoryContext
 from coding_harness.context.views import BoundedHistoryContext
 from coding_harness.contracts.errors import HarnessError
 from coding_harness.contracts.interfaces import ContextManager, ModelBudget, ModelProvider, TextSink
@@ -50,7 +51,7 @@ from coding_harness.runtime.workspaces import WorkspaceError
 from coding_harness.state.artifacts import LocalArtifacts
 from coding_harness.state.locks import run_lock
 from coding_harness.state.sqlite import SQLiteStore
-from coding_harness.state.trials import TrialRegistry
+from coding_harness.state.trials import RegistryRejected, TrialRegistry
 from coding_harness.testing import InMemoryRunner
 from coding_harness.tools.executor import Gateway
 
@@ -126,7 +127,7 @@ def build_demo(
     gateway = Gateway(runner, WorkspacePolicy(), store)
     application = Application(
         model=model,
-        context=_build_context(config, store, gateway),
+        context=_build_context(config, store, gateway, state_dir=state_dir),
         tools=gateway,
         store=store,
         lock_factory=lambda run_id: run_lock(state_dir / "locks", run_id),
@@ -175,6 +176,8 @@ class ProjectPreparer:
 
 
 def validate_run_preflight(config: Config, report: DockerReport) -> None:
+    if config.memory is not None and config.context is None:
+        raise ValueError("Memory requires a bounded context")
     create_plan(config.sandbox, report, new_id("run"), new_id("attempt"), ["true"])
     if config.policy.profile == "ask_writes" and report.workspace_fingerprint_version != "1":
         raise SandboxUnavailable("WORKSPACE_FINGERPRINT_REQUIRED")
@@ -189,6 +192,8 @@ def _initialize_agent(
     report: DockerReport,
     trial: TrialReference | None,
 ) -> Run:
+    if trial is not None and config.memory is not None:
+        raise RegistryRejected("EVALUATION_MEMORY_DISABLED")
     project_id = content_hash(str(project.resolve()))
     if trial is not None:
         assert report.image_id is not None
@@ -270,7 +275,12 @@ def build_docker_run(
     store.event(
         run.run_id,
         "model.configured",
-        {"provider": "scripted", "script_hash": script.digest, "config_revision": config.revision},
+        {
+            "provider": "scripted",
+            "script_hash": script.digest,
+            "config_revision": config.revision,
+            **({"memory_mode": config.memory.mode} if config.memory else {}),
+        },
     )
     assert report.image_id is not None
     save_setup(
@@ -361,6 +371,7 @@ def build_live_run(
             "profile_hash": planner.profile.identity_hash,
             "price_revision": planner.profile.price.revision if planner.profile.price else None,
             "config_revision": config.revision,
+            **({"memory_mode": config.memory.mode} if config.memory else {}),
         },
     )
     assert report.image_id is not None
@@ -428,6 +439,7 @@ def _assemble_docker(
             gateway,
             context_window_tokens=context_window_tokens,
             max_output_tokens=max_output_tokens,
+            state_dir=state_dir,
         ),
         gateway,
         store,
@@ -504,9 +516,12 @@ def _build_context(
     *,
     context_window_tokens: int | None = None,
     max_output_tokens: int = 0,
+    state_dir: Path | None = None,
 ) -> ContextManager:
     if config.context is None:
         return HistoryContext(store)
+    if config.memory is not None and state_dir is None:
+        raise ValueError("Memory context requires its control directory")
     return BoundedHistoryContext(
         store,
         config.context,
@@ -514,6 +529,9 @@ def _build_context(
         SYSTEM_PROMPT,
         context_window_tokens=context_window_tokens,
         max_output_tokens=max_output_tokens,
+        augmenter=ProjectMemoryContext(store, state_dir, config.memory)
+        if config.memory is not None and state_dir is not None
+        else None,
     )
 
 

@@ -1,0 +1,13 @@
+# Explicitly opt in to verified historical test-command references.
+# Supply the selected project and immutable local image through the ordinary run options.
+[context]
+strategy = "recent_only"
+max_input_tokens = 30000
+keep_recent_rounds = 4
+reserve_tool_result_tokens = 1024
+
+[memory]
+mode = "observed_test_commands"
+max_input_tokens = 4096
+max_entries = 3
+max_candidates = 16

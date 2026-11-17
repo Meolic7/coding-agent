@@ -261,6 +261,10 @@ def _trial(
         return report.model_copy(
             update={"outcome": "EVIDENCE_ERROR", "reason": "SOURCE_MODEL_CONFIG_MISMATCH"}
         )
+    if len(configured) == 1 and configured[0].payload.get("memory_mode", "disabled") != "disabled":
+        return report.model_copy(
+            update={"outcome": "EVIDENCE_ERROR", "reason": "EVALUATION_MEMORY_NOT_DISABLED"}
+        )
     if slot.expected_config_revision is not None and (
         (configured and config_revision != slot.expected_config_revision)
         or (run.status != RunStatus.CREATED and not configured)

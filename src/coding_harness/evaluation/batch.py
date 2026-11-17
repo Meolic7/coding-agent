@@ -159,6 +159,8 @@ def prepare_batch(definition: ScriptedBatch, fixtures: Path, state_dir: Path) ->
             raise BatchRejected("BATCH_REQUIRES_ALL_REGISTERED_TRIALS")
         for slot in record.plan.trials:
             item = inputs[slot.trial_id]
+            if item.config.memory is not None:
+                raise BatchRejected("EVALUATION_MEMORY_DISABLED")
             if (
                 item.config.revision != slot.expected_config_revision
                 or content_hash(f"scripted:{item.script.digest}:{item.config.revision}")

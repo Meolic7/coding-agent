@@ -40,12 +40,12 @@ FILES = {
 }
 
 
-def attempt(store, run, tool="run_command", args=None, exit_code=0):
+def attempt(store, run, tool="run_command", args=None, exit_code=0, tool_call_id=None):
     action = normalize(tool, args or {"argv": ["python", "-m", "pytest", "-q", "tests"]})
     selected = ToolAttempt(
         attempt_id=new_id("attempt"),
         run_id=run.run_id,
-        tool_call_id=new_id("call"),
+        tool_call_id=tool_call_id or new_id("call"),
         action=action,
         decision=Decision(
             effect="ALLOW",

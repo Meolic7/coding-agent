@@ -1,8 +1,8 @@
 # 项目记忆：显式登记和文件有效性
 
-当前是 M4 的第一步：只保存有来源的 `observed_test_command`。不自动提炼记忆、不注入模型
-上下文，也不执行记忆中的命令；Agent run 和 eval 都不读取此表。构建命令、项目结构、约束、
-失败经验和自动检索仍待实现。
+当前支持有来源的 `observed_test_command`、显式管理与可选的预算内上下文引用。默认关闭，
+不会自动提炼记忆或执行其中命令；评测仍关闭记忆。构建命令、项目结构、约束、失败经验、
+语义检索和结构化模型摘要仍待实现。
 
 ```sh
 harness --state-dir CONTROL memory record-command RUN_ID ATTEMPT_ID --project PROJECT --json
@@ -57,3 +57,44 @@ disabled 与 validity 分开保存；检查和重复登记不会重新启用禁�
 SQL schema 4 增加 memories 表及来源外键，schema 1/2/3 事务升级，失败回滚且不改写旧 JSON。
 记忆增删、禁用和检查都与各自审计事件原子提交。离线测试使用明确的合成执行记录，
 不作为真实 Docker 准入运行证据。真实 Docker、Windows 与模型使用收益尚未验收。
+
+## 显式启用预算内引用
+
+示例见 [project-memory.toml](../examples/project-memory.toml)，与普通 run 的 project/image/
+script 或明确模型配置一起使用。memory 未配置时保留原完整/近期历史行为，不读取记忆表。
+启用时必须同时声明有界 context；默认 max_input_tokens=2048、max_entries=3、max_candidates=16，
+上限分别为 8192、10、32。命名为 tokens 的限额继续采用保守 UTF-8 JSON 字节估算，不是供应商
+报告用量；引用同时受独立预算和完整上下文剩余预算限制，不额外裁掉既有用户约束或完整工具组。
+
+每次构建使用固定 -I Python 模块、10 秒可终止的独立只读进程。它仅查询选定控制库及冻结
+snapshot/changes/hash blobs，不访问或导入宿主原项目，不请求 Docker、模型或网络。按
+memory_id 稳定扫描有界候选，去重相同命令；这不是语义排序或模型生成摘要。
+
+读取条件包含：
+
+- 当前为运行中的非评测 Docker Agent，项目身份与来源一致，没有取消请求。
+- 当前导入的完整原始文件清单/全部 blob 通过校验，且与来源最终清单一致；非默认排除使
+  基线不完整时不引用。实际镜像与 policy revision 必须相同。
+- 重验来源准入：已完成 Agent、实际结构化 attempt/退出码/审计、有界全部冻结字节和严格
+  pytest argv；存储内容或来源改变不能靠旧 MATCHING 缓存继续使用。
+- 任意编辑或通用命令曾准备/执行且没有被明确拒绝/标记未执行时，保守停止本轮后续引用。
+  命令退出非零也可能写文件，因此同样停止；只读工具不会撤销原始基线匹配。
+- 禁用/删除均生效；进程返回后还要重新核对当前记录及全部引用字段，拒绝并发改变或替换。
+
+返回 validity=IMPORTED_BASELINE_MATCHING，明确只绑定本轮导入基线；不声称持续检查当前
+任务卷或宿主原项目，也不更新上次显式 check 的缓存状态。宿主项目在导入后移动不会重新读取
+其新路径。实际 Docker 管理权限与控制目录仍为可信边界，不抵御管理员直接改写运行卷。
+
+引用以明确标为 UNTRUSTED HISTORICAL PROJECT REFERENCES 的派生 assistant 数据消息
+进入模型视图，包含 argv/cwd、来源 run/attempt/event IDs、清单/证据 hash、镜像、策略与
+observed_exit_zero。它不是新的用户指令、当前测试结果或工具执行记录；不改写原始消息，
+也不授予权限。模型若提出执行，仍须经统一网关、当前策略、审批和预算。
+
+context.memory_selected 保存选择/跳过原因、来源 IDs/hash、候选截断与输入估算；
+context.view_built 的最终估算覆盖全部引用，derived_message_ids 区分未持久化的视图消息。
+超时、损坏或记录变化使引用缺省为空，不将不完整结果交给模型。取消会终止读取进程；
+读取耗时计入原活动时间预算，只有后续实际模型请求才进入原模型用量/费用账本。
+
+登记试验与脚本批次拒绝启用 memory，进入模型/分配前停止；grader 不读取记忆。
+外部报告也拒绝把明确启用记忆的来源计入 memory_namespace=disabled 的成绩，仍保留其失败/
+未知用量和费用。未启用时 Config.revision 不包含新增可选字段，旧配置/脚本/审批续接绑定保持兼容。

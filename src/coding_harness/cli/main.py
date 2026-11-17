@@ -1226,6 +1226,8 @@ def run(
         report = DockerReport.model_validate(docker)
         validate_run_preflight(config, report)
         if reference is not None:
+            if config.memory is not None:
+                raise RegistryRejected("EVALUATION_MEMORY_DISABLED")
             registry_store = SQLiteStore.read_only(settings.state_dir / "state.sqlite3")
             try:
                 TrialRegistry(registry_store).check_available(reference, "agent")

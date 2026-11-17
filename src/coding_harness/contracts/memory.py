@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from coding_harness.contracts.types import Contract, new_id, utc_now
+from coding_harness.contracts.types import Contract, content_hash, new_id, utc_now
 from coding_harness.contracts.workspace import FileEntry
 
 type Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
@@ -41,3 +41,45 @@ class ProjectMemory(Contract):
     checked_at: datetime | None = None
     checked_manifest_hash: Digest | None = None
     check_reason: str = "NOT_CHECKED"
+
+
+class MemoryReference(Contract):
+    memory_id: str = Field(pattern=r"^memory_[a-f0-9]{32}$")
+    record_hash: Digest
+    command: ObservedCommand
+    source_run_id: str = Field(pattern=r"^run_[a-f0-9]{32}$")
+    source_attempt_id: str = Field(pattern=r"^attempt_[a-f0-9]{32}$")
+    source_event_ids: list[str]
+    source_evidence_hash: Digest
+    source_manifest_hash: Digest
+    image_id: str
+    policy_revision: str
+    validity: Literal["IMPORTED_BASELINE_MATCHING"] = "IMPORTED_BASELINE_MATCHING"
+    trust_level: Literal["observed_exit_zero"] = "observed_exit_zero"
+
+
+class MemorySelection(Contract):
+    run_id: str = Field(pattern=r"^run_[a-f0-9]{32}$")
+    project_id: Digest
+    baseline_hash: Digest | None = None
+    status: Literal["SELECTED", "SKIPPED", "UNAVAILABLE"]
+    reason_code: str
+    references: list[MemoryReference] = Field(default_factory=list, max_length=10)
+    scanned: int = Field(default=0, ge=0, le=32)
+    limit_reached: bool = False
+    skipped: dict[str, int] = Field(default_factory=dict)
+
+
+def reference_for(memory: ProjectMemory) -> MemoryReference:
+    return MemoryReference(
+        memory_id=memory.memory_id,
+        record_hash=content_hash(memory.model_dump_json()),
+        command=memory.content,
+        source_run_id=memory.source_run_id,
+        source_attempt_id=memory.source_attempt_id,
+        source_event_ids=memory.source_event_ids,
+        source_evidence_hash=memory.source_evidence_hash,
+        source_manifest_hash=memory.source_manifest_hash,
+        image_id=memory.image_id,
+        policy_revision=memory.policy_revision,
+    )
