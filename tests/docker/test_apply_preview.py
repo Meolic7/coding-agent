@@ -1,0 +1,77 @@
+"""Real frozen Docker export followed by read-only host review; no host apply takes place."""
+
+import asyncio
+import os
+
+import pytest
+
+from coding_harness.applying.review import review_in_worker
+from coding_harness.bootstrap import _tool, build_docker_run
+from coding_harness.config import Config, SandboxConfig
+from coding_harness.contracts.types import (
+    RunStatus,
+    StopReason,
+    TextDelta,
+    TurnCompleted,
+    content_hash,
+)
+from coding_harness.models.scripts import ScriptDefinition
+from coding_harness.runtime.doctor import docker_report
+from coding_harness.state.sqlite import SQLiteStore
+
+pytestmark = pytest.mark.docker
+
+
+async def test_real_export_is_reviewable_and_subsequent_host_edits_are_conflicts(tmp_path):
+    sandbox = SandboxConfig(image=os.environ.get("HARNESS_TEST_IMAGE"))
+    report = await asyncio.to_thread(docker_report, sandbox)
+    if report.status != "PREFLIGHT_READY_NOT_VERIFIED":
+        pytest.fail("BLOCKED_ENVIRONMENT: " + ", ".join(report.blockers), pytrace=False)
+    project, state = tmp_path / "project", tmp_path / "control"
+    await asyncio.to_thread(project.mkdir)
+    await asyncio.to_thread((project / "main.py").write_text, "# old\n")
+    store = SQLiteStore(state / "state.sqlite3")
+    workspace = None
+    try:
+        script = ScriptDefinition(
+            turns=[
+                _tool(
+                    "edit_file",
+                    {
+                        "path": "main.py",
+                        "operation": "update",
+                        "expected_hash": content_hash("# old\n"),
+                        "content": "# candidate\n",
+                    },
+                ),
+                [TextDelta(text="Prepared inert text"), TurnCompleted(stop_reason=StopReason.END)],
+            ]
+        )
+        application, run, workspace = build_docker_run(
+            state,
+            Config(sandbox=sandbox),
+            script,
+            project,
+            "Prepare a text edit",
+            lambda _: None,
+            store,
+            report,
+        )
+        assert (await application.execute(run.run_id)).run.status == RunStatus.COMPLETED
+        before = store.read_run(run.run_id), store.events(run.run_id)
+        review = await review_in_worker(state, run.run_id, project)
+        assert review.status == "REVIEWED_NOT_AUTHORIZED" and review.files_written == 0
+        assert review.entries[0].status == "BASELINE_MATCH_AT_REVIEW"
+        assert (project / "main.py").read_text() == "# old\n"
+        assert (store.read_run(run.run_id), store.events(run.run_id)) == before
+        await asyncio.to_thread((project / "main.py").write_text, "# local user edit\n")
+        review = await review_in_worker(state, run.run_id, project)
+        assert review.status == "CONFLICT" and not review.apply_authorized
+        assert (project / "main.py").read_text() == "# local user edit\n"
+        assert store.model_requests(run.run_id) == []
+    finally:
+        try:
+            if workspace is not None and workspace.ready:
+                await workspace.cleanup()
+        finally:
+            store.close()

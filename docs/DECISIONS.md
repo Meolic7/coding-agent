@@ -373,3 +373,19 @@ cleanup_status=INCOMPLETE；没有新的工具结果，不声称已停止/清理
 RecoveryDecision 保存在既有事件表，无 SQL 迁移或新 Run 可选字段，保持旧 Run/config/hash
 与审批协议身份。记录中的 datetime 从 JSON 按既有 strict 契约读取，避免将持久 JSON 字符串
 当作未经校验的 Python datetime。真实崩溃/容器验收继续单列，固定离线副作用只验证不重复调度。
+
+## 2026-11-17：先交付回写前只读观察，写入授权另设协议
+
+新增本地 review-apply，先核对来源 SQL/冻结字节与当前受影响文件，不创建 ApplyOperation
+或写审批。review_hash 绑定观察和来源，apply_authorized 始终 false；后续实际回写必须再核对
+审批、候选和当前文件。来源 run 的终态、消息、attempt、usage 和原项目字节保持原状。
+
+从命令记忆中提取共享 frozen-export 校验器，逐个验证完整原始/候选 blobs、路径、完整性与
+manifest/change set hash；记忆仍在读取每个 blob 前额外拒绝评测专有路径，保留原诊断前缀。
+没有新增 SQL 迁移或改动 Run/config、系统提示与工具协议身份。
+
+当前读取只支持 POSIX，使用固定 -I 可信子进程、30 秒墙钟和 1 MiB 输出上限；取消回收进程。
+逐层 descriptor-relative / O_NOFOLLOW 与有界目录索引检查相关路径，拒绝链接/硬链接/特殊
+类型、大小写别名、二进制和更新中的可执行标志变化；检查文件前后版本及父目录/项目根身份。
+不读取无关文件内容。逐文件观察不是全项目原子快照，不宣称完整权限/ACL 或资源生命周期
+已验证，完整写入、备份/日志、恢复和 Windows 安全适配继续待实现。

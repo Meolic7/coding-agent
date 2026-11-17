@@ -15,6 +15,8 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from coding_harness import __version__
+from coding_harness.applying.project import ApplyReviewRejected
+from coding_harness.applying.review import review_in_worker
 from coding_harness.bootstrap import (
     DemoScenario,
     build_approval_continuation,
@@ -1174,6 +1176,38 @@ def resume(
     finally:
         if store is not None:
             store.close()
+
+
+@app.command(name="review-apply")
+def review_apply(
+    ctx: typer.Context,
+    run_id: str,
+    project: Annotated[
+        Path, typer.Option(help="Original project directory; affected paths are read only.")
+    ],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Review frozen changes against current affected files; grants no write approval."""
+    settings = options(ctx)
+    if not (settings.state_dir / "state.sqlite3").is_file():
+        output({"status": "INVALID_INPUT", "error_code": "SOURCE_RUN_NOT_FOUND"}, as_json=as_json)
+        raise typer.Exit(2)
+    try:
+        review = asyncio.run(review_in_worker(settings.state_dir, run_id, project))
+        output(
+            {"review": review.model_dump(mode="json"), "review_hash": review.review_hash},
+            as_json=as_json,
+        )
+        if review.status == "CONFLICT":
+            raise typer.Exit(7)
+    except ApplyReviewRejected as exc:
+        code = str(exc)
+        output({"status": "REVIEW_REJECTED", "error_code": code}, as_json=as_json)
+        invalid = code in {"APPLY_REVIEW_RUN_ID_INVALID", "SOURCE_RUN_NOT_FOUND"}
+        raise typer.Exit(2 if invalid else 4 if code.endswith("UNSUPPORTED") else 7) from None
+    except KeyboardInterrupt:
+        output({"status": "REVIEW_INTERRUPTED", "files_written": 0}, as_json=as_json)
+        raise typer.Exit(130) from None
 
 
 @app.command()

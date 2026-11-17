@@ -55,6 +55,8 @@ uv run harness --state-dir /tmp/harness-f01-state run \
 7 模型/协议或任务准备失败、130 已确认取消。
 
 `resume` 已开放保守协调入口，支持 abandon、cancel 与审批记录查询/决定；apply、cleanup 尚未开放。
+POSIX 上可显式运行 `review-apply RUN_ID --project /ORIGINAL/PROJECT --json`，只核对冻结改动
+与当前文件并报告冲突，不授予写入权限，见 [APPLY](docs/APPLY.md)。
 项目记忆支持显式登记成功测试命令、查看、文件检查、禁用和删除，见 [MEMORY](docs/MEMORY.md)。
 禁止盲目重放未完成 run。eval 提供只读产物检查与严格 Docker 夹具验证，
 见 [EVALUATION](docs/EVALUATION.md)。

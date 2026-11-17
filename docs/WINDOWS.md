@@ -24,3 +24,7 @@ PowerShell 版本和上述实际退出码需由 Windows 验收者记录。
 M1 后真实项目计划通过 Docker Desktop 的 Linux 容器执行，需要先确认 memory/PID/CPU
 约束可用、固定镜像已准备。Windows 原生工具链、Ctrl+C、resume、导出与回写未验收，留到
 对应阶段；不使用 Windows 宿主 shell 作为 Docker 的替代执行方式。
+
+新增 review-apply 当前只提供 POSIX 的只读文件审查适配；缺 descriptor-relative 安全读取
+能力时退出 4，不将 Linux 测试解释为 Windows 支持。实际 ApplyOperation、回写审批、
+逐文件日志与恢复仍待实现，见 [APPLY](APPLY.md)。

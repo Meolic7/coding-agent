@@ -1,6 +1,5 @@
 """Deterministic admission from frozen workspace bytes and durable execution evidence."""
 
-import hashlib
 import json
 import re
 from pathlib import Path, PurePosixPath
@@ -11,12 +10,11 @@ from coding_harness.contracts.types import RunStatus, action_hash, content_hash
 from coding_harness.contracts.workspace import (
     ChangeSet,
     FileEntry,
-    WorkspaceLimits,
     WorkspaceSnapshot,
 )
 from coding_harness.evaluation.candidates import CandidateRejected, manifest_hash
-from coding_harness.evaluation.files import EvaluationDirectory
-from coding_harness.runtime.workspaces import PathInventory, WorkspaceError, excluded
+from coding_harness.runtime.frozen_export import FrozenExportRejected, read_frozen_export
+from coding_harness.runtime.workspaces import WorkspaceError, excluded
 from coding_harness.tools.schema import normalize, relative_path
 
 
@@ -35,94 +33,12 @@ def _path(value: str) -> None:
         raise MemoryRejected("MEMORY_EVALUATION_DATA_FORBIDDEN")
 
 
-def _blob(blobs: EvaluationDirectory, entry: FileEntry, limits: WorkspaceLimits) -> None:
-    if entry.size > limits.max_file_bytes:
-        raise MemoryRejected("MEMORY_SOURCE_SIZE_LIMIT")
-    data = blobs.read(entry.content_hash, entry.size)
-    if len(data) != entry.size or hashlib.sha256(data).hexdigest() != entry.content_hash:
-        raise MemoryRejected("MEMORY_SOURCE_BLOB_MISMATCH")
-
-
 def frozen_files(root: Path) -> tuple[WorkspaceSnapshot, ChangeSet, list[FileEntry]]:
-    """Verify the complete final file inventory, including replaced/deleted original blobs."""
-    limits = WorkspaceLimits()
-    with (
-        EvaluationDirectory(root / "snapshot") as original,
-        EvaluationDirectory(root / "changes") as exported,
-        EvaluationDirectory(root / "snapshot/blobs") as old_blobs,
-        EvaluationDirectory(root / "changes/blobs") as new_blobs,
-    ):
-        snapshot = WorkspaceSnapshot.model_validate(original.read_json("manifest.json", 8 << 20))
-        changes = ChangeSet.model_validate(exported.read_json("changes.json", 8 << 20))
-        if (
-            snapshot.schema_version != 1
-            or changes.schema_version != 1
-            or snapshot.snapshot_id != changes.snapshot_id
-            or not changes.complete
-            or changes.reasons
-            or changes.diff_truncated
-            or any(
-                item.reason != "DEFAULT_EXCLUSION" or not excluded(item.path)
-                for item in snapshot.exclusions
-            )
-        ):
-            raise MemoryRejected("MEMORY_SOURCE_INCOMPLETE")
-        if snapshot.manifest_hash != manifest_hash(
-            [f.model_dump() for f in snapshot.files]
-        ) or changes.changeset_hash != manifest_hash([f.model_dump() for f in changes.changes]):
-            raise MemoryRejected("MEMORY_SOURCE_HASH_MISMATCH")
-        if len(snapshot.files) > limits.max_entries or len(changes.changes) > limits.max_entries:
-            raise MemoryRejected("MEMORY_SOURCE_SIZE_LIMIT")
-        files: dict[str, FileEntry] = {}
-        inventory = PathInventory()
-        total = sum(entry.size for entry in snapshot.files)
-        if total > limits.max_total_bytes:
-            raise MemoryRejected("MEMORY_SOURCE_SIZE_LIMIT")
-        for entry in snapshot.files:
-            _path(entry.path)
-            if entry.path in files:
-                raise MemoryRejected("MEMORY_SOURCE_DUPLICATE_PATH")
-            inventory.register(entry.path, False)
-            _blob(old_blobs, entry, limits)
-            files[entry.path] = entry
-        changed: set[str] = set()
-        for change in changes.changes:
-            _path(change.path)
-            old = files.get(change.path)
-            if change.path in changed:
-                raise MemoryRejected("MEMORY_SOURCE_DUPLICATE_PATH")
-            changed.add(change.path)
-            if (
-                change.operation == "create"
-                and (old is not None or change.old_hash is not None)
-                or change.operation != "create"
-                and (old is None or change.old_hash != old.content_hash)
-            ):
-                raise MemoryRejected("MEMORY_SOURCE_OLD_HASH_MISMATCH")
-            if change.operation == "delete":
-                if change.new_hash is not None or change.size != 0 or change.executable:
-                    raise MemoryRejected("MEMORY_SOURCE_DELETE_INVALID")
-                total -= files.pop(change.path).size
-            else:
-                if change.new_hash is None:
-                    raise MemoryRejected("MEMORY_SOURCE_NEW_HASH_INVALID")
-                entry = FileEntry(
-                    path=change.path,
-                    content_hash=change.new_hash,
-                    size=change.size,
-                    executable=change.executable,
-                )
-                total += entry.size - (old.size if old else 0)
-                if total > limits.max_total_bytes:
-                    raise MemoryRejected("MEMORY_SOURCE_SIZE_LIMIT")
-                _blob(new_blobs, entry, limits)
-                files[entry.path] = entry
-            if len(files) > limits.max_entries:
-                raise MemoryRejected("MEMORY_SOURCE_SIZE_LIMIT")
-        inventory = PathInventory()
-        for path in files:
-            inventory.register(path, False)
-        return snapshot, changes, [files[path] for path in sorted(files)]
+    """Retain memory's restricted path grammar and existing diagnostic codes."""
+    try:
+        return read_frozen_export(root, _path)
+    except FrozenExportRejected as exc:
+        raise MemoryRejected(str(exc).replace("FROZEN_", "MEMORY_", 1)) from None
 
 
 def _command(argv: list[str], cwd: str) -> ObservedCommand:
