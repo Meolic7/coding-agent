@@ -430,4 +430,24 @@ def test_real_controller_crash_and_cli_reopen_do_not_repeat_offline_marker(tmp_p
         output = json.loads(recovered.stdout)
         assert output["attempts"][0]["status"] == "UNKNOWN"
         assert output["run"]["status"] == "RECOVERY_REQUIRED"
+    for _ in range(2):
+        abandoned = cli.invoke(
+            app,
+            [
+                "--state-dir",
+                str(state),
+                "abandon",
+                run_id,
+                "--observation-hash",
+                output["observation_hash"],
+                "--reason",
+                "Stop this crashed synthetic task",
+                "--json",
+            ],
+        )
+        assert abandoned.exit_code == 6, abandoned.output
+        choice = json.loads(abandoned.stdout)
+        assert choice["run"]["cancel_requested"]
+        assert choice["decision"]["unknown_results_resolved"] is False
+        assert choice["run"]["status"] == "RECOVERY_REQUIRED"
     assert (state / "marker").read_bytes() == b"M"

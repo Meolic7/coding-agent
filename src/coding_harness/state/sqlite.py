@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -11,6 +12,12 @@ from pathlib import Path
 from coding_harness.contracts.errors import ApprovalRejected, CancellationRequested, HarnessError
 from coding_harness.contracts.history import history_hash, pending_tool_calls
 from coding_harness.contracts.memory import ProjectMemory
+from coding_harness.contracts.recovery import (
+    RecoveryDecision,
+    RecoveryDecisionRejected,
+    attempts_hash,
+    observation_hash,
+)
 from coding_harness.contracts.types import (
     Approval,
     ApprovalBinding,
@@ -803,14 +810,99 @@ class SQLiteStore:
                 layer="state",
                 message="Inspect observations and choose a new plan; tools are not replayed",
             )
+            abandoned = self.recovery_decision(run.run_id) is not None
+            if abandoned:
+                error = ErrorInfo(
+                    code="RECOVERY_ABANDONED_UNCONFIRMED",
+                    layer="state",
+                    message="Work abandoned; unknown results and resources remain unresolved",
+                )
             recovered = run.model_copy(
-                update={"status": RunStatus.RECOVERY_REQUIRED, "phase": "recovery", "error": error}
+                update={
+                    "status": RunStatus.RECOVERY_REQUIRED,
+                    "phase": "recovery_abandoned" if abandoned else "recovery",
+                    "error": error,
+                }
             )
             self._save_run(recovered)
             self._event(run.run_id, "recovery.observed", report.model_dump(mode="json"))
             if run.status != RunStatus.RECOVERY_REQUIRED:
                 self._event(run.run_id, "run.recovery_required", {"error_code": error.code})
             return recovered
+
+    def recovery_decision(self, run_id: str) -> RecoveryDecision | None:
+        self.read_run(run_id)
+        decisions = [
+            event for event in self.events(run_id) if event.kind == "recovery.decision_recorded"
+        ]
+        if len(decisions) > 1:
+            raise RecoveryDecisionRejected("RECOVERY_DECISION_RECORD_INVALID")
+        if not decisions:
+            return None
+        decision = RecoveryDecision.model_validate_json(json.dumps(decisions[0].payload))
+        if decision.run_id != run_id or decision.reason != decision.reason.strip():
+            raise RecoveryDecisionRejected("RECOVERY_DECISION_RECORD_INVALID")
+        return decision
+
+    def abandon_recovery(
+        self, run_id: str, expected_observation_hash: str, reason: str
+    ) -> RecoveryDecision:
+        reason = reason.strip()
+        if (
+            re.fullmatch(r"[a-f0-9]{64}", expected_observation_hash) is None
+            or not reason
+            or len(reason) > 512
+        ):
+            raise RecoveryDecisionRejected("RECOVERY_DECISION_INPUT_INVALID")
+        with self.transaction():
+            run = self.read_run(run_id)
+            if run.execution_mode != "docker" or run.status != RunStatus.RECOVERY_REQUIRED:
+                raise RecoveryDecisionRejected("RUN_NOT_AWAITING_RECOVERY_DECISION")
+            previous = self.recovery_decision(run_id)
+            if previous is not None:
+                if (
+                    previous.observation_hash != expected_observation_hash
+                    or previous.reason != reason
+                ):
+                    raise RecoveryDecisionRejected("RECOVERY_DECISION_ALREADY_RECORDED")
+                return previous
+            observed = next(
+                (e for e in reversed(self.events(run_id)) if e.kind == "recovery.observed"), None
+            )
+            if observed is None:
+                raise RecoveryDecisionRejected("RECOVERY_OBSERVATION_REQUIRED")
+            if observation_hash(observed) != expected_observation_hash:
+                raise RecoveryDecisionRejected("RECOVERY_OBSERVATION_STALE")
+            attempts = self.attempts(run_id)
+            if any(a.result is None and a.status != "UNKNOWN" for a in attempts):
+                raise RecoveryDecisionRejected("RECOVERY_STATE_DIVERGED")
+            decision = RecoveryDecision(
+                decision_id=new_id("decision"),
+                run_id=run_id,
+                reason=reason,
+                created_at=utc_now(),
+                observation_seq=observed.seq,
+                observation_hash=expected_observation_hash,
+                source_history_hash=history_hash(self.messages(run_id)),
+                source_attempts_hash=attempts_hash(attempts),
+            )
+            updated = run.model_copy(
+                update={
+                    "cancel_requested": True,
+                    "phase": "recovery_abandoned",
+                    "cleanup_status": "INCOMPLETE",
+                    "error": ErrorInfo(
+                        code="RECOVERY_ABANDONED_UNCONFIRMED",
+                        layer="state",
+                        message="Work abandoned; unknown execution has not been resolved",
+                    ),
+                }
+            )
+            self._save_run(updated)
+            if not run.cancel_requested:
+                self._event(run_id, "run.cancel_requested")
+            self._event(run_id, "recovery.decision_recorded", decision.model_dump(mode="json"))
+            return decision
 
     def approvals(self, run_id: str) -> list[Approval]:
         self.read_run(run_id)

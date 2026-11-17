@@ -34,6 +34,7 @@ from coding_harness.contracts.errors import (
     RecoveryNotAllowed,
 )
 from coding_harness.contracts.evaluation import FixtureValidation
+from coding_harness.contracts.recovery import RecoveryDecisionRejected, observation_hash
 from coding_harness.contracts.registry import TrialReference
 from coding_harness.contracts.types import Budget, RunStatus, content_hash, utc_now
 from coding_harness.evaluation.batch import (
@@ -1137,10 +1138,14 @@ def resume(
         store = SQLiteStore(settings.state_dir / "state.sqlite3")
         store.read_run(run_id)
         report = asyncio.run(build_recovery(settings.state_dir, store).reconcile(run_id))
+        observed = next(e for e in reversed(store.events(run_id)) if e.kind == "recovery.observed")
+        decision = store.recovery_decision(run_id)
         output(
             {
                 "run": store.read_run(run_id).model_dump(mode="json"),
                 "recovery": report.model_dump(mode="json"),
+                "observation_hash": observation_hash(observed),
+                "decision": decision.model_dump(mode="json") if decision is not None else None,
                 "attempts": [attempt.model_dump(mode="json") for attempt in store.attempts(run_id)],
             },
             as_json=as_json,
@@ -1160,6 +1165,70 @@ def resume(
     except RecoveryNotAllowed:
         output({"status": "INVALID_INPUT", "error_code": "RUN_NOT_RECOVERABLE"}, as_json=as_json)
         raise typer.Exit(2) from None
+    except (sqlite3.Error, OSError, ValueError):
+        output(
+            {"status": "RECOVERY_REQUIRED", "error_code": "CONTROL_STATE_UNAVAILABLE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    finally:
+        if store is not None:
+            store.close()
+
+
+@app.command()
+def abandon(
+    ctx: typer.Context,
+    run_id: str,
+    expected_observation_hash: Annotated[
+        str, typer.Option("--observation-hash", help="Exact observation_hash returned by resume.")
+    ],
+    reason: Annotated[str, typer.Option(help="Local user's reason for abandoning this run.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Abandon work; unknown side effects and resource lifecycle remain unresolved."""
+    settings = options(ctx)
+    database = settings.state_dir / "state.sqlite3"
+    store: SQLiteStore | None = None
+    try:
+        if not database.is_file():
+            raise KeyError(run_id)
+        store = SQLiteStore(database)
+        store.read_run(run_id)
+        decision = asyncio.run(
+            build_recovery(settings.state_dir, store).abandon(
+                run_id, expected_observation_hash, reason
+            )
+        )
+        observed = next(e for e in reversed(store.events(run_id)) if e.kind == "recovery.observed")
+        output(
+            {
+                "run": store.read_run(run_id).model_dump(mode="json"),
+                "decision": decision.model_dump(mode="json"),
+                "recovery": observed.payload,
+                "observation_hash": observation_hash(observed),
+                "status": "ABANDONED_RECOVERY_REQUIRED",
+                "execution_stopped_claimed": False,
+                "resources_deleted": False,
+                "continuation_authorized": False,
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(6)
+    except KeyboardInterrupt:
+        interrupted_controller(as_json, run_id)
+    except KeyError:
+        output({"status": "INVALID_INPUT", "error_code": "RUN_NOT_FOUND"}, as_json=as_json)
+        raise typer.Exit(2) from None
+    except RecoveryDecisionRejected as exc:
+        output({"status": "DECISION_REJECTED", "error_code": exc.code}, as_json=as_json)
+        raise typer.Exit(2) from None
+    except Timeout:
+        output(
+            {"status": "RECOVERY_PENDING", "error_code": "RUN_CONTROLLER_ACTIVE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
     except (sqlite3.Error, OSError, ValueError):
         output(
             {"status": "RECOVERY_REQUIRED", "error_code": "CONTROL_STATE_UNAVAILABLE"},

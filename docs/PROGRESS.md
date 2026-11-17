@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，未实测 |
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
-| M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、工具 ASK API、Docker 范围指纹、显式写审批与 CLI 续接；未知执行的恢复决策待补齐 | 离线恢复/审批/取消/指纹/续接 PASS；真实验收受环境阻塞 |
+| M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、观察绑定的放弃决定、工具 ASK、Docker 范围指纹、写审批与 CLI 续接；重新规划/检查点决策待补齐 | 离线恢复/放弃/审批/取消/指纹/续接 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、显式脚本批次和只读汇总；实时模型批次待补齐 | 离线协议/评分/报告/登记/脚本编排 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、确定性证据压缩及来源核对、命令记忆/失效管理及预算内引用；语义模型摘要/其他记忆类型待实现 | 离线视图/证据/记忆/引用 PASS；真实质量/成本影响 NOT_RUN |
 | M5 Windows/apply | NOT_STARTED | NOT_RUN |
@@ -59,11 +59,11 @@ wheel hash 见 [image-build.json](../docker/image-build.json)。
 
 ## 下一步
 
-继续 M2 的未知执行后明确决策及故障窗口验收。M1 在支持 cgroup 内存/CPU/PID
+继续 M2 的未知执行后重新规划/检查点决策及故障窗口验收。M1 在支持 cgroup 内存/CPU/PID
 控制的环境补真实 Docker F01/F04、超时、输出和隔离验收。无需因这一已知阻塞迁移整个开发。
 
 M3 的实时入口预算、独立 grader、十项夹具、来源绑定、本地登记/分配、脚本批次与只读报告已实现，后续补实时模型编排；
-未知执行的恢复决策、M4 模型摘要/其他记忆类型及检索策略、M5 Windows/apply 仍待实现。
+未知执行后的重新规划/检查点决策、M4 模型摘要/其他记忆类型及检索策略、M5 Windows/apply 仍待实现。
 Windows 离线 CI 仅已配置，完整 Windows/Docker Desktop 保持 NOT_RUN_PLATFORM。
 数据库当前 schema=5，事务升级既有 schema=1/2/3/4；未知版本或缺失迁移链拒绝打开。
 
@@ -602,3 +602,32 @@ wheel/sdist 构建与仓库外安装通过，确认加载 site-packages 后新�
 尚未创建项目/控制状态或执行任务，测试主体为 NOT_RUN_BLOCKED_PREFLIGHT。
 真实 Docker、Windows、模型质量与成本影响继续待验证；没有付费模型调用或 GitHub 推送。
 使用及估算边界见 [CONTEXT](CONTEXT.md) 与 [配置示例](../examples/evidence-context.toml)。
+
+## M2：绑定恢复观察的显式放弃决定
+
+新增 RecoveryDecision、协调器 abandon API 和 `harness abandon`。resume 返回本次完整观察
+事件的 observation_hash；本地调用者明确提供 hash 与原因后，持同一 run 锁核对最新观察、
+Docker/RECOVERY_REQUIRED 状态和已协调 attempt，再将决定、取消标志和恢复阶段原子落库。
+决定绑定观察序号/hash、原消息与 attempts hash。过期/其他 run 的观察或不同的后续选择拒绝；
+相同最初 hash/原因幂等返回，不重复写入或查询。持久化失败前不发起 Docker RPC。
+
+首次放弃保存后再次协调遗留资源；查询失败/中断也不丢决定。原 UNKNOWN、未决消息、已保存
+工具结果和模型账本保留；取消标志阻止后续调度。旧 create/start RPC 的结果仍可能未知，
+因此保持 RECOVERY_REQUIRED / recovery_abandoned、cleanup_status=INCOMPLETE，退出 6，
+不声称执行停止、结果已补齐或资源已清理，不重放、不导出、不启动模型。再次 resume 更新
+观察并保留原决定。无 SQL 迁移或 Run/config 序列化变化，schema 继续 5。
+重新规划、检查点新 run 及完整结果补记后续接仍待实现；M2 保持部分实现。
+
+新增 **30 项**离线验证，完整 **838 passed / 15 deselected**，Linux 无 skip；Ruff/格式与
+mypy（78 源文件）通过。覆盖观察绑定/过期/跨 run、状态与输入边界、锁、原子回滚、幂等/
+拒绝覆盖、决定先于 RPC 持久化、查询中断、重开数据库、旧结果/未知消息保留、停止调度和
+CLI 明确退出码。既有真实测试进程崩溃用例已增加 resume → abandon → 重复 abandon：
+固定 fake 标记仍仅一个，未执行目标代码，不构成真实容器证明。
+
+wheel/sdist 构建与仓库外安装通过；从 /tmp 确认加载 site-packages 后，新增 30 项及崩溃用例
+共 **31 passed**。执行镜像真实重建，image ID、wheel/requirements hash 核对并记录于
+[image-build.json](../docker/image-build.json)，附件原文 SHA-256 不变。已安装 doctor 退出 4：
+镜像 AVAILABLE/protocol=1/fingerprint=1，但仍缺内存/PID/CPU 限制。扩展后的真实 Docker
+崩溃/放弃用例显式选择为 **1 error at setup/preflight**、退出 1；主体
+NOT_RUN_BLOCKED_PREFLIGHT，未创建任务项目或执行容器。真实 Docker、Windows 与付费模型
+继续待验证，没有付费调用或 GitHub 推送。完整使用规则见 [RECOVERY](RECOVERY.md)。

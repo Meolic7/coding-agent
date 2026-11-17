@@ -54,7 +54,7 @@ uv run harness --state-dir /tmp/harness-f01-state run \
 退出码：0 完成、2 参数错误、4 环境受阻、5 预算停止、6 待协调/需恢复、
 7 模型/协议或任务准备失败、130 已确认取消。
 
-`resume` 已开放保守协调入口，支持 cancel 与审批记录查询/决定；apply、cleanup 尚未开放。
+`resume` 已开放保守协调入口，支持 abandon、cancel 与审批记录查询/决定；apply、cleanup 尚未开放。
 项目记忆支持显式登记成功测试命令、查看、文件检查、禁用和删除，见 [MEMORY](docs/MEMORY.md)。
 禁止盲目重放未完成 run。eval 提供只读产物检查与严格 Docker 夹具验证，
 见 [EVALUATION](docs/EVALUATION.md)。
@@ -96,7 +96,15 @@ uv run harness --state-dir PATH resume RUN_ID --json
 已有结果保持不变；保留容器与任务卷以便检查。归属不匹配的资源不被操作。
 
 该版本协调后保持 RECOVERY_REQUIRED（退出 6），不重放工具、不请求模型、不导出不确定
-工作区。未知执行后的明确恢复决策仍待 M2 后续实现；工具审批等待可显式 continue。资源能力不足不阻止查询和停止已有容器，
+工作区。查看 resume 返回的 observation_hash 后，可显式记录放弃决定：
+
+```sh
+uv run harness --state-dir PATH abandon RUN_ID --observation-hash OBSERVED_HASH --reason "停止此任务" --json
+```
+
+abandon 保存决定和停止意图，再次协调遗留执行，保留 UNKNOWN 与恢复状态（退出 6）；
+不宣称资源已停止或已清理。检查当前工作区后重新规划、从检查点创建新 run 仍待实现。
+工具审批等待可显式 continue。资源能力不足不阻止查询和停止已有容器，
 但继续创建任务仍受严格预检约束。行为和限制见 [RECOVERY](docs/RECOVERY.md)。
 
 ## 请求取消

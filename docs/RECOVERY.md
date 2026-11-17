@@ -29,7 +29,36 @@ harness --state-dir PATH resume RUN_ID --json
 因此当前入口始终返回 REPLAN_REQUIRED / 退出 6。它不创建/启动容器，不执行命令/模型，
 不自动导出可能漂移的工作区，也不删除容器或任务卷证据。
 
-当前未实现从完整结果补记后继续、检查点新 run 或放弃未知操作的决策。
+## 显式放弃
+
+先阅读 resume 的恢复观察、attempt 和 blocker；返回值 observation_hash 绑定本次完整观察事件，
+包括 run、序号、时间、资源身份和结果状态。然后使用同一个状态目录显式选择：
+
+```sh
+harness --state-dir PATH abandon RUN_ID --observation-hash OBSERVED_HASH --reason "停止此任务" --json
+```
+
+仅接受 Docker 模式的 RECOVERY_REQUIRED，必须已执行过恢复观察。命令先取得同一 run 锁，
+核对最新观察 hash；过期或其他 run 的观察拒绝，不发起 Docker RPC，也不写停止意图。
+reason 去除首尾空白后须为 1–512 字符，由本地调用者提供；不会从模型文本接受决定。
+
+RecoveryDecision 绑定观察序号/hash、当前完整消息和 attempts hash，记录本地调用者、原因和时间。
+在一个 SQL 事务内保存 recovery.decision_recorded、cancel_requested=true 和恢复阶段；
+事务失败不发起后续 Docker 操作。随后再次协调已登记的遗留资源。即使 Docker 不可用或观察中断，
+决定和停止意图也不丢失。取消标志阻止后续调度，原始 UNKNOWN、未决消息、已持久化结果和账本保留。
+
+放弃的是本 run 的继续工作。返回 ABANDONED_RECOVERY_REQUIRED / 退出 6，run 仍为
+RECOVERY_REQUIRED，phase=recovery_abandoned、cleanup_status=INCOMPLETE；不将其标为
+COMPLETED 或已确认 CANCELLED。execution_stopped_claimed、unknown_results_resolved、
+resources_deleted、continuation_authorized 均为 false。新观察与 hash 随输出返回；决定中的
+observation_hash 始终引用用户最初查看并选择的那次观察。
+
+相同最初 hash 与规范化 reason 的重复调用返回同一决定，不重复写入或重新协调；更换原因/hash
+不能覆盖已记录的选择。需要再次检查资源时显式 resume；resume 保留放弃决定与停止意图。
+决定保存在既有事件表，无迁移，SQL 继续 schema 5；未改变既有 Run/config/工具序列化身份。
+查询和停止遗留资源不要求创建新任务的资源能力，不会因此跳过创建执行时的严格沙箱预检。
+
+当前未实现从完整结果补记后继续、检查当前工作区后重新规划或从检查点创建新 run。
 WAITING_APPROVAL 的工具批次可显式 continue；该入口拒绝 UNKNOWN/RUNNING/RECOVERY_REQUIRED，
 不作为恢复未知副作用的替代路径。配置与重组边界见 APPROVALS。
 独立取消请求/当前控制者监测见 CANCELLATION，通用审批契约与记录命令见 APPROVALS。
@@ -43,4 +72,6 @@ WAITING_APPROVAL 的工具批次可显式 continue；该入口拒绝 UNKNOWN/RUN
 身份替换、丢失卷、归属错误、停止失败和事务回滚。
 
 tests/docker/test_crash_recovery.py 使用真正的 Docker 标记写入及控制进程崩溃；当前云端
-预检在 fixture 阶段拒绝，测试主体未运行。该用例的存在不构成 REC01 或完整 M2 验收通过。
+预检在 fixture 阶段拒绝，测试主体未运行。用例已包含显式放弃后仍只有一个标记的检查；
+该用例的存在不构成 REC01 或完整 M2 验收通过。离线崩溃子进程也覆盖 resume → abandon →
+重复 abandon，固定 fake 标记仍只写一次；不替代真实容器停止或启动 RPC 已协调的证明。

@@ -6,6 +6,7 @@ import sys
 
 import pytest
 
+from coding_harness.contracts.recovery import observation_hash
 from coding_harness.contracts.types import RunStatus
 from coding_harness.core.recovery import RecoveryCoordinator
 from coding_harness.runtime.docker_client import DockerCLI
@@ -117,6 +118,15 @@ async def test_container_marker_is_not_repeated_after_controller_crashes_before_
                 assert store.read_run(run_id).status == RunStatus.RECOVERY_REQUIRED
                 assert store.attempts(run_id)[0].status == "UNKNOWN"
                 assert store.attempts(run_id)[0].result is None
+            observed = next(
+                e for e in reversed(store.events(run_id)) if e.kind == "recovery.observed"
+            )
+            decision = await coordinator.abandon(
+                run_id, observation_hash(observed), "Abandon this crashed REC01 test run"
+            )
+            assert decision.unknown_results_resolved is False
+            assert store.read_run(run_id).cancel_requested
+            assert store.read_run(run_id).status == RunStatus.RECOVERY_REQUIRED
             runner = DockerRunner(
                 config, preflight, run_id, DockerCLI(), LocalArtifacts(root, run_id)
             )
