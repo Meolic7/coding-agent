@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 from filelock import FileLock
 from pydantic import Field, field_validator, model_validator
 
 from coding_harness.bootstrap import build_docker_run, validate_run_preflight
 from coding_harness.config import Config, SandboxConfig
+from coding_harness.contracts.errors import HarnessError
 from coding_harness.contracts.registry import RegisteredPlan, TrialReference
 from coding_harness.contracts.reporting import Digest, EvaluationReport
 from coding_harness.contracts.types import Contract, Run, RunStatus, content_hash, new_id
+from coding_harness.core.application import Application
 from coding_harness.evaluation.candidates import CandidateRejected
 from coding_harness.evaluation.catalog import FixtureBundle
 from coding_harness.evaluation.docker_grader import DockerGrader
@@ -37,6 +40,29 @@ class BatchRejected(ValueError):
 
 
 type Role = Literal["agent", "grader"]
+type BatchStatus = Literal["FINISHED", "BLOCKED_ENVIRONMENT", "ATTENTION", "WAITING_APPROVAL"]
+
+
+class BatchInput(Protocol):
+    @property
+    def trial_id(self) -> str: ...
+
+    @property
+    def task(self) -> str: ...
+
+    @property
+    def config(self) -> Config: ...
+
+
+class BatchDefinition(Protocol):
+    @property
+    def plan_id(self) -> str: ...
+
+    @property
+    def inputs(self) -> Sequence[BatchInput]: ...
+
+    @property
+    def manifest_hash(self) -> str: ...
 
 
 class ScriptedTrialInput(Contract):
@@ -110,21 +136,24 @@ class BatchItem(Contract):
     error_code: str | None = None
 
 
-class BatchResult(Contract):
-    status: Literal["FINISHED", "BLOCKED_ENVIRONMENT", "ATTENTION", "WAITING_APPROVAL"]
-    provider: Literal["scripted"] = "scripted"
+class BatchOutcome(Contract):
+    status: BatchStatus
     manifest_hash: Digest
     items: list[BatchItem]
     allocated_agent_run_ids: list[str]
     allocated_grading_run_ids: list[str]
     blockers: list[BatchBlocker] = Field(default_factory=list)
     report: EvaluationReport
+
+
+class BatchResult(BatchOutcome):
+    provider: Literal["scripted"] = "scripted"
     live_model_requests: Literal[0] = 0
 
 
 @dataclass(frozen=True)
-class PreparedBatch:
-    definition: ScriptedBatch
+class PreparedBatch[Definition: BatchDefinition]:
+    definition: Definition
     record: RegisteredPlan
     fixtures: Path
     state_dir: Path
@@ -142,7 +171,9 @@ def load_batch(directory: Path) -> ScriptedBatch:
         raise BatchRejected("BATCH_INPUT_INVALID") from None
 
 
-def prepare_batch(definition: ScriptedBatch, fixtures: Path, state_dir: Path) -> PreparedBatch:
+def prepare_batch(
+    definition: ScriptedBatch, fixtures: Path, state_dir: Path
+) -> PreparedBatch[ScriptedBatch]:
     definition = ScriptedBatch.model_validate_json(definition.model_dump_json())
     record, root, bundles = validate_batch_registration(
         definition.plan_id,
@@ -203,7 +234,7 @@ def validate_batch_registration(
         store.close()
 
 
-def inspect_batch(prepared: PreparedBatch) -> dict[str, object]:
+def inspect_batch(prepared: PreparedBatch[ScriptedBatch]) -> dict[str, object]:
     return {
         "status": "BATCH_VALIDATED_NOT_EXECUTED",
         "plan_id": prepared.definition.plan_id,
@@ -223,16 +254,17 @@ def inspect_batch(prepared: PreparedBatch) -> dict[str, object]:
     }
 
 
-class ScriptedBatchRunner:
+class BatchRunner[Definition: BatchDefinition, Result: BatchOutcome](ABC):
     def __init__(
         self,
-        prepared: PreparedBatch,
+        prepared: PreparedBatch[Definition],
         *,
         probe: Callable[[SandboxConfig], DockerReport] = docker_report,
         client_factory: Callable[[TrialReference, Literal["agent", "grader"]], DockerTransport]
         | None = None,
     ) -> None:
         self.prepared, self.probe, self.client_factory = prepared, probe, client_factory
+        self._manifest_hash = prepared.definition.manifest_hash
         self.agent_ids: list[str] = []
         self.grading_ids: list[str] = []
         self.active_run_id: str | None = None
@@ -244,12 +276,12 @@ class ScriptedBatchRunner:
     ) -> DockerTransport:
         return self.client_factory(reference, role) if self.client_factory else DockerCLI()
 
-    def _result(
+    def _outcome(
         self,
-        status: Literal["FINISHED", "BLOCKED_ENVIRONMENT", "ATTENTION", "WAITING_APPROVAL"],
+        status: BatchStatus,
         blockers: list[BatchBlocker] | None = None,
-    ) -> BatchResult:
-        return BatchResult(
+    ) -> BatchOutcome:
+        return BatchOutcome(
             status=status,
             manifest_hash=self.prepared.definition.manifest_hash,
             items=self.items,
@@ -260,6 +292,42 @@ class ScriptedBatchRunner:
                 self.prepared.definition.plan_id, self.prepared.fixtures, self.prepared.state_dir
             ),
         )
+
+    @abstractmethod
+    def _result(
+        self, status: BatchStatus, blockers: list[BatchBlocker] | None = None
+    ) -> Result: ...
+
+    @abstractmethod
+    def _refresh(self) -> PreparedBatch[Definition]: ...
+
+    def _refresh_prepared(self) -> None:
+        fresh = self._refresh()
+        if (
+            fresh.record != self.prepared.record
+            or fresh.definition.manifest_hash != self._manifest_hash
+        ):
+            raise BatchRejected("BATCH_PREPARED_INPUT_CHANGED")
+        self.prepared = fresh
+
+    def _prepare_models(self, store: SQLiteStore) -> None:
+        """Resolve adapters only after every strict preflight and under the plan lock."""
+        return None
+
+    def _after_agent(self, store: SQLiteStore, run_id: str) -> None:
+        """Provider-specific checks before grading or starting another independent trial."""
+        return None
+
+    @abstractmethod
+    def _build_agent(
+        self,
+        item: BatchInput,
+        reference: TrialReference,
+        store: SQLiteStore,
+        report: DockerReport,
+        client: DockerTransport,
+        on_created: Callable[[str], None],
+    ) -> tuple[Application, Run, DockerWorkspace]: ...
 
     @staticmethod
     def _attention(run: Run) -> str | None:
@@ -384,10 +452,11 @@ class ScriptedBatchRunner:
         if result.returncode or result.truncated or result.stdout.strip():
             raise BatchRejected("BATCH_EXECUTION_INVENTORY_NOT_EMPTY")
 
-    async def run(self) -> BatchResult:
+    async def run(self) -> Result:
         if self.started:
             raise BatchRejected("BATCH_RUNNER_ALREADY_USED")
         self.started = True
+        self._refresh_prepared()
         p = self.prepared
         reader = SQLiteStore.read_only(p.state_dir / "state.sqlite3")
         try:
@@ -417,6 +486,9 @@ class ScriptedBatchRunner:
                         if any(i.disposition == "WAITING_APPROVAL" for i in self.items)
                         else "ATTENTION"
                     )
+                self._refresh_prepared()
+                p = self.prepared
+                self._prepare_models(store)
                 inputs = {item.trial_id: item for item in p.definition.inputs}
                 for index, slot in enumerate(p.record.plan.trials):
                     reference = TrialReference(plan_id=p.definition.plan_id, trial_id=slot.trial_id)
@@ -443,18 +515,13 @@ class ScriptedBatchRunner:
                                     update={"agent_run_id": run_id}
                                 )
 
-                            application, run, workspace = build_docker_run(
-                                p.state_dir,
-                                item.config,
-                                item.script,
-                                p.fixtures / slot.fixture_id / "agent_visible",
-                                item.task,
-                                lambda _: None,
+                            application, run, workspace = self._build_agent(
+                                item,
+                                reference,
                                 store,
                                 reports[(slot.trial_id, "agent")],
-                                client=client,
-                                trial=reference,
-                                on_created=remember_agent,
+                                client,
+                                remember_agent,
                             )
                             store.event(
                                 run.run_id,
@@ -481,6 +548,7 @@ class ScriptedBatchRunner:
                             return self._result(
                                 "WAITING_APPROVAL" if reason == "WAITING_APPROVAL" else "ATTENTION"
                             )
+                        self._after_agent(store, run_id)
                         if "grader" in bindings:
                             self.items[index] = self.items[index].model_copy(
                                 update={"disposition": "EXISTING"}
@@ -533,6 +601,8 @@ class ScriptedBatchRunner:
                         code = (
                             str(exc)
                             if isinstance(exc, (BatchRejected, RegistryRejected))
+                            else exc.error.code
+                            if isinstance(exc, HarnessError)
                             else "BATCH_EXECUTION_UNCONFIRMED"
                         )
                         self.items[index] = self.items[index].model_copy(
@@ -543,3 +613,40 @@ class ScriptedBatchRunner:
                 return self._result("FINISHED")
             finally:
                 store.close()
+
+
+class ScriptedBatchRunner(BatchRunner[ScriptedBatch, BatchResult]):
+    def _result(
+        self, status: BatchStatus, blockers: list[BatchBlocker] | None = None
+    ) -> BatchResult:
+        return BatchResult.model_validate(self._outcome(status, blockers).model_dump())
+
+    def _refresh(self) -> PreparedBatch[ScriptedBatch]:
+        p = self.prepared
+        return prepare_batch(p.definition, p.fixtures, p.state_dir)
+
+    def _build_agent(
+        self,
+        item: BatchInput,
+        reference: TrialReference,
+        store: SQLiteStore,
+        report: DockerReport,
+        client: DockerTransport,
+        on_created: Callable[[str], None],
+    ) -> tuple[Application, Run, DockerWorkspace]:
+        if not isinstance(item, ScriptedTrialInput):
+            raise BatchRejected("BATCH_SCRIPTED_INPUT_REQUIRED")
+        slot = next(s for s in self.prepared.record.plan.trials if s.trial_id == reference.trial_id)
+        return build_docker_run(
+            self.prepared.state_dir,
+            item.config,
+            item.script,
+            self.prepared.fixtures / slot.fixture_id / "agent_visible",
+            item.task,
+            lambda _: None,
+            store,
+            report,
+            client=client,
+            trial=reference,
+            on_created=on_created,
+        )

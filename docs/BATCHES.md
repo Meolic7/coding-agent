@@ -143,7 +143,55 @@ execution_authorized=false。公开 hash 只是本地声明，不能证明真实
 为 NOT_RUN。输出包含公开 profile/hash 与范围，不打印任务全文或读取任何环境秘密。
 退出 0 表示核对成功，2 表示输入/预算/登记失配，6 表示控制证据不可用。
 
-本阶段不提供实时批次调度；未来执行必须重新解析显式服务配置、核对实际 profile、价格、
-预算及全部严格 Docker 预检，不能把本报告当写入批准或付费调用授权。单项实时入口仍见
-[MODELS](MODELS.md)。不提供自动审批、未知动作重试或分母重置。真实 Docker、Windows 和
-模型能力分别验证，脚本/fake/公开声明的通过不会使未运行项目升级为通过。
+## 显式运行实时批次
+
+```sh
+harness --state-dir /CONTROL eval run-live --registered-plan PLAN_ID \
+  --inputs-dir /TRUSTED/live-inputs --fixtures /TRUSTED/evals/local10 --json
+```
+
+run-live 会发起模型请求，可能产生费用；inspect-live 的报告不会触发执行。服务与环境配置
+方式见 [MODELS](MODELS.md)。批次使用 inputs.json 中已登记的配置，不读取当前默认用户
+配置；无重试、备用模型、自动审批或目标代码宿主执行路径。
+
+入口首先重新校验完整输入/夹具与只读控制证据。有未结束控制器、审批等待、取消或恢复
+需求时直接返回，不读取模型凭据或探测新沙箱。随后确认全部 Agent 和固定 grader 镜像的
+严格 Docker 预检；资源/镜像阻塞时退出 4，在分配第一个新 run 或读取 API Key 前停止。
+
+取得同一计划锁后，再核对登记、已有身份绑定、完整输入与夹具。只对尚未分配 Agent 的
+试次解析显式 endpoint/model/API Key 环境引用；全部新试次的实际 profile、当前有效价格
+与预算都必须匹配，最后一项无效也不会先启动前面试次。此时只解析配置，不向服务发探测
+请求。缺少凭据或 profile 变化退出 2，不分配运行；已完成 Agent 的纯评分无需这些凭据。
+当前公开价格规则仍适用于完整输入，历史查询请用 eval report。
+
+一次调用捕获全部待运行模型设置，任务之间不重新解析环境，避免中途切换服务/模型/密钥。
+每个新 Agent 使用独立 session/任务卷、完整预算预留/结算与统一工具网关，完成准备后才
+请求模型；固定来源绑定与候选冻结后，另建独立 grader。每文件/每请求既有严格边界保持。
+创建新 run 后立即记住其身份，即使后续产物保存失败，也不丢身份或继续下一项。模型缓存
+在本次调用退出时释放，凭据与 endpoint 明文不进入持久配置、消息或报告。
+
+再次调用不重建旧 Agent 或旧 grader；已完成来源可只补新 grader，未分配槽位可顺序继续。
+WAITING_APPROVAL 仍须单独 approve/continue，重复批次或单独批准不能驱动原 run。原模型
+配置/公开 profile 产物缺失、请求账本数量/身份不匹配，或存在 RESERVED/FAILED 模型请求，
+返回 ATTENTION；保留失败、未知用量和保守占额，不重试旧请求或派发后续付费试次。
+完整响应缺少 usage 时可保留 SETTLED 与保守占额，报告的未知 tokens/费用仍为 null。
+
+失去执行/容器/RPC/导出确认、取消、中断或审批等待均停止后续调度。独立评分失败保留在
+固定分母中，仍可继续后续独立试次；本轮/历史费用均由既有只读报告汇总，不把失败成本
+排除。所有 Agent/grader 的沙箱、归属核对、独立来源锁与未知结果不重放规则共享脚本流程。
+
+输出包含普通批次字段、provider=openai_compatible 及以下请求统计：
+
+| 字段 | 含义 |
+| --- | --- |
+| model_requests_started | 本次报告快照中全部登记 Agent 的持久请求意图数，含历史和失败 |
+| new_agent_model_requests_started | 本次新分配 Agent 在该快照中的累计请求意图数；未分配新 Agent 时为 0 |
+| request_count_source | 固定 PERSISTED_DISPATCH_INTENTS；意图可能早于 HTTP 发送，不是服务端收到次数 |
+
+具体用量、保守占额与已知/未知费用看 report。请求意图数不作为账单证明；新 Agent 的统计
+也不排除其他显式控制器之后对该身份的推进。批次结束而有失败/不可评分项退出 7；审批等待
+退出 8，执行/模型账本需核对退出 6，其余退出码与脚本表一致。Ctrl+C 不声称未知执行已停止。
+
+没有自动审批、未知动作重试或分母重置。真实 Docker、Windows、真实模型协议/质量与费用
+分别验证；HTTP mock 配合真实 Docker 的验收仅验证调度与沙箱链路，不构成模型能力评测。
+脚本/fake/公开声明的通过不会使未运行项目升级为通过。

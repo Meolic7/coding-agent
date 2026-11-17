@@ -332,6 +332,7 @@ def build_live_run(
     *,
     client: DockerTransport | None = None,
     trial: TrialReference | None = None,
+    on_created: Callable[[str], None] | None = None,
 ) -> tuple[Application, Run, DockerWorkspace]:
     validate_run_preflight(config, report)
     planner = setup.planner
@@ -347,6 +348,8 @@ def build_live_run(
         report,
         trial,
     )
+    if on_created is not None:
+        on_created(run.run_id)
     artifacts = LocalArtifacts(state_dir, run.run_id)
     profile_path = artifacts.root.parent / "model-profile.json"
     with profile_path.open("x", encoding="utf-8", newline="\n") as stream:

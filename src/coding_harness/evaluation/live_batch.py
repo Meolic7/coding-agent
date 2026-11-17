@@ -11,7 +11,11 @@ from coding_harness.config import Config
 from coding_harness.contracts.errors import HarnessError
 from coding_harness.contracts.reporting import Digest
 from coding_harness.contracts.types import Contract, ModelBudgetProfile, content_hash
-from coding_harness.evaluation.batch import BatchRejected, validate_batch_registration
+from coding_harness.evaluation.batch import (
+    BatchRejected,
+    PreparedBatch,
+    validate_batch_registration,
+)
 from coding_harness.evaluation.files import EvaluationDirectory, parse_control_json
 from coding_harness.models.budget import validate_profile_budget
 from coding_harness.models.configuration import public_model_descriptor
@@ -84,7 +88,9 @@ def load_live_batch(directory: Path) -> LiveBatch:
         raise BatchRejected("LIVE_BATCH_INPUT_INVALID") from None
 
 
-def inspect_live_batch(definition: LiveBatch, fixtures: Path, state_dir: Path) -> dict[str, object]:
+def prepare_live_batch(
+    definition: LiveBatch, fixtures: Path, state_dir: Path
+) -> PreparedBatch[LiveBatch]:
     definition = LiveBatch.model_validate_json(definition.model_dump_json())
     # Validate every public reservation before any state access. Prices are checked on each
     # inspection, not just at manifest creation; the report is never authority to spend later.
@@ -93,7 +99,7 @@ def inspect_live_batch(definition: LiveBatch, fixtures: Path, state_dir: Path) -
             validate_profile_budget(item.profile, item.config.run)
         except HarnessError as exc:
             raise BatchRejected(exc.error.code) from None
-    record, _, _ = validate_batch_registration(
+    record, root, bundles = validate_batch_registration(
         definition.plan_id,
         definition.registered_plan_hash,
         {
@@ -103,6 +109,12 @@ def inspect_live_batch(definition: LiveBatch, fixtures: Path, state_dir: Path) -
         fixtures,
         state_dir,
     )
+    return PreparedBatch(definition, record, root, state_dir, bundles)
+
+
+def inspect_live_batch(definition: LiveBatch, fixtures: Path, state_dir: Path) -> dict[str, object]:
+    prepared = prepare_live_batch(definition, fixtures, state_dir)
+    definition, record = prepared.definition, prepared.record
     inputs = {item.trial_id: item for item in definition.inputs}
     cost_limits = [item.config.run.max_cost_usd for item in definition.inputs]
     with localcontext() as context:

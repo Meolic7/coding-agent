@@ -7,7 +7,7 @@
 | M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，未实测 |
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、观察绑定的放弃决定、工具 ASK、Docker 范围指纹、写审批与 CLI 续接；重新规划/检查点决策待补齐 | 离线恢复/放弃/审批/取消/指纹/续接 PASS；真实验收受环境阻塞 |
-| M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、脚本批次、实时批次公开输入核对和只读汇总；实时批次调度待补齐 | 离线协议/评分/报告/登记/脚本编排/实时输入核对 PASS；真实服务/评分与 Windows NOT_RUN |
+| M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、脚本/显式实时批次、公开输入核对和只读汇总；真实模型批次验收待补齐 | 离线协议/评分/报告/登记/脚本与实时编排 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、确定性证据压缩及来源核对、命令记忆/失效管理及预算内引用；语义模型摘要/其他记忆类型待实现 | 离线视图/证据/记忆/引用 PASS；真实质量/成本影响 NOT_RUN |
 | M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 回写/回滚、取消、完整版本核对与首代受控续写；保留原/被替换版本和日志，多代续写/未决决策/清理与 Windows 适配待实现 | Linux 文件/真实进程故障、取消/版本核对/回滚/首代续写 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
 
@@ -62,7 +62,7 @@ wheel hash 见 [image-build.json](../docker/image-build.json)。
 继续 M2 的未知执行后重新规划/检查点决策及故障窗口验收。M1 在支持 cgroup 内存/CPU/PID
 控制的环境补真实 Docker F01/F04、超时、输出和隔离验收。无需因这一已知阻塞迁移整个开发。
 
-M3 的实时入口预算、独立 grader、十项夹具、来源绑定、本地登记/分配、脚本批次、实时批次公开输入核对与只读报告已实现，后续补实时模型编排；
+M3 的实时入口预算、独立 grader、十项夹具、来源绑定、本地登记/分配、脚本/显式实时批次、公开输入核对与只读报告已实现，后续补真实模型批次验收；
 未知执行后的重新规划/检查点决策、M4 模型摘要/其他记忆类型及检索策略、M5 回写恢复/清理/Windows 适配仍待实现。
 Windows 离线 CI 仅已配置，完整 Windows/Docker Desktop 保持 NOT_RUN_PLATFORM。
 数据库当前 schema=7，事务升级既有 schema=1/2/3/4/5/6；未知版本或缺失迁移链拒绝打开。
@@ -1038,3 +1038,43 @@ CLI 错选计划和缺失状态库，以及低环境精度下的大额小数汇�
 本轮未用新输入发起任何真实模型评测，也未将公开声明核对当作服务预检通过。
 local10 原固定镜像缺失待处理项保留，未修改 fixture pin、清理历史镜像或推送 GitHub。
 实时批次执行器及 M2/M4/M5 的其他待实现项继续保留，输入和命令说明见 [BATCHES](BATCHES.md)。
+
+## M3：显式实时模型批次调度与独立评分
+
+新增 `eval run-live`，在公开输入核对后复用批次固定分母、全量严格沙箱预检、计划锁、来源
+与候选冻结、独立 grader 及停止规则。PreparedBatch/BatchRunner 泛型共享脚本/实时流程；
+脚本入口继续拒绝实时输入，不读取模型凭据，保留 live_model_requests=0。单包、统一工具
+网关和 Docker 目标执行边界保持，不新增模型工具、宿主执行、重试或备用服务。
+
+已绑定未决控制/取消/审批先阻止新调度，全部 Agent/grader 预检先于凭据读取与身份分配。
+锁内再次核对完整输入/夹具/登记，只解析尚未分配 Agent 的实际模型设置；全部新配置的
+profile、价格与预算都匹配后才创建第一个 run。设置一次捕获，在后续试次中不重新读环境；
+调用退出释放缓存，凭据不持久化。已有完成来源可无模型凭据只补独立 grader。
+
+新 run SQL 分配后立即通过 on_created 记录身份，再写产物。产物失败保留 CREATED/可定位
+身份并停止。旧 setup/profile 或账本数量/身份失配、RESERVED/FAILED 请求都需核对，不自动
+重试或继续后续付费试次。缺 usage 的完整 SETTLED 响应仍按原规则保守占额，未知费用为
+null；独立评分失败继续保留在分母和费用中，不重置失败槽位。审批等待和取消不启动后续项。
+
+结果区分整批持久请求意图与本次新 Agent 的快照累计数，标记
+request_count_source=PERSISTED_DISPATCH_INTENTS，不宣称服务端收到次数或已发生精确费用。
+本次新 Agent 的数值也不排除其他显式控制器后来对该身份的推进。SQL schema 仍为 7，
+旧模型/工具/setup 身份和配置保持。实际调用 run-live 可产生费用，本轮仅验证离线协议。
+
+新增 **37 项**检查，使用 MockTransport 与 fake Docker/XML：独立上下文/评分、失败费用与
+固定分母、完整和部分历史无重放、无凭据补 grader、全部预检先于凭据读取、最后一项缺
+凭据/实际 profile 漂移、捕获设置抵抗环境变化、HTTP 失败/缺 usage、未决控制/账本/产物、
+准备对象变化、锁竞争、审批等待、取消模型等待、分配后产物失败、价格过期重查和 CLI
+0/2/4/6/7/8 出口。目标代码与真实模型均未执行，mock 成功不作为真实模型成绩。
+
+完整离线回归 **1242 passed / 18 deselected**，Linux 无 skip。Ruff、格式及 mypy（102 个
+源文件）通过。wheel/sdist 构建并在仓库外安装，确认使用 site-packages 后的相关回归
+**109 passed**。已安装 `run-live` 对合成登记执行实际预检，退出 4，模型环境变量缺失，
+SQL dump、试次绑定保持原样，分配和持久请求意图均为零。
+
+实际重建镜像，核对镜像 ID、wheel 和依赖哈希并更新 [image-build.json](../docker/image-build.json)。
+安装后 `doctor --require-docker` 退出 4，镜像 AVAILABLE，protocol=1、fingerprint=1，环境
+仍缺内存/PID/CPU 限制。显式选择真实 Docker 脚本批次与真实 Docker 配合 HTTP mock 的
+批次用例，均在预检停止（2 failed at preflight，退出 1）。测试主体记录为
+NOT_RUN_BLOCKED_PREFLIGHT。local10 原 grader 镜像仍缺失，夹具的固定镜像 ID 保留。
+Windows 和真实模型能力、费用保持待验证。操作说明见 [BATCHES](BATCHES.md)。

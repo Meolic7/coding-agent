@@ -184,4 +184,5 @@ uv run python scripts/check_docker.py --required --image sha256:ACTUAL_IMAGE_ID
 显式脚本批次可用 eval inspect-batch/run-scripted 完成校验、逐项运行及独立评分，见
 [BATCHES](docs/BATCHES.md)。它不读取模型凭据或转为实时模型调用，中断和审批等待会停止后续调度。
 实时批次输入可先用 `eval inspect-live` 只读核对公开模型身份、逐项预算和完整登记范围；
-无需 API Key。该入口不执行试次，实时批次调度仍待实现，见同一文档。
+无需 API Key。显式 `eval run-live` 再进行严格沙箱预检、解析配置并顺序执行/独立评分，
+可能产生模型费用，见同一文档；本项目的付费模型验收仍待运行。

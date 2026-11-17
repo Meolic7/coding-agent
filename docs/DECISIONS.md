@@ -594,3 +594,27 @@ Docker 仍 NOT_RUN、execution_authorized=false，报告不作为未来调用授
 仍待实现，后续必须重新解析服务配置并核对实际 profile/价格/预算及严格沙箱预检。
 
 本轮开发和测试不调用付费服务；真实 Docker、Windows、实时模型质量与成本继续分别记录。
+
+## 2026-11-17：实时批次共享调度器，先全量预检再解析未分配模型
+
+新增显式 eval run-live。PreparedBatch 与 BatchRunner 泛型共享两种提供方的固定分母、
+全部沙箱预检、计划锁、来源绑定、独立 grader、容器确认及停止行为，ScriptedBatchRunner
+保持 scripted/live_model_requests=0。具体 adapter 只负责输入刷新、模型准备、Agent 组装
+与各自结果契约；模型和工具仍通过既有 provider/统一网关，不增加宿主目标执行或备用模型。
+
+只读输入/登记/已绑定控制先检查，全部严格沙箱预检先于任何 API Key 读取或 run 分配。
+锁内重新核对完整输入/夹具/登记；全部尚未分配 Agent 的实际 profile、价格与预算必须
+先匹配，才创建首个 run。模型设置在一次调用内捕获，防止后续试次被环境变动切换；每次
+分配前及实际模型请求仍重查有效预算/价格，调用结束释放设置缓存。既有完成 Agent 可以
+无模型凭据补 grader，仍需完整公开输入与沙箱预检。
+
+build_live_run 新增可选 on_created，在 SQL 分配后、任何产物写入前通知身份，失败时保留
+可定位的 CREATED/未知状态，不继续下一项。既有 setup/profile 与持久请求账本不一致，
+RESERVED/FAILED 请求、未知执行、取消或审批等待都停止批次；失败/未知成本保留，不自动
+重试或重置试次。SETTLED 响应缺 usage 保留原有保守占额，报告继续显示未知费用。
+
+LiveBatchResult 按持久派发意图区分整批与本次新分配 Agent 的累计统计；后者不表示独占
+控制器精确 HTTP 次数，明确 request_count_source=PERSISTED_DISPATCH_INTENTS。服务端
+是否收到请求、真实能力及实际账单不由意图或 HTTP mock 推断。保留既有 report 的失败
+成本、未知总数与外部声明标记；SQL schema=7、模型/工具身份不变。实际付费评测仍需单独
+授权，本轮只执行 MockTransport/fake Docker 和严格预检拒绝路径。
