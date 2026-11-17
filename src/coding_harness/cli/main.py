@@ -38,6 +38,8 @@ from coding_harness.evaluation.docker_grader import DockerGrader
 from coding_harness.evaluation.files import inspect_candidate
 from coding_harness.evaluation.sources import load_agent_candidate
 from coding_harness.evaluation.validation import validate_fixture
+from coding_harness.memory.service import ProjectMemories
+from coding_harness.memory.sources import MemoryRejected
 from coding_harness.models.scripts import load_script
 from coding_harness.policy.approvals import ApprovalService
 from coding_harness.runtime.docker_plan import SandboxUnavailable
@@ -47,6 +49,10 @@ from coding_harness.state.sqlite import SQLiteStore
 app = typer.Typer(no_args_is_help=True, help="Coding Agent Harness — offline demo and Docker runs.")
 eval_app = typer.Typer(no_args_is_help=True, help="Independent evaluation preparation.")
 app.add_typer(eval_app, name="eval")
+memory_app = typer.Typer(
+    no_args_is_help=True, help="Explicit project memory; never executes commands."
+)
+app.add_typer(memory_app, name="memory")
 console = Console(stderr=True, markup=False, highlight=False)
 _EXIT = {
     RunStatus.COMPLETED: 0,
@@ -111,6 +117,131 @@ def main(
 def options(ctx: typer.Context) -> Options:
     assert isinstance(ctx.obj, Options)
     return ctx.obj
+
+
+def _memory_operation(
+    ctx: typer.Context,
+    project: Path,
+    operation: str,
+    as_json: bool,
+    memory_id: str = "",
+    run_id: str = "",
+    attempt_id: str = "",
+) -> None:
+    settings = options(ctx)
+    store: SQLiteStore | None = None
+    try:
+        source, control = project.resolve(strict=True), settings.state_dir.resolve()
+        if source.is_relative_to(control) or control.is_relative_to(source):
+            raise MemoryRejected("MEMORY_CONTROL_DIRECTORY_OVERLAP")
+        if not (settings.state_dir / "state.sqlite3").is_file():
+            if operation in {"list", "check"}:
+                output({"status": "EMPTY", "memories": [], "commands_executed": 0}, as_json=as_json)
+                return
+            raise KeyError(memory_id)
+        store = SQLiteStore(settings.state_dir / "state.sqlite3")
+        service = ProjectMemories(store, settings.state_dir, project)
+        result: dict[str, object] = {"commands_executed": 0, "project_id": service.project_id}
+        if operation == "record":
+            result.update(
+                status="RECORDED", memory=service.record(run_id, attempt_id).model_dump(mode="json")
+            )
+        elif operation in {"list", "check"}:
+            memories = service.memories() if operation == "list" else service.check()
+            unavailable = operation == "check" and any(
+                item.validity == "UNKNOWN" for item in memories
+            )
+            result.update(
+                status="CHECK_UNAVAILABLE"
+                if unavailable
+                else "LISTED"
+                if operation == "list"
+                else "CHECKED",
+                memories=[item.model_dump(mode="json") for item in memories],
+            )
+            output(result, as_json=as_json)
+            if unavailable:
+                raise typer.Exit(6)
+            return
+        elif operation == "disable":
+            result.update(
+                status="DISABLED", memory=service.disable(memory_id).model_dump(mode="json")
+            )
+        elif operation == "delete":
+            service.delete(memory_id)
+            result.update(status="DELETED", memory_id=memory_id)
+        output(result, as_json=as_json)
+    except MemoryRejected as exc:
+        output({"status": "MEMORY_REJECTED", "error_code": str(exc)}, as_json=as_json)
+        raise typer.Exit(2) from None
+    except KeyError:
+        output(
+            {"status": "INVALID_INPUT", "error_code": "MEMORY_OR_SOURCE_NOT_FOUND"}, as_json=as_json
+        )
+        raise typer.Exit(2) from None
+    except (sqlite3.Error, OSError, ValueError):
+        output(
+            {"status": "RECOVERY_REQUIRED", "error_code": "CONTROL_STATE_UNAVAILABLE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    finally:
+        if store is not None:
+            store.close()
+
+
+@memory_app.command(name="record-command")
+def memory_record(
+    ctx: typer.Context,
+    run_id: str,
+    attempt_id: str,
+    project: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Record an observed pytest command from an already completed Docker Agent run."""
+    _memory_operation(ctx, project, "record", as_json, run_id=run_id, attempt_id=attempt_id)
+
+
+@memory_app.command(name="list")
+def memory_list(
+    ctx: typer.Context,
+    project: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """List project memories and their last explicit file check; does not scan files."""
+    _memory_operation(ctx, project, "list", as_json)
+
+
+@memory_app.command(name="check")
+def memory_check(
+    ctx: typer.Context,
+    project: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Compare bounded project file hashes; never executes or imports project code."""
+    _memory_operation(ctx, project, "check", as_json)
+
+
+@memory_app.command(name="disable")
+def memory_disable(
+    ctx: typer.Context,
+    memory_id: str,
+    project: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Disable a memory within the selected project."""
+    _memory_operation(ctx, project, "disable", as_json, memory_id=memory_id)
+
+
+@memory_app.command(name="delete")
+def memory_delete(
+    ctx: typer.Context,
+    memory_id: str,
+    project: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Delete a memory row; retain only its audit identity and source evidence hash."""
+    _memory_operation(ctx, project, "delete", as_json, memory_id=memory_id)
 
 
 @app.command()

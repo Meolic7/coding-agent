@@ -54,7 +54,8 @@ uv run harness --state-dir /tmp/harness-f01-state run \
 退出码：0 完成、2 参数错误、4 环境受阻、5 预算停止、6 待协调/需恢复、
 7 模型/协议或任务准备失败、130 已确认取消。
 
-`resume` 已开放保守协调入口，支持 cancel 与审批记录查询/决定；apply、memory、cleanup 尚未开放。
+`resume` 已开放保守协调入口，支持 cancel 与审批记录查询/决定；apply、cleanup 尚未开放。
+项目记忆支持显式登记成功测试命令、查看、文件检查、禁用和删除，见 [MEMORY](docs/MEMORY.md)。
 禁止盲目重放未完成 run。eval 提供只读产物检查与严格 Docker 夹具验证，
 见 [EVALUATION](docs/EVALUATION.md)。
 十题开发集已提供，`eval inspect-fixtures --fixtures /ABSOLUTE/PATH/evals/local10`
@@ -127,7 +128,7 @@ uv run harness --state-dir PATH approve RUN_ID APPROVAL_ID --deny --json
 
 当前默认工作区策略为 ALLOW/DENY，不逐次弹审批。通用 ASK 契约已用合成操作验证，
 生产工具批次的挂起/恢复和真实 apply 尚未接入。现有 schema 1 状态会事务升级到
-schema 3，包含审批表及模型预算账本。详见 [APPROVALS](docs/APPROVALS.md)。
+schema 4，包含审批表、模型预算账本及项目记忆。详见 [APPROVALS](docs/APPROVALS.md)。
 
 ## 开发验证
 
@@ -147,4 +148,5 @@ uv run python scripts/check_docker.py --required --image sha256:ACTUAL_IMAGE_ID
 [ARCHITECTURE](docs/ARCHITECTURE.md)，平台限制见 [WINDOWS](docs/WINDOWS.md)。
 
 长任务可显式选择完整历史或近期完整轮次视图，示例与估算边界见 [CONTEXT](docs/CONTEXT.md)。
-原始消息保留，最小视图超限时在模型请求前停止；结构化模型摘要和项目记忆仍待后续实现。
+原始消息保留，最小视图超限时在模型请求前停止；结构化模型摘要仍待实现。
+项目记忆当前仅显式管理，不自动注入模型或执行其中命令。

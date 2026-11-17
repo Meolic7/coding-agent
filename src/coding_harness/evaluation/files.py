@@ -114,6 +114,10 @@ class EvaluationDirectory:
             raise CandidateRejected("EVALUATION_BLOB_REFERENCE_INVALID")
         return self.read_file(digest, size)
 
+    def read_json(self, name: str, limit: int) -> object:
+        """Read bounded control JSON with duplicate and nonfinite fields rejected."""
+        return _json(self.read_file(name, limit))
+
 
 def inspect_candidate(
     baseline_directory: Path, candidate_directory: Path, policy_directory: Path

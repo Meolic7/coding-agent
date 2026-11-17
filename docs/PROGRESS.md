@@ -8,7 +8,7 @@
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
 | M2 恢复与审批 | PARTIAL：UNKNOWN、reconcile/resume、通用审批、独立取消请求与当前控制者协调；工具 ASK/恢复决策待补齐 | 离线恢复/审批/取消 PASS；真实 REC01/CAN01 受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时模型入口、持久化 token/费用预算、local10、DockerGrader、候选来源绑定；trial 编排/汇总待补齐 | 489 项离线验证 PASS；真实服务/评分与 Windows NOT_RUN |
-| M4 上下文与记忆 | PARTIAL：none/recent_only、完整轮次边界、估算阈值和视图审计；模型摘要/项目记忆待实现 | 离线视图与取消 PASS；真实质量/成本影响 NOT_RUN |
+| M4 上下文与记忆 | PARTIAL：none/recent_only、视图审计、显式命令记忆及失效管理；模型摘要/记忆检索待实现 | 离线视图/记忆 PASS；真实质量/成本影响 NOT_RUN |
 | M5 Windows/apply | NOT_STARTED | NOT_RUN |
 
 ## 已实现
@@ -63,9 +63,9 @@ wheel hash 见 [image-build.json](../docker/image-build.json)。
 控制的环境补真实 Docker F01/F04、超时、输出和隔离验收。无需因这一已知阻塞迁移整个开发。
 
 M3 的实时入口预算、独立 grader、十项夹具与来源绑定已实现，后续补 trial 编排/汇总；
-完整工具 ASK/恢复决策、M4 压缩/记忆、M5 Windows/apply 仍待实现。
+完整工具 ASK/恢复决策、M4 模型摘要/记忆检索、M5 Windows/apply 仍待实现。
 Windows 离线 CI 仅已配置，完整 Windows/Docker Desktop 保持 NOT_RUN_PLATFORM。
-数据库当前 schema=3，事务升级既有 schema=1/2；未知版本或缺失迁移链拒绝打开。
+数据库当前 schema=4，事务升级既有 schema=1/2/3；未知版本或缺失迁移链拒绝打开。
 
 ## 本轮安装包与入口复核
 
@@ -316,3 +316,30 @@ wheel/sdist 与执行镜像重建通过。独立安装 wheel 后，在仓库外�
 验证近期视图，结果 SIMULATED_NOT_GRADED：完整消息 8 条、最后请求 3 条，视图事件四次，
 最后丢弃早期消息 4 条。没有目标代码执行、模型 API 请求或真实质量/成本成绩。
 image-build.json 已记录新镜像与 wheel hash，附件原文保持不变。
+
+## M4：有来源的命令记忆与文件失效管理
+
+新增 observed_test_command 契约、确定性准入、项目作用域与 memory CLI 的登记/查看/检查/
+禁用/删除。来源必须是已完成 Docker Agent 的成功 pytest attempt，核对动作/策略/执行
+身份与唯一有序的准备/执行/导出事件，后续修改工具使该 attempt 无法绑定最终源码。
+完整 snapshot/changes 的原始和新 blob、增删改语义、清单 hash/碰撞/限额重新检查。
+不保存输出、源码内容、凭据或 grader/reference/隐藏测试信息，不自动执行或注入模型。
+
+记忆从 UNCHECKED 开始；显式 check 对安全导入范围内的全部文件 hash/大小/可执行位比较，
+产生 MATCHING/POSSIBLY_STALE；无法完整读取时标 UNKNOWN，撤销旧匹配观察并退出 6。
+禁用状态与文件有效性独立，重复登记不启用/覆盖旧项。删除保留最小审计和原始来源执行。
+SQL schema 4 的变更和事件原子提交，schema 1/2/3 事务迁移不改写旧 JSON。
+
+新增 36 项离线验证，完整 **548 passed / 8 deselected**；Ruff、格式和 mypy（63 源文件）
+通过，Linux 无 skip。覆盖跨项目读写拒绝、重复登记/禁用、文件新增/删除/修改/模式变化、
+未知扫描、来源篡改、重算 hash 的替换导出、CLI 退出码、迁移和事件失败回滚。
+这些执行证据为明确的合成记录，没有宿主运行项目代码或真实容器测试。
+
+wheel/sdist 与执行镜像重建通过；安装 wheel 后，从仓库外验证完整 CLI 生命周期：
+UNCHECKED → MATCHING → POSSIBLY_STALE → disabled → deleted，schema=[1,2,3,4]，
+模型请求和目标代码执行均为 0；结果明确为 SYNTHETIC_EVIDENCE_NOT_DOCKER_ACCEPTANCE。
+实际 daemon 预检再次退出 4，内存/PID/CPU 三项限制仍不可用；镜像 AVAILABLE/protocol=1，
+新的 image ID/wheel hash 见 image-build.json。真实 Docker/Windows/付费模型均未运行。
+
+详见 [MEMORY](MEMORY.md)。M4 仍为部分实现：构建/结构/约束/失败经验记忆、预算内检索与
+结构化模型摘要待补齐；M3 trial 编排/汇总、工具 ASK/恢复决策及 M5 仍待后续开发。

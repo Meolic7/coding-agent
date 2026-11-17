@@ -9,6 +9,7 @@ from decimal import Decimal, localcontext
 from pathlib import Path
 
 from coding_harness.contracts.errors import ApprovalRejected, CancellationRequested, HarnessError
+from coding_harness.contracts.memory import ProjectMemory
 from coding_harness.contracts.types import (
     Approval,
     ApprovalBinding,
@@ -58,6 +59,14 @@ CREATE TABLE model_requests(
     model_turn_id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs, data TEXT NOT NULL);
 CREATE INDEX model_requests_run ON model_requests(run_id);
 """
+_MEMORY_SCHEMA = """
+CREATE TABLE memories(
+    memory_id TEXT PRIMARY KEY, project_id TEXT NOT NULL,
+    source_run_id TEXT NOT NULL REFERENCES runs(run_id),
+    source_attempt_id TEXT NOT NULL REFERENCES tool_attempts(attempt_id), data TEXT NOT NULL,
+    UNIQUE(project_id, source_run_id, source_attempt_id));
+CREATE INDEX memories_project ON memories(project_id);
+"""
 _TERMINAL = {
     RunStatus.COMPLETED,
     RunStatus.FAILED,
@@ -80,7 +89,7 @@ class SQLiteStore:
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
                 versions = self._schema_versions()
-                for version in (1, 2, 3):
+                for version in (1, 2, 3, 4):
                     if version not in versions:
                         self._apply_migration(version)
                         self.db.execute(
@@ -103,12 +112,12 @@ class SQLiteStore:
             if exists
             else []
         )
-        if versions not in ([], [1], [1, 2], [1, 2, 3]):
+        if versions not in ([], [1], [1, 2], [1, 2, 3], [1, 2, 3, 4]):
             raise ValueError("Unsupported state schema version or migration chain")
         return versions
 
     def _apply_migration(self, version: int) -> None:
-        script = {1: _SCHEMA, 2: _APPROVAL_SCHEMA, 3: _MODEL_SCHEMA}[version]
+        script = {1: _SCHEMA, 2: _APPROVAL_SCHEMA, 3: _MODEL_SCHEMA, 4: _MEMORY_SCHEMA}[version]
         # executescript implicitly commits; execute fixed statements inside our transaction.
         for statement in script.split(";"):
             if statement.strip():
@@ -159,6 +168,14 @@ class SQLiteStore:
                 ),
             )
 
+    def read_session(self, session_id: str) -> Session:
+        row = self.db.execute(
+            "SELECT data FROM sessions WHERE session_id=?", (session_id,)
+        ).fetchone()
+        if row is None:
+            raise KeyError(session_id)
+        return Session.model_validate_json(row[0])
+
     def create_run(self, run: Run) -> None:
         with self.transaction():
             self.db.execute(
@@ -185,6 +202,138 @@ class SQLiteStore:
                 run.run_id,
             ),
         )
+
+    def memories(self, project_id: str) -> list[ProjectMemory]:
+        return [
+            ProjectMemory.model_validate_json(row[0])
+            for row in self.db.execute(
+                "SELECT data FROM memories WHERE project_id=? ORDER BY memory_id", (project_id,)
+            )
+        ]
+
+    def read_memory(self, project_id: str, memory_id: str) -> ProjectMemory:
+        row = self.db.execute(
+            "SELECT data FROM memories WHERE project_id=? AND memory_id=?", (project_id, memory_id)
+        ).fetchone()
+        if row is None:
+            raise KeyError(memory_id)
+        return ProjectMemory.model_validate_json(row[0])
+
+    def create_memory(self, memory: ProjectMemory) -> ProjectMemory:
+        with self.transaction():
+            run = self.read_run(memory.source_run_id)
+            session = self.read_session(run.session_id)
+            if (
+                run.status != RunStatus.COMPLETED
+                or run.execution_mode != "docker"
+                or run.purpose != "agent"
+                or session.project_id != memory.project_id
+                or self._attempt(memory.source_attempt_id).run_id != run.run_id
+            ):
+                raise ValueError("Memory source binding mismatch")
+            existing = self.db.execute(
+                "SELECT data FROM memories WHERE project_id=? "
+                "AND source_run_id=? AND source_attempt_id=?",
+                (memory.project_id, memory.source_run_id, memory.source_attempt_id),
+            ).fetchone()
+            if existing is not None:
+                previous = ProjectMemory.model_validate_json(existing[0])
+                if previous.source_evidence_hash != memory.source_evidence_hash:
+                    raise ValueError("Memory source evidence changed")
+                return previous  # Idempotency must preserve disabled and stale states.
+            self.db.execute(
+                "INSERT INTO memories VALUES(?,?,?,?,?)",
+                (
+                    memory.memory_id,
+                    memory.project_id,
+                    memory.source_run_id,
+                    memory.source_attempt_id,
+                    memory.model_dump_json(),
+                ),
+            )
+            self._event(
+                run.run_id,
+                "memory.created",
+                {
+                    "memory_id": memory.memory_id,
+                    "project_id": memory.project_id,
+                    "source_evidence_hash": memory.source_evidence_hash,
+                    "trust_level": memory.trust_level,
+                },
+            )
+            return memory
+
+    def disable_memory(self, project_id: str, memory_id: str) -> ProjectMemory:
+        with self.transaction():
+            memory = self.read_memory(project_id, memory_id)
+            if not memory.disabled:
+                memory = memory.model_copy(update={"disabled": True})
+                self.db.execute(
+                    "UPDATE memories SET data=? WHERE memory_id=?",
+                    (
+                        memory.model_dump_json(),
+                        memory_id,
+                    ),
+                )
+                self._event(memory.source_run_id, "memory.disabled", {"memory_id": memory_id})
+            return memory
+
+    def check_memory(
+        self, project_id: str, memory_id: str, current_manifest_hash: str | None
+    ) -> ProjectMemory:
+        with self.transaction():
+            memory = self.read_memory(project_id, memory_id)
+            validity = (
+                "UNKNOWN"
+                if current_manifest_hash is None
+                else "MATCHING"
+                if current_manifest_hash == memory.source_manifest_hash
+                else "POSSIBLY_STALE"
+            )
+            memory = ProjectMemory.model_validate(
+                {
+                    **memory.model_dump(),
+                    "validity": validity,
+                    "checked_at": utc_now(),
+                    "checked_manifest_hash": current_manifest_hash,
+                    "check_reason": "PROJECT_CHECK_UNAVAILABLE"
+                    if current_manifest_hash is None
+                    else "FILES_MATCH_SOURCE"
+                    if validity == "MATCHING"
+                    else "PROJECT_FILES_CHANGED",
+                }
+            )
+            self.db.execute(
+                "UPDATE memories SET data=? WHERE memory_id=?",
+                (
+                    memory.model_dump_json(),
+                    memory_id,
+                ),
+            )
+            self._event(
+                memory.source_run_id,
+                "memory.checked",
+                {
+                    "memory_id": memory_id,
+                    "validity": memory.validity,
+                    "checked_manifest_hash": current_manifest_hash,
+                    "reason": memory.check_reason,
+                },
+            )
+            return memory
+
+    def delete_memory(self, project_id: str, memory_id: str) -> None:
+        with self.transaction():
+            memory = self.read_memory(project_id, memory_id)
+            self.db.execute("DELETE FROM memories WHERE memory_id=?", (memory_id,))
+            self._event(
+                memory.source_run_id,
+                "memory.deleted",
+                {
+                    "memory_id": memory_id,
+                    "source_evidence_hash": memory.source_evidence_hash,
+                },
+            )
 
     def transition(self, run_id: str, status: RunStatus, **updates: object) -> Run:
         with self.transaction():

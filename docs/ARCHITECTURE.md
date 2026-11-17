@@ -12,7 +12,7 @@ Docker、供应商 SDK、Rich、Typer 或文件锁实现。
 | context | 完整/近期完整轮次视图、全历史配对检查、输入估算与预算事件；模型摘要/记忆待实现 |
 | tools | 五种工具 schema、路径规范化、统一 Gateway |
 | policy | workspace / readonly ALLOW/DENY；通用 ASK 审批的参数/候选/基线/revision/有效期与一次性绑定 |
-| state | SQLite schema 3：会话、run、消息、usage、模型预算账本、attempt/执行身份、审批、事件、锁和有界 artifacts |
+| state | SQLite schema 4：会话、run、消息、usage、模型预算账本、attempt/执行身份、审批、项目记忆、事件、锁和有界 artifacts |
 | testing | InMemoryRunner；仅测试与显式 simulated 演示使用 |
 | evaluation | 独立基线/候选校验、local10、DockerGrader、JUnit 与原始/参考/空候选验证；真实执行待验证 |
 | runtime | DockerRunner、worker、任务卷、有界传输、快照/归档、监测、finalizer、DockerReconciler |
@@ -63,7 +63,7 @@ call ID 与供应商 ID 独立。核心收集器在失败/取消/超时中保留
 实时组装通过 ModelBudget 协议提供预留；start_model 同一事务占用 token/费用并写开始意图，
 有效响应结算与消息/usage/审计同一事务提交。未知用量和中断保留预留，工具前复查总额。
 价格按模型与 UTC 有效日期绑定、精确 Decimal 计价，不采用永久硬编码价格。
-schema 1/2 事务升级到 3，保留旧 JSON。没有模型/服务自动 fallback。
+schema 1/2/3 事务升级到 4，保留旧 JSON。没有模型/服务自动 fallback。
 
 评测准备从明确选择的原始快照、冻结候选导出和独立可信策略读取字节。校验基线与 ChangeSet
 身份/完整性、每个原始/新 blob、操作语义、文件范围与体积，生成不可变评分输入。

@@ -4,7 +4,7 @@ import sqlite3
 import pytest
 
 from coding_harness.contracts.types import Run, Session, content_hash, new_id, utc_now
-from coding_harness.state.sqlite import _APPROVAL_SCHEMA, _SCHEMA, SQLiteStore
+from coding_harness.state.sqlite import _APPROVAL_SCHEMA, _MODEL_SCHEMA, _SCHEMA, SQLiteStore
 
 pytestmark = pytest.mark.unit
 
@@ -52,7 +52,7 @@ def test_version_one_upgrade_preserves_existing_json_and_history(tmp_path):
         assert store.approvals(legacy.run_id) == []
         assert store.db.execute(
             "SELECT version FROM schema_migrations ORDER BY version"
-        ).fetchall() == [(1,), (2,), (3,)]
+        ).fetchall() == [(1,), (2,), (3,), (4,)]
     finally:
         store.close()
     reopened = SQLiteStore(path)
@@ -134,5 +134,36 @@ def test_version_two_upgrade_is_atomic_and_preserves_legacy_run(tmp_path, monkey
     try:
         assert store.read_run(run.run_id) == run
         assert store.model_requests(run.run_id) == []
+    finally:
+        store.close()
+
+
+def test_version_three_memory_migration_rolls_back_and_preserves_source_json(tmp_path, monkeypatch):
+    path = tmp_path / "version-three.sqlite3"
+    run = version_one(path)
+    with sqlite3.connect(path) as db:
+        db.executescript(_APPROVAL_SCHEMA + _MODEL_SCHEMA)
+        db.executemany("INSERT INTO schema_migrations VALUES(?, ?)", [(2, "legacy"), (3, "legacy")])
+        before = db.execute("SELECT data FROM runs").fetchone()[0]
+    original = SQLiteStore._apply_migration
+
+    def fail_after_create(self, version):
+        original(self, version)
+        if version == 4:
+            raise sqlite3.OperationalError("injected memory migration failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SQLiteStore, "_apply_migration", fail_after_create)
+        with pytest.raises(sqlite3.OperationalError):
+            SQLiteStore(path)
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT version FROM schema_migrations").fetchall() == [(1,), (2,), (3,)]
+        assert db.execute("SELECT name FROM sqlite_master WHERE name='memories'").fetchall() == []
+        assert db.execute("SELECT data FROM runs").fetchone()[0] == before
+    store = SQLiteStore(path)
+    try:
+        assert store.read_run(run.run_id) == run
+        assert store.memories(content_hash("legacy-project")) == []
+        assert store.db.execute("SELECT data FROM runs").fetchone()[0] == before
     finally:
         store.close()
