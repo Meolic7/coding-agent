@@ -24,6 +24,10 @@ from coding_harness.applying.review import review_in_worker
 from coding_harness.applying.rollback import prepare_rollback
 from coding_harness.applying.rollback_cancel import cancel_rollback
 from coding_harness.applying.rollback_execute import rollback_in_worker
+from coding_harness.applying.rollback_recovery import (
+    RollbackRecoveryRejected,
+    rollback_recovery_in_worker,
+)
 from coding_harness.bootstrap import (
     DemoScenario,
     build_approval_continuation,
@@ -1185,6 +1189,49 @@ def resume(
     finally:
         if store is not None:
             store.close()
+
+
+@app.command(name="review-rollback-recovery")
+def review_rollback_recovery_command(
+    ctx: typer.Context,
+    rollback_id: str,
+    project: Annotated[
+        Path,
+        typer.Option(help="Original project; current and both retained versions are read only."),
+    ],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Review settled rollback journals and all original paths; never resumes or restores."""
+    settings = options(ctx)
+    if not (settings.state_dir / "state.sqlite3").is_file():
+        output(
+            {"status": "INVALID_INPUT", "error_code": "ROLLBACK_OPERATION_NOT_FOUND"},
+            as_json=as_json,
+        )
+        raise typer.Exit(2)
+    try:
+        review = asyncio.run(rollback_recovery_in_worker(settings.state_dir, rollback_id, project))
+        output(
+            {"review": review.model_dump(mode="json"), "observation_hash": review.observation_hash},
+            as_json=as_json,
+        )
+        if review.status == "REQUIRES_ATTENTION":
+            raise typer.Exit(6)
+    except RollbackRecoveryRejected as exc:
+        code = str(exc)
+        output({"status": "ROLLBACK_RECOVERY_REVIEW_REJECTED", "error_code": code}, as_json=as_json)
+        raise typer.Exit(
+            2
+            if code in {"ROLLBACK_OPERATION_NOT_FOUND", "ROLLBACK_OPERATION_ID_INVALID"}
+            else 4
+            if code.endswith("UNSUPPORTED")
+            else 6
+        ) from None
+    except KeyboardInterrupt:
+        output(
+            {"status": "ROLLBACK_RECOVERY_REVIEW_INTERRUPTED", "files_written": 0}, as_json=as_json
+        )
+        raise typer.Exit(130) from None
 
 
 @app.command(name="cancel-rollback")

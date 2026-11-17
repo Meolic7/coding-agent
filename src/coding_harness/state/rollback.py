@@ -15,7 +15,7 @@ from coding_harness.contracts.rollback import (
     RollbackOperationView,
     RollbackPlan,
 )
-from coding_harness.contracts.types import Approval, Decision, new_id, utc_now
+from coding_harness.contracts.types import Approval, Decision, content_hash, new_id, utc_now
 from coding_harness.policy.approvals import ApprovalService
 from coding_harness.state.apply import ApplyOperations
 from coding_harness.state.sqlite import SQLiteStore
@@ -133,6 +133,27 @@ class RollbackOperations:
                 raise RollbackRejected("ROLLBACK_OPERATION_AUDIT_MISMATCH")
             self._validate_lifecycle(operation, events)
             return operation
+
+    def evidence(
+        self, rollback_id: str
+    ) -> tuple[RollbackOperation, list[RollbackFileProgress], str]:
+        with self.store.snapshot():
+            operation = self.record(rollback_id)
+            journal = self.journal(operation)
+            events = self.store.db.execute(
+                "SELECT seq, kind, data FROM rollback_events WHERE rollback_id=? ORDER BY seq",
+                (rollback_id,),
+            ).fetchall()
+            evidence = {
+                "operation": operation.model_dump(mode="json"),
+                "approval": self._approval(operation).model_dump(mode="json"),
+                "events": events,
+            }
+            return (
+                operation,
+                journal,
+                content_hash(json.dumps(evidence, sort_keys=True, separators=(",", ":"))),
+            )
 
     def _validate_lifecycle(
         self, operation: RollbackOperation, events: list[tuple[int, str, str]]

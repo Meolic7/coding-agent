@@ -1,7 +1,8 @@
 # 审查、审批与 Linux 回写（M5 部分实现）
 
-当前提供 POSIX 的只读审查/方案准备，以及 Linux 上显式审批后的普通文本回写、实际旧版本
-保留和逐文件日志。部分应用的显式恢复/回滚、备份清理及 Windows 安全适配仍待实现。
+当前提供 POSIX 的只读审查/方案准备，以及 Linux 上显式审批后的文本回写、独立回滚、
+各自取消与恢复核对，保留原/被替换版本和逐文件日志。未决恢复/续写、版本清理及 Windows
+安全适配仍待实现。
 
 ```sh
 harness --state-dir /CONTROL review-apply RUN_ID --project /ORIGINAL/PROJECT --json
@@ -288,6 +289,43 @@ cancel-rollback 退出 130 为已确认取消，6 为待协调/需恢复/停止�
 终结，2 为缺失/错误 ID。数据库失败不确认取消。标志、请求事件与开始/结束顺序相互校验，
 停止请求之后新增文件意图的伪造日志拒绝。记录/审计/审批的组合读取使用同一短快照。
 schema 仍为 7，旧记录缺省 cancel_requested=false，身份与批准 hash 保持兼容。
+
+## 回滚后的只读恢复核对
+
+```sh
+harness --state-dir /CONTROL review-rollback-recovery ROLLBACK_ID --project /ORIGINAL/PROJECT --json
+```
+
+仅接受已终结的 ROLLED_BACK、ROLLBACK_CANCELLED、ROLLBACK_CONFLICT 或 ROLLBACK_INCOMPLETE。
+未终结操作拒绝且不读取项目；先通过既有停止/协调入口处理控制者，核对入口本身不接管
+写入锁、不迁移数据库或补写日志。必须显式指定原项目，验证项目根与准备时记录的父身份。
+
+报告覆盖原回写完整范围，分别展示未选择路径、未派发回滚、未决意图、已记录恢复结果。
+逐个观察当前文件、原 apply 备份与 rollback 保留槽的内容/普通权限/版本；私有路径从
+已核对方案和序号计算，逐层 no-follow、owner/0700/同设备检查。未派发动作也检查其计算
+槽位应为空，发现未记日志的暂存或版本文件时报告偏离。未选择原路径仍须保持原观察版本。
+原备份或被替换候选收到迟到编辑，分别显示；链接、硬链接、特殊文件、身份替换和读取
+竞争拒绝，不输出文件正文或原始系统异常。
+
+回滚槽的 EXPECTED_CANDIDATE 表示当前内容/普通权限匹配方案。旧日志未保存该槽的历史
+inode/完成后版本，因此不把它当作同一历史文件始终未变的证明；此次观察记录当前版本 hash，
+后续执行仍须重新核对。
+
+即使当前内容已为恢复结果，缺少结果日志的 INTENT 仍为 UNRESOLVED_INTENT。
+recorded_files_written 沿用原记录（未知保持 null），confirmed_file_results 单独统计已有
+RESTORED 日志，不由文件观察补齐总数量。历史 ROLLED_BACK 后的文件偏离只作为新发现，
+不重标原操作。原/回滚控制与审批/审计在同一 SQL 快照读取，文件观察后重开快照核对组合
+证据 hash；读取期间变化拒绝。原回写控制已与方案不匹配时报告 source_control_matches_plan=false
+及 REQUIRES_ATTENTION，不伪造原证据仍有效。
+
+固定可信 -I 读取进程 30 秒/1 MiB/最多 100 项，不执行项目代码、初始化 native 写入或调用
+Docker。来源冻结 blobs 不要求仍存在；本命令只核对控制记录和实际版本，不重新证明候选
+完整来源或独立评分。逐文件观察不是全项目原子快照，observation_hash 仅标识此次观察；
+continuation_authorized=false、files_written=0，未来续写仍需独立方案/批准与新观察。
+
+退出 0 表示观察完成且未发现上述偏离，6 为未完成/未知/偏离或核对失败，4 为平台不支持，
+2 为缺失/错误 ID。中断回收可信读取进程并退出 130，原文件和日志不变。实际续写、未决
+效果的人工决策与保留版本清理仍待实现，Windows 和真实 Docker 链路继续单独待验证。
 
 ## 验证边界
 

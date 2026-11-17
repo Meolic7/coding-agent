@@ -528,3 +528,25 @@ cancel-rollback 使用独立 rollback ID，先保存 cancel_requested/唯一 loc
 确认取消退出 130，待协调/需恢复为 6。控制者中断先回收再协调的既有路径尊重停止意图，
 但未决日志继续未知。未执行方案可另备新请求；已有部分恢复的停止还需后续续写/恢复入口，
 本次不自动续写、撤销恢复效果或清理版本。Windows 和真实 Docker 验收保持待验证。
+
+## 2026-11-17：回滚恢复核对区分日志事实、当前结果与两套版本
+
+新增 review-rollback-recovery，显式绑定 rollback ID 与原项目，只接受已终结操作。原回滚
+记录/审批/审计及原 apply 控制证据同一只读快照获取，文件读取后重新核对组合 hash；中途
+控制变化拒绝。原 apply 控制已偏离方案时单独报告不匹配，不重写历史回滚结果或伪造来源。
+共享 RollbackOperations.evidence 提供规范化控制 hash，不新增 SQL 迁移或修改旧身份语义。
+
+覆盖原回写完整范围，分别展示未选择路径、未派发回滚、未决意图、已记录恢复结果。
+逐个观察当前文件、原 apply 备份与 rollback 保留槽，比较内容/普通权限/版本；私有路径
+按方案/序号计算，逐层 no-follow、owner/0700/同设备检查。未派发动作的计算槽位也须为空，
+未记日志的暂存/版本报告偏离。未选择路径须保持原观察版本，两套保留版本迟到编辑各自可见。
+
+INTENT 永远保持未决，字节看似已恢复不能补写 RESTORED。recorded_files_written 沿用
+原记录，confirmed_file_results 单独数已有日志，两者不能用文件观察相互补齐。历史
+ROLLED_BACK 后的偏离只改变此次报告。原 blobs 可缺失，此入口不重新证明完整候选来源或
+独立评分；观察 hash 非写入批准，也不是全项目原子快照。
+
+固定 -I 可信读取进程 30 秒/1 MiB/100 项，不初始化 native 或访问 Docker，不创建操作锁
+文件或改写 SQL 控制/审批/日志；files_written=0、continuation_authorized=false。实际续写须另备
+方案、批准和新观察，未决效果的显式决策与版本清理继续待实现。schema 保持 7，旧 JSON、
+工具协议、模型配置和 Docker 边界保持原样，真实 Docker/Windows/模型验收待验证。

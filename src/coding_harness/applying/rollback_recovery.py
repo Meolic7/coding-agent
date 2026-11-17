@@ -1,0 +1,298 @@
+"""Bounded rollback observations; never confirms unknown effects or dispatches files."""
+
+import argparse
+import asyncio
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+from coding_harness.applying.filesystem import observe, open_parent
+from coding_harness.applying.project import ApplyReviewRejected, ProjectReader, identity
+from coding_harness.applying.recovery import observed_file
+from coding_harness.applying.rollback_files import open_retained
+from coding_harness.contracts.apply_recovery import ApplyRecoveryEntry
+from coding_harness.contracts.errors import ApprovalRejected
+from coding_harness.contracts.rollback import RollbackFileProgress, RollbackOperation
+from coding_harness.contracts.rollback_recovery import RollbackRecoveryEntry, RollbackRecoveryReview
+from coding_harness.contracts.types import content_hash, utc_now
+from coding_harness.evaluation.files import EvaluationDirectory
+from coding_harness.runtime.docker_client import BoundedProcess
+from coding_harness.state.apply import ApplyOperationRejected, ApplyOperations
+from coding_harness.state.rollback import RollbackOperations, RollbackRejected
+from coding_harness.state.sqlite import SQLiteStore
+
+OUTPUT_LIMIT = 1024 * 1024
+TIMEOUT_SECONDS = 30
+
+
+class RollbackRecoveryRejected(ValueError):
+    """Fixed diagnostics; never include file bytes or raw operating-system exceptions."""
+
+
+def read_control(
+    state: Path, rollback_id: str
+) -> tuple[RollbackOperation, list[RollbackFileProgress], str, bool]:
+    store = SQLiteStore.read_only(state / "state.sqlite3")
+    try:
+        operation, journal, rollback_hash = RollbackOperations(store).evidence(rollback_id)
+        source, _, source_hash = ApplyOperations(store).evidence(operation.plan.source.operation_id)
+        matches = (
+            source == operation.plan.source
+            and source_hash == operation.plan.review.control_evidence_hash
+        )
+        digest = content_hash(
+            json.dumps(
+                {"rollback": rollback_hash, "source": source_hash},
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+        )
+        return operation, journal, digest, matches
+    finally:
+        store.close()
+
+
+def inspect_entry(
+    root: EvaluationDirectory,
+    operation: RollbackOperation,
+    entry: ApplyRecoveryEntry,
+    rollback_index: int | None,
+    record: RollbackFileProgress | None,
+) -> RollbackRecoveryEntry:
+    assert root.descriptor is not None
+    source = operation.plan.source
+    ProjectReader(root).read(entry.path)
+    with open_parent(
+        root.descriptor,
+        Path(source.plan.project_root_ref),
+        source.plan.project_identity_hash,
+        entry.path,
+    ) as parent:
+        parent_hash = content_hash(json.dumps(identity(os.fstat(parent.descriptor))))
+        if parent_hash != entry.parent_identity_hash:
+            raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_PARENT_IDENTITY_CHANGED")
+        current = observe(parent.descriptor, parent.leaf)
+        original = None
+        if entry.retained_path is not None:
+            if entry.retained_path != source.slot_path(entry.index):
+                raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_ORIGINAL_REFERENCE_INVALID")
+            with open_retained(parent, source.operation_id, entry.index) as retained:
+                original = observed_file(retained.read()[0])
+        original_matches = original == entry.retained if entry.retained_path is not None else None
+        counter = None
+        counter_path = None
+        counter_state = "NOT_REFERENCED"
+        if rollback_index is None:
+            current_state = "UNCHANGED" if observed_file(current) == entry.current else "OTHER"
+            assessment = (
+                "UNCHANGED_UNSELECTED"
+                if current_state == "UNCHANGED" and original_matches is not False
+                else "DIVERGED"
+            )
+            journal_state = "NOT_SELECTED"
+        else:
+            change = operation.plan.changes[rollback_index]
+            counter_path = operation.slot_path(rollback_index)
+            with open_retained(parent, operation.rollback_id, rollback_index) as retained:
+                counter = observed_file(retained.read()[0])
+            before = (change.expected.content_hash, change.expected.mode)
+            desired = (change.restore_hash, change.restore_mode)
+            actual = (current.digest, current.mode)
+            current_state = (
+                "RESTORED"
+                if actual == desired
+                else "BEFORE_ROLLBACK"
+                if actual == before
+                else "OTHER"
+            )
+            counter_actual = (counter.content_hash, counter.mode)
+            counter_state = (
+                "MISSING"
+                if counter.content_hash is None
+                else "EXPECTED_CANDIDATE"
+                if counter_actual == before
+                else "RESTORE_STAGING"
+                if counter_actual == desired
+                else "OTHER"
+            )
+            journal_state = record.state if record else "NOT_DISPATCHED"
+            if journal_state == "INTENT":
+                assessment = "UNRESOLVED_INTENT"
+            elif record is None:
+                assessment = (
+                    "NOT_DISPATCHED"
+                    if observed_file(current) == change.expected
+                    and counter.content_hash is None
+                    and original_matches is True
+                    else "DIVERGED"
+                )
+            else:
+                expected_counter = (
+                    "MISSING" if change.expected.content_hash is None else "EXPECTED_CANDIDATE"
+                )
+                assessment = (
+                    "RECORDED_RESTORE_OBSERVED"
+                    if current_state == "RESTORED"
+                    and counter_state == expected_counter
+                    and original_matches is True
+                    else "DIVERGED"
+                )
+        if observe(parent.descriptor, parent.leaf) != current:
+            raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_FILE_CHANGED_DURING_REVIEW")
+        parent.verify()
+        return RollbackRecoveryEntry.model_validate(
+            {
+                "source_index": entry.index,
+                "path": entry.path,
+                "rollback_index": rollback_index,
+                "journal_state": journal_state,
+                "parent_identity_hash": parent_hash,
+                "current": observed_file(current),
+                "current_state": current_state,
+                "original_path": entry.retained_path,
+                "original": original,
+                "original_matches_plan": original_matches,
+                "counter_path": counter_path,
+                "counter": counter,
+                "counter_state": counter_state,
+                "assessment": assessment,
+            }
+        )
+
+
+def inspect_rollback_recovery(
+    state: Path, rollback_id: str, project: Path
+) -> RollbackRecoveryReview:
+    state, project = state.absolute(), project.absolute()
+    if ".." in state.parts or ".." in project.parts:
+        raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_DIRECTORY_INVALID")
+    if state.is_relative_to(project) or project.is_relative_to(state):
+        raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_CONTROL_OVERLAP")
+    if sys.platform != "linux":
+        raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_SECURE_READ_UNSUPPORTED")
+    operation, journal, control_hash, source_matches = read_control(state, rollback_id)
+    plan = operation.plan.source.plan
+    if str(project) != plan.project_root_ref or content_hash(str(project)) != plan.project_id:
+        raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_PROJECT_MISMATCH")
+    if operation.status not in {
+        "ROLLED_BACK",
+        "ROLLBACK_CONFLICT",
+        "ROLLBACK_INCOMPLETE",
+        "ROLLBACK_CANCELLED",
+    }:
+        raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_OPERATION_NOT_SETTLED")
+    selected = {change.source_index: index for index, change in enumerate(operation.plan.changes)}
+    with EvaluationDirectory(project) as root:
+        assert root.descriptor is not None
+        root_hash = content_hash(json.dumps(identity(os.fstat(root.descriptor))))
+        if root_hash != plan.project_identity_hash:
+            raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_PROJECT_IDENTITY_CHANGED")
+        entries = []
+        for entry in operation.plan.review.entries:
+            index = selected.get(entry.index)
+            record = journal[index] if index is not None and index < len(journal) else None
+            entries.append(inspect_entry(root, operation, entry, index, record))
+        with EvaluationDirectory(project) as reopened:
+            assert reopened.descriptor is not None
+            if identity(os.fstat(root.descriptor)) != identity(os.fstat(reopened.descriptor)):
+                raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_PROJECT_IDENTITY_CHANGED")
+    if read_control(state, rollback_id)[2] != control_hash:
+        raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_CONTROL_CHANGED_DURING_REVIEW")
+    return RollbackRecoveryReview.model_validate(
+        {
+            "rollback_id": rollback_id,
+            "rollback_identity_hash": operation.identity_hash,
+            "rollback_plan_hash": operation.plan.plan_hash,
+            "project_id": plan.project_id,
+            "project_identity_hash": root_hash,
+            "control_evidence_hash": control_hash,
+            "source_control_matches_plan": source_matches,
+            "operation_status": operation.status,
+            "recorded_files_written": operation.files_written,
+            "confirmed_file_results": sum(record.state == "RESTORED" for record in journal),
+            "observed_at": utc_now(),
+            "status": "REQUIRES_ATTENTION"
+            if not source_matches
+            or operation.status == "ROLLBACK_INCOMPLETE"
+            or any(e.assessment in {"DIVERGED", "UNRESOLVED_INTENT"} for e in entries)
+            else "REVIEWED_NOT_AUTHORIZED",
+            "entries": entries,
+        }
+    )
+
+
+async def rollback_recovery_in_worker(
+    state: Path, rollback_id: str, project: Path
+) -> RollbackRecoveryReview:
+    try:
+        state, project = await asyncio.to_thread(lambda: (state.absolute(), project.absolute()))
+        result = await BoundedProcess(sys.executable).call(
+            [
+                "-I",
+                "-m",
+                "coding_harness.applying.rollback_recovery",
+                str(state),
+                rollback_id,
+                str(project),
+            ],
+            timeout_seconds=TIMEOUT_SECONDS,
+            limit=OUTPUT_LIMIT,
+        )
+        if result.truncated or result.stderr:
+            raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_WORKER_UNAVAILABLE")
+        payload = json.loads(result.stdout)
+        if result.returncode:
+            code = payload.get("error_code")
+            if isinstance(code, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,127}", code):
+                raise RollbackRecoveryRejected(code)
+            raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_WORKER_UNAVAILABLE")
+        review = RollbackRecoveryReview.model_validate_json(json.dumps(payload["review"]))
+        if (
+            review.rollback_id != rollback_id
+            or review.project_id != content_hash(str(project))
+            or payload["observation_hash"] != review.observation_hash
+        ):
+            raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_WORKER_BINDING_MISMATCH")
+        return review
+    except RollbackRecoveryRejected:
+        raise
+    except Exception:
+        raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_WORKER_UNAVAILABLE") from None
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("state", type=Path)
+    parser.add_argument("rollback_id")
+    parser.add_argument("project", type=Path)
+    args = parser.parse_args()
+    try:
+        review = inspect_rollback_recovery(args.state, args.rollback_id, args.project)
+        payload = json.dumps(
+            {"review": review.model_dump(mode="json"), "observation_hash": review.observation_hash},
+            ensure_ascii=True,
+        )
+        if len(payload.encode()) > OUTPUT_LIMIT:
+            raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_OUTPUT_LIMIT")
+        print(payload)
+        return 0
+    except (
+        RollbackRecoveryRejected,
+        RollbackRejected,
+        ApplyOperationRejected,
+        ApplyReviewRejected,
+        ApprovalRejected,
+    ) as exc:
+        code = str(exc)
+    except KeyError:
+        code = "ROLLBACK_OPERATION_NOT_FOUND"
+    except Exception:
+        code = "ROLLBACK_RECOVERY_INPUT_UNAVAILABLE"
+    print(json.dumps({"status": "ROLLBACK_RECOVERY_REVIEW_REJECTED", "error_code": code}))
+    return 6
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

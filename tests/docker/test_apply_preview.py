@@ -13,6 +13,7 @@ from coding_harness.applying.review import review_in_worker
 from coding_harness.applying.rollback import prepare_rollback
 from coding_harness.applying.rollback_cancel import cancel_rollback
 from coding_harness.applying.rollback_execute import rollback_in_worker
+from coding_harness.applying.rollback_recovery import rollback_recovery_in_worker
 from coding_harness.bootstrap import _tool, build_docker_run
 from coding_harness.config import Config, SandboxConfig
 from coding_harness.contracts.types import (
@@ -131,6 +132,18 @@ async def test_real_export_is_reviewable_and_subsequent_host_edits_are_conflicts
         restored = await rollback_in_worker(state, rollback.operation.rollback_id)
         assert restored.status == "ROLLED_BACK" and restored.files_written == 1
         assert (project / "main.py").read_text() == "# old\n"
+        reviewed_rollback = await rollback_recovery_in_worker(
+            state, rollback.operation.rollback_id, project
+        )
+        assert reviewed_rollback.status == "REVIEWED_NOT_AUTHORIZED"
+        assert (
+            reviewed_rollback.recorded_files_written
+            == reviewed_rollback.confirmed_file_results
+            == 1
+        )
+        assert reviewed_rollback.entries[0].original_matches_plan
+        assert reviewed_rollback.entries[0].counter_state == "EXPECTED_CANDIDATE"
+        assert not reviewed_rollback.continuation_authorized
         assert store.read_run(run.run_id).status == RunStatus.COMPLETED
         assert ApplyOperations(store).record(replacement.operation.operation_id).status == "APPLIED"
         assert store.model_requests(run.run_id) == []
