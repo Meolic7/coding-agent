@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, JsonValue, model_validator
 
@@ -13,6 +13,7 @@ from coding_harness.contracts.apply_recovery import (
     ApplyObservedFile,
     ApplyRecoveryReview,
 )
+from coding_harness.contracts.rollback_recovery import RollbackCounterAnchor, RollbackRecoveryReview
 from coding_harness.contracts.types import (
     ApprovalBinding,
     ApprovalGate,
@@ -23,6 +24,17 @@ from coding_harness.contracts.types import (
 )
 
 ROLLBACK_POLICY = "host-rollback-v1"
+CONTINUATION_POLICY = "host-rollback-continue-v1"
+
+
+class RollbackScope(Contract):
+    source_index: int = Field(ge=0, le=99)
+    path: str
+    parent_identity_hash: str
+    current: ApplyObservedFile
+    original_path: str | None
+    original: ApplyObservedFile | None
+    ancestor_counters: list[RollbackCounterAnchor] = Field(default_factory=list, max_length=1)
 
 
 class RollbackChange(Contract):
@@ -118,10 +130,170 @@ class RollbackPlan(Contract):
     def plan_hash(self) -> str:
         return content_hash(self.model_dump_json())
 
+    @property
+    def source_review(self) -> ApplyRecoveryReview:
+        return self.review
+
+    @property
+    def scope(self) -> list[RollbackScope]:
+        return [
+            RollbackScope(
+                source_index=e.index,
+                path=e.path,
+                parent_identity_hash=e.parent_identity_hash,
+                current=e.current,
+                original_path=e.retained_path,
+                original=e.retained,
+            )
+            for e in self.review.entries
+        ]
+
+
+def continuation_changes(
+    parent: RollbackPlan, review: RollbackRecoveryReview
+) -> list[RollbackChange]:
+    if (
+        review.operation_status not in {"ROLLBACK_CANCELLED", "ROLLBACK_INCOMPLETE"}
+        or not review.source_control_matches_plan
+        or review.rollback_plan_hash != parent.plan_hash
+        or review.project_id != parent.source.plan.project_id
+        or review.project_identity_hash != parent.source.plan.project_identity_hash
+        or len(review.entries) != len(parent.review.entries)
+    ):
+        raise ValueError("ROLLBACK_CONTINUATION_SOURCE_MISMATCH")
+    mapping = {c.source_index: i for i, c in enumerate(parent.changes)}
+    changes: list[RollbackChange] = []
+    confirmed = 0
+    for index, entry in enumerate(review.entries):
+        original = parent.review.entries[index]
+        selected = mapping.get(index)
+        if (
+            entry.source_index != index
+            or entry.path != original.path
+            or entry.rollback_index != selected
+            or entry.parent_identity_hash != original.parent_identity_hash
+            or entry.original_path != original.retained_path
+            or entry.original != original.retained
+            or entry.ancestor_counters
+        ):
+            raise ValueError("ROLLBACK_CONTINUATION_SCOPE_MISMATCH")
+        if entry.journal_state == "INTENT":
+            raise ValueError("ROLLBACK_CONTINUATION_UNRESOLVED_INTENT")
+        if selected is None:
+            if (
+                entry.journal_state != "NOT_SELECTED"
+                or entry.assessment != "UNCHANGED_UNSELECTED"
+                or entry.current != original.current
+                or entry.counter_path is not None
+                or entry.counter is not None
+            ):
+                raise ValueError("ROLLBACK_CONTINUATION_DIVERGED")
+            continue
+        change = parent.changes[selected]
+        slot = str(
+            PurePosixPath(change.path).parent
+            / ".harness"
+            / review.rollback_id
+            / f"{selected:04d}.original"
+        )
+        if (
+            entry.counter_path != slot
+            or entry.counter is None
+            or entry.original_matches_plan is not True
+        ):
+            raise ValueError("ROLLBACK_CONTINUATION_DIVERGED")
+        if entry.journal_state == "RESTORED":
+            if (
+                changes
+                or entry.assessment != "RECORDED_RESTORE_OBSERVED"
+                or (entry.current.content_hash, entry.current.mode)
+                != (change.restore_hash, change.restore_mode)
+                or (entry.counter.content_hash, entry.counter.mode)
+                != (change.expected.content_hash, change.expected.mode)
+            ):
+                raise ValueError("ROLLBACK_CONTINUATION_DIVERGED")
+            confirmed += 1
+        elif entry.journal_state == "NOT_DISPATCHED":
+            if (
+                entry.assessment != "NOT_DISPATCHED"
+                or entry.current != change.expected
+                or entry.counter.content_hash is not None
+            ):
+                raise ValueError("ROLLBACK_CONTINUATION_DIVERGED")
+            changes.append(change)
+        else:
+            raise ValueError("ROLLBACK_CONTINUATION_DIVERGED")
+    if confirmed != review.confirmed_file_results or confirmed == 0:
+        raise ValueError("ROLLBACK_CONTINUATION_NO_CONFIRMED_PREFIX")
+    if not changes:
+        raise ValueError("ROLLBACK_CONTINUATION_NO_REMAINING_CHANGES")
+    return changes
+
+
+class RollbackContinuationPlan(Contract):
+    schema_version: Literal["rollback-continuation-plan-v1"] = "rollback-continuation-plan-v1"
+    writer_contract: Literal["posix-text-rollback-continuation-v1"] = (
+        "posix-text-rollback-continuation-v1"
+    )
+    parent_plan: RollbackPlan
+    review: RollbackRecoveryReview
+    changes: list[RollbackChange] = Field(min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def coherent_scope(self) -> RollbackContinuationPlan:
+        if self.changes != continuation_changes(self.parent_plan, self.review):
+            raise ValueError("ROLLBACK_CONTINUATION_PLAN_SCOPE_MISMATCH")
+        return self
+
+    @property
+    def source(self) -> ApplyOperation:
+        return self.parent_plan.source
+
+    @property
+    def source_review(self) -> ApplyRecoveryReview:
+        return self.parent_plan.review
+
+    @property
+    def scope(self) -> list[RollbackScope]:
+        result = []
+        for entry in self.review.entries:
+            anchors = []
+            if entry.rollback_index is not None:
+                assert entry.counter is not None and entry.counter_path is not None
+                anchors.append(
+                    RollbackCounterAnchor(
+                        rollback_id=self.review.rollback_id,
+                        index=entry.rollback_index,
+                        path=entry.counter_path,
+                        expected=entry.counter,
+                    )
+                )
+            result.append(
+                RollbackScope(
+                    source_index=entry.source_index,
+                    path=entry.path,
+                    parent_identity_hash=entry.parent_identity_hash,
+                    current=entry.current,
+                    original_path=entry.original_path,
+                    original=entry.original,
+                    ancestor_counters=anchors,
+                )
+            )
+        return result
+
+    @property
+    def plan_hash(self) -> str:
+        return content_hash(self.model_dump_json())
+
+
+RollbackPlanType = Annotated[
+    RollbackPlan | RollbackContinuationPlan, Field(discriminator="schema_version")
+]
+
 
 class RollbackOperation(Contract):
     rollback_id: str = Field(pattern=r"^rollback_[a-f0-9]{32}$")
-    plan: RollbackPlan
+    plan: RollbackPlanType
     approval_id: str = Field(pattern=r"^approval_[a-f0-9]{32}$")
     created_at: datetime
     status: Literal[
@@ -152,16 +324,20 @@ class RollbackOperation(Contract):
 
     @property
     def action(self) -> ProposedAction:
+        continuation = isinstance(self.plan, RollbackContinuationPlan)
         arguments: dict[str, JsonValue] = {
             "source_apply_id": self.plan.source.operation_id,
             "plan_hash": self.plan.plan_hash,
             "project_id": self.plan.source.plan.project_id,
             "writer_contract": self.plan.writer_contract,
         }
+        if isinstance(self.plan, RollbackContinuationPlan):
+            arguments["source_rollback_id"] = self.plan.review.rollback_id
+        tool = "host_rollback_continuation" if continuation else "host_rollback"
         return ProposedAction(
-            tool_name="host_rollback",
+            tool_name=tool,
             arguments=arguments,
-            arguments_hash=action_hash("host_rollback", arguments),
+            arguments_hash=action_hash(tool, arguments),
         )
 
     @property
@@ -169,11 +345,15 @@ class RollbackOperation(Contract):
         return ApprovalBinding(
             run_id=self.plan.source.plan.source_run_id,
             operation_id=self.rollback_id,
-            operation="host.rollback",
+            operation="host.rollback.continue"
+            if isinstance(self.plan, RollbackContinuationPlan)
+            else "host.rollback",
             arguments_hash=self.action.arguments_hash,
             artifact_hash=self.plan.plan_hash,
             baseline_hash=self.plan.review.observation_hash,
-            policy_revision=ROLLBACK_POLICY,
+            policy_revision=CONTINUATION_POLICY
+            if isinstance(self.plan, RollbackContinuationPlan)
+            else ROLLBACK_POLICY,
         )
 
 

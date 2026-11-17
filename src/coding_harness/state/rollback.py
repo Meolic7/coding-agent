@@ -9,11 +9,12 @@ from typing import Literal
 
 from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.rollback import (
-    ROLLBACK_POLICY,
+    RollbackContinuationPlan,
     RollbackFileProgress,
     RollbackOperation,
     RollbackOperationView,
     RollbackPlan,
+    RollbackPlanType,
 )
 from coding_harness.contracts.types import Approval, Decision, content_hash, new_id, utc_now
 from coding_harness.policy.approvals import ApprovalService
@@ -29,17 +30,21 @@ class RollbackOperations:
     def __init__(self, store: SQLiteStore, clock: Callable[[], datetime] = utc_now) -> None:
         self.store, self.clock = store, clock
 
-    def prepare(self, plan: RollbackPlan, *, ttl_seconds: int = 900) -> RollbackOperationView:
-        plan = RollbackPlan.model_validate_json(plan.model_dump_json())
+    def prepare(self, plan: RollbackPlanType, *, ttl_seconds: int = 900) -> RollbackOperationView:
+        plan = (
+            RollbackContinuationPlan.model_validate_json(plan.model_dump_json())
+            if isinstance(plan, RollbackContinuationPlan)
+            else RollbackPlan.model_validate_json(plan.model_dump_json())
+        )
         if len(plan.model_dump_json().encode()) > 1024 * 1024:
             raise RollbackRejected("ROLLBACK_PLAN_SIZE_LIMIT")
         with self.store.transaction():
             source, journal, control_hash = ApplyOperations(self.store).evidence(
                 plan.source.operation_id
             )
-            if source != plan.source or control_hash != plan.review.control_evidence_hash:
+            if source != plan.source or control_hash != plan.source_review.control_evidence_hash:
                 raise RollbackRejected("ROLLBACK_SOURCE_CHANGED_BEFORE_PREPARATION")
-            for index, entry in enumerate(plan.review.entries):
+            for index, entry in enumerate(plan.source_review.entries):
                 record = journal[index] if index < len(journal) else None
                 if entry.journal_state != (record.state if record else "NOT_DISPATCHED") or (
                     record
@@ -47,6 +52,8 @@ class RollbackOperations:
                     and entry.parent_identity_hash != record.parent_identity_hash
                 ):
                     raise RollbackRejected("ROLLBACK_REVIEW_JOURNAL_MISMATCH")
+            if isinstance(plan, RollbackContinuationPlan):
+                self._continuation_unchanged(plan)
             operation = RollbackOperation(
                 rollback_id=new_id("rollback"),
                 plan=plan,
@@ -55,8 +62,10 @@ class RollbackOperations:
             )
             decision = Decision(
                 effect="ASK",
-                reason_code="HOST_ROLLBACK_REQUIRES_USER",
-                policy_revision=ROLLBACK_POLICY,
+                reason_code="HOST_ROLLBACK_CONTINUATION_REQUIRES_USER"
+                if isinstance(plan, RollbackContinuationPlan)
+                else "HOST_ROLLBACK_REQUIRES_USER",
+                policy_revision=operation.binding.policy_revision,
                 action_hash=operation.action.arguments_hash,
             )
             requested = ApprovalService(self.store, self.clock).new_request(
@@ -154,6 +163,72 @@ class RollbackOperations:
                 journal,
                 content_hash(json.dumps(evidence, sort_keys=True, separators=(",", ":"))),
             )
+
+    def recovery_evidence(
+        self, rollback_id: str
+    ) -> tuple[RollbackOperation, list[RollbackFileProgress], str, bool]:
+        with self.store.snapshot():
+            operation, journal, own_hash = self.evidence(rollback_id)
+            source, _, source_hash = ApplyOperations(self.store).evidence(
+                operation.plan.source.operation_id
+            )
+            matches = (
+                source == operation.plan.source
+                and source_hash == operation.plan.source_review.control_evidence_hash
+            )
+            hashes = {"rollback": own_hash, "source": source_hash}
+            if isinstance(operation.plan, RollbackContinuationPlan):
+                predecessor = self.record(operation.plan.review.rollback_id)
+                if not isinstance(predecessor.plan, RollbackPlan):
+                    raise RollbackRejected("ROLLBACK_CONTINUATION_CHAIN_UNSUPPORTED")
+                parent, _, parent_hash, parent_matches = self.recovery_evidence(
+                    operation.plan.review.rollback_id
+                )
+                matches = (
+                    matches
+                    and parent_matches
+                    and self._parent_matches(operation.plan, parent, parent_hash)
+                )
+                hashes["predecessor"] = parent_hash
+            return (
+                operation,
+                journal,
+                content_hash(json.dumps(hashes, sort_keys=True, separators=(",", ":"))),
+                matches,
+            )
+
+    @staticmethod
+    def _parent_matches(
+        plan: RollbackContinuationPlan, parent: RollbackOperation, digest: str
+    ) -> bool:
+        return (
+            isinstance(parent.plan, RollbackPlan)
+            and parent.plan == plan.parent_plan
+            and parent.identity_hash == plan.review.rollback_identity_hash
+            and parent.status == plan.review.operation_status
+            and parent.files_written == plan.review.recorded_files_written
+            and digest == plan.review.control_evidence_hash
+        )
+
+    def _continuation_unchanged(self, plan: RollbackContinuationPlan) -> None:
+        if not isinstance(self.record(plan.review.rollback_id).plan, RollbackPlan):
+            raise RollbackRejected("ROLLBACK_CONTINUATION_CHAIN_UNSUPPORTED")
+        parent, journal, digest, matches = self.recovery_evidence(plan.review.rollback_id)
+        if not matches or not self._parent_matches(plan, parent, digest):
+            raise RollbackRejected("ROLLBACK_CONTINUATION_PARENT_CHANGED")
+        if plan.review.confirmed_file_results != sum(f.state == "RESTORED" for f in journal):
+            raise RollbackRejected("ROLLBACK_CONTINUATION_JOURNAL_MISMATCH")
+        for entry in plan.review.entries:
+            index = entry.rollback_index
+            expected = (
+                "NOT_SELECTED"
+                if index is None
+                else journal[index].state
+                if index < len(journal)
+                else "NOT_DISPATCHED"
+            )
+            if entry.journal_state != expected:
+                raise RollbackRejected("ROLLBACK_CONTINUATION_JOURNAL_MISMATCH")
 
     def _validate_lifecycle(
         self, operation: RollbackOperation, events: list[tuple[int, str, str]]
@@ -292,9 +367,11 @@ class RollbackOperations:
         )
         if (
             source != operation.plan.source
-            or control_hash != operation.plan.review.control_evidence_hash
+            or control_hash != operation.plan.source_review.control_evidence_hash
         ):
             raise RollbackRejected("ROLLBACK_SOURCE_CHANGED")
+        if isinstance(operation.plan, RollbackContinuationPlan):
+            self._continuation_unchanged(operation.plan)
 
     def _save(self, operation: RollbackOperation) -> None:
         self.store.db.execute(

@@ -1,7 +1,7 @@
 # 审查、审批与 Linux 回写（M5 部分实现）
 
 当前提供 POSIX 的只读审查/方案准备，以及 Linux 上显式审批后的文本回写、独立回滚、
-各自取消与恢复核对，保留原/被替换版本和逐文件日志。未决恢复/续写、版本清理及 Windows
+各自取消、恢复核对及首代受控续写，保留原/被替换版本和逐文件日志。未决决策/多代续写、版本清理及 Windows
 安全适配仍待实现。
 
 ```sh
@@ -283,7 +283,7 @@ effects_reversed=false：取消不会撤销此前已经完成的恢复。
 消费但无开始证据”时返回 RECOVERY_REQUIRED，数量仍为 null，不重放、不推断零效果。
 已经 ROLLED_BACK/冲突/未完成的终态不被重新标为取消。重复取消/执行返回已确认历史，
 后来批准旧请求不能复活取消操作。未执行方案继续时须新准备并重新核对；有已完成部分恢复
-的取消操作目前尚无自动续写入口，继续保留证据等待恢复处理。
+的取消操作可使用下节的独立续写方案；未知意图与超出首版范围的情况继续保留证据等待恢复处理。
 
 cancel-rollback 退出 130 为已确认取消，6 为待协调/需恢复/停止请求无法确认，0 为已经
 终结，2 为缺失/错误 ID。数据库失败不确认取消。标志、请求事件与开始/结束顺序相互校验，
@@ -324,8 +324,43 @@ Docker。来源冻结 blobs 不要求仍存在；本命令只核对控制记录�
 continuation_authorized=false、files_written=0，未来续写仍需独立方案/批准与新观察。
 
 退出 0 表示观察完成且未发现上述偏离，6 为未完成/未知/偏离或核对失败，4 为平台不支持，
-2 为缺失/错误 ID。中断回收可信读取进程并退出 130，原文件和日志不变。实际续写、未决
-效果的人工决策与保留版本清理仍待实现，Windows 和真实 Docker 链路继续单独待验证。
+2 为缺失/错误 ID。中断回收可信读取进程并退出 130，原文件和日志不变。读取结果本身不
+授权续写；未决效果的人工决策与版本清理仍待实现，Windows 与真实 Docker 链路继续待验证。
+
+## 续写已确认的部分回滚（Linux，首代）
+
+```sh
+harness --state-dir /CONTROL prepare-rollback-continuation PREDECESSOR_ROLLBACK_ID --project /ORIGINAL/PROJECT --json
+harness --state-dir /CONTROL approve SOURCE_RUN_ID NEW_APPROVAL_ID --json
+harness --state-dir /CONTROL rollback NEW_ROLLBACK_ID --json
+```
+
+只接受原始 rollback-plan-v1 的 ROLLBACK_CANCELLED 或 ROLLBACK_INCOMPLETE：必须有非空
+RESTORED 前缀、后续还有未派发动作、没有未决 INTENT，且全部原路径/原备份/回滚槽与观察
+吻合。原操作未执行时可另备普通回滚；全部动作已完成或存在任何偏离时不生成续写方案。
+即使字节已经为恢复结果，未知 INTENT 也不能跳过或重放。首版不递归续写另一续写操作。
+
+新 rollback-continuation-plan-v1 保存原 v1 方案、前一回滚身份/控制证据、完整新观察和
+剩余动作。独立 ID、host_rollback_continuation、host.rollback.continue、host-rollback-continue-v1
+绑定完整计划与观察，新审批不可用原回写或前一回滚批准替代。准备退出 3，批准仅记录决定；
+仍由 rollback NEW_ID 执行，查询/取消沿用 inspect-rollback 与 cancel-rollback。
+
+事务内核对实际前一回滚及其文件日志，拒绝伪造观察中的已恢复前缀；计划/审批/首审计/来源
+事件同事务提交，失败全回滚。执行前重新核对完整恢复观察，审批消费、新文件意图和最终
+成功事务中检查原/前一回滚控制。新操作只写剩余文件，既有已恢复文件按完整版本保护，
+原备份及前一回滚已用/未用槽位也作为版本锚点检查；新被替换版本存于新操作自己的槽位。
+迟到编辑或控制变化保留冲突/未知证据，不覆盖已有恢复或前一回滚版本。
+
+原操作终态、原计数/审批与日志不被重新激活或补写。新 files_written 只数本次剩余动作，
+前一操作的未知总数仍为 null，不自动合并成“整体成功”。新操作同样使用日志先行、原子
+写入与中断回收；失败/取消后保留新旧版本，禁止普通重跑。首代续写再次中断时可以只读
+核对其全部路径及前一版本锚点，进一步串联与未决决策仍待后续实现。
+
+SQL schema 仍为 7，计划由 schema_version 区分，旧 v1 执行 JSON、身份与审批 hash 保持
+兼容。恢复观察输出升级为 rollback-recovery-review-v2，新增 ancestor_counters 及当前
+版本是否仍匹配方案；旧 v1 观察缓存须重新获取，不作为本功能的审批输入。只读观察仍为
+continuation_authorized=false。参数/缺失 ID 退出 2，已知条件/控制失败退出 6，不支持的
+连续代数退出 4；原始 source run、模型账本和目标 Docker 工具边界不变。
 
 ## 验证边界
 

@@ -6,20 +6,23 @@ import json
 import os
 import re
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from coding_harness.applying.filesystem import observe, open_parent
 from coding_harness.applying.project import ApplyReviewRejected, ProjectReader, identity
 from coding_harness.applying.recovery import observed_file
 from coding_harness.applying.rollback_files import open_retained
-from coding_harness.contracts.apply_recovery import ApplyRecoveryEntry
 from coding_harness.contracts.errors import ApprovalRejected
-from coding_harness.contracts.rollback import RollbackFileProgress, RollbackOperation
-from coding_harness.contracts.rollback_recovery import RollbackRecoveryEntry, RollbackRecoveryReview
+from coding_harness.contracts.rollback import RollbackFileProgress, RollbackOperation, RollbackScope
+from coding_harness.contracts.rollback_recovery import (
+    RollbackCounterObservation,
+    RollbackRecoveryEntry,
+    RollbackRecoveryReview,
+)
 from coding_harness.contracts.types import content_hash, utc_now
 from coding_harness.evaluation.files import EvaluationDirectory
 from coding_harness.runtime.docker_client import BoundedProcess
-from coding_harness.state.apply import ApplyOperationRejected, ApplyOperations
+from coding_harness.state.apply import ApplyOperationRejected
 from coding_harness.state.rollback import RollbackOperations, RollbackRejected
 from coding_harness.state.sqlite import SQLiteStore
 
@@ -36,20 +39,7 @@ def read_control(
 ) -> tuple[RollbackOperation, list[RollbackFileProgress], str, bool]:
     store = SQLiteStore.read_only(state / "state.sqlite3")
     try:
-        operation, journal, rollback_hash = RollbackOperations(store).evidence(rollback_id)
-        source, _, source_hash = ApplyOperations(store).evidence(operation.plan.source.operation_id)
-        matches = (
-            source == operation.plan.source
-            and source_hash == operation.plan.review.control_evidence_hash
-        )
-        digest = content_hash(
-            json.dumps(
-                {"rollback": rollback_hash, "source": source_hash},
-                sort_keys=True,
-                separators=(",", ":"),
-            )
-        )
-        return operation, journal, digest, matches
+        return RollbackOperations(store).recovery_evidence(rollback_id)
     finally:
         store.close()
 
@@ -57,7 +47,7 @@ def read_control(
 def inspect_entry(
     root: EvaluationDirectory,
     operation: RollbackOperation,
-    entry: ApplyRecoveryEntry,
+    entry: RollbackScope,
     rollback_index: int | None,
     record: RollbackFileProgress | None,
 ) -> RollbackRecoveryEntry:
@@ -75,12 +65,31 @@ def inspect_entry(
             raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_PARENT_IDENTITY_CHANGED")
         current = observe(parent.descriptor, parent.leaf)
         original = None
-        if entry.retained_path is not None:
-            if entry.retained_path != source.slot_path(entry.index):
+        if entry.original_path is not None:
+            if entry.original_path != source.slot_path(entry.source_index):
                 raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_ORIGINAL_REFERENCE_INVALID")
-            with open_retained(parent, source.operation_id, entry.index) as retained:
+            with open_retained(parent, source.operation_id, entry.source_index) as retained:
                 original = observed_file(retained.read()[0])
-        original_matches = original == entry.retained if entry.retained_path is not None else None
+        original_matches = original == entry.original if entry.original_path is not None else None
+        ancestors = []
+        for anchor in entry.ancestor_counters:
+            path = str(
+                PurePosixPath(entry.path).parent
+                / ".harness"
+                / anchor.rollback_id
+                / f"{anchor.index:04d}.original"
+            )
+            if anchor.path != path:
+                raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_ANCESTOR_REFERENCE_INVALID")
+            with open_retained(parent, anchor.rollback_id, anchor.index) as retained:
+                current_anchor = observed_file(retained.read()[0])
+            ancestors.append(
+                RollbackCounterObservation(
+                    anchor=anchor,
+                    current=current_anchor,
+                    matches_plan=current_anchor == anchor.expected,
+                )
+            )
         counter = None
         counter_path = None
         counter_state = "NOT_REFERENCED"
@@ -139,25 +148,28 @@ def inspect_entry(
                     and original_matches is True
                     else "DIVERGED"
                 )
+        if any(not a.matches_plan for a in ancestors) and assessment != "UNRESOLVED_INTENT":
+            assessment = "DIVERGED"
         if observe(parent.descriptor, parent.leaf) != current:
             raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_FILE_CHANGED_DURING_REVIEW")
         parent.verify()
         return RollbackRecoveryEntry.model_validate(
             {
-                "source_index": entry.index,
+                "source_index": entry.source_index,
                 "path": entry.path,
                 "rollback_index": rollback_index,
                 "journal_state": journal_state,
                 "parent_identity_hash": parent_hash,
                 "current": observed_file(current),
                 "current_state": current_state,
-                "original_path": entry.retained_path,
+                "original_path": entry.original_path,
                 "original": original,
                 "original_matches_plan": original_matches,
                 "counter_path": counter_path,
                 "counter": counter,
                 "counter_state": counter_state,
                 "assessment": assessment,
+                "ancestor_counters": ancestors,
             }
         )
 
@@ -190,8 +202,8 @@ def inspect_rollback_recovery(
         if root_hash != plan.project_identity_hash:
             raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_PROJECT_IDENTITY_CHANGED")
         entries = []
-        for entry in operation.plan.review.entries:
-            index = selected.get(entry.index)
+        for entry in operation.plan.scope:
+            index = selected.get(entry.source_index)
             record = journal[index] if index is not None and index < len(journal) else None
             entries.append(inspect_entry(root, operation, entry, index, record))
         with EvaluationDirectory(project) as reopened:

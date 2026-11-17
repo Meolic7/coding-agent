@@ -21,7 +21,7 @@ from coding_harness.applying.prepare import prepare_apply
 from coding_harness.applying.project import ApplyReviewRejected
 from coding_harness.applying.recovery import ApplyRecoveryRejected, recovery_review_in_worker
 from coding_harness.applying.review import review_in_worker
-from coding_harness.applying.rollback import prepare_rollback
+from coding_harness.applying.rollback import prepare_rollback, prepare_rollback_continuation
 from coding_harness.applying.rollback_cancel import cancel_rollback
 from coding_harness.applying.rollback_execute import rollback_in_worker
 from coding_harness.applying.rollback_recovery import (
@@ -1318,6 +1318,60 @@ def rollback_command(
             as_json=as_json,
         )
         raise typer.Exit(6) from None
+
+
+@app.command(name="prepare-rollback-continuation")
+def prepare_rollback_continuation_command(
+    ctx: typer.Context,
+    rollback_id: str,
+    project: Annotated[
+        Path, typer.Option(help="Original project directory; full scope is read only.")
+    ],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Prepare a new approval for undispatched files after a confirmed partial rollback."""
+    settings = options(ctx)
+    if not (settings.state_dir / "state.sqlite3").is_file():
+        output(
+            {"status": "INVALID_INPUT", "error_code": "ROLLBACK_OPERATION_NOT_FOUND"},
+            as_json=as_json,
+        )
+        raise typer.Exit(2)
+    try:
+        view = asyncio.run(prepare_rollback_continuation(settings.state_dir, rollback_id, project))
+        output(view.model_dump(mode="json"), as_json=as_json)
+        raise typer.Exit(3)
+    except (
+        RollbackRejected,
+        RollbackRecoveryRejected,
+        ApplyOperationRejected,
+        ApprovalRejected,
+    ) as exc:
+        code = str(exc)
+        output({"status": "ROLLBACK_CONTINUATION_REJECTED", "error_code": code}, as_json=as_json)
+        raise typer.Exit(
+            2
+            if code in {"ROLLBACK_OPERATION_NOT_FOUND", "ROLLBACK_OPERATION_ID_INVALID"}
+            else 4
+            if code.endswith("UNSUPPORTED")
+            else 6
+        ) from None
+    except (OSError, sqlite3.Error, ValueError, KeyError):
+        output(
+            {"status": "ROLLBACK_CONTINUATION_REJECTED", "error_code": "CONTROL_STATE_UNAVAILABLE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    except KeyboardInterrupt:
+        output(
+            {
+                "status": "ROLLBACK_CONTINUATION_INTERRUPTED",
+                "files_written": 0,
+                "operation_may_be_prepared": True,
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(130) from None
 
 
 @app.command(name="prepare-rollback")

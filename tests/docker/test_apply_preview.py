@@ -153,3 +153,109 @@ async def test_real_export_is_reviewable_and_subsequent_host_edits_are_conflicts
                 await workspace.cleanup()
         finally:
             store.close()
+
+
+_CONTINUATION_PAUSE = """
+import sys
+from pathlib import Path
+from coding_harness.applying.rollback_execute import execute_rollback
+from coding_harness.state.rollback import RollbackOperations
+real = RollbackOperations.file_restored
+def restored(self, rollback_id):
+    real(self, rollback_id)
+    print('RESTORED', flush=True)
+    sys.stdin.readline()
+RollbackOperations.file_restored = restored
+print(execute_rollback(Path(sys.argv[1]), sys.argv[2]).status, flush=True)
+"""
+
+
+async def test_real_export_supports_a_new_approved_continuation_after_partial_stop(tmp_path):
+    import sys
+
+    from coding_harness.applying.rollback import prepare_rollback_continuation
+
+    sandbox = SandboxConfig(image=os.environ.get("HARNESS_TEST_IMAGE"))
+    report = await asyncio.to_thread(docker_report, sandbox)
+    if report.status != "PREFLIGHT_READY_NOT_VERIFIED":
+        pytest.fail("BLOCKED_ENVIRONMENT: " + ", ".join(report.blockers), pytrace=False)
+    project, state = tmp_path / "project", tmp_path / "control"
+    project.mkdir()
+    for name in ("a", "b"):
+        (project / name).write_text("# old " + name + "\n")
+    store = SQLiteStore(state / "state.sqlite3")
+    workspace = None
+    child = None
+    try:
+        script = ScriptDefinition(
+            turns=[
+                _tool(
+                    "edit_file",
+                    {
+                        "path": name,
+                        "operation": "update",
+                        "expected_hash": content_hash("# old " + name + "\n"),
+                        "content": "# candidate " + name + "\n",
+                    },
+                )
+                for name in ("a", "b")
+            ]
+            + [[TextDelta(text="Prepared text edits"), TurnCompleted(stop_reason=StopReason.END)]]
+        )
+        application, run, workspace = build_docker_run(
+            state,
+            Config(sandbox=sandbox),
+            script,
+            project,
+            "Prepare two edits",
+            lambda _: None,
+            store,
+            report,
+        )
+        assert (await application.execute(run.run_id)).run.status == RunStatus.COMPLETED
+        proposed = await prepare_apply(state, run.run_id, project)
+        ApprovalService(store).decide(run.run_id, proposed.operation.approval_id, True)
+        assert (await apply_in_worker(state, proposed.operation.operation_id)).files_written == 2
+        parent = (await prepare_rollback(state, proposed.operation.operation_id, project)).operation
+        ApprovalService(store).decide(run.run_id, parent.approval_id, True)
+        child = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-I",
+            "-c",
+            _CONTINUATION_PAUSE,
+            str(state),
+            parent.rollback_id,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        assert await asyncio.wait_for(child.stdout.readline(), 15) == b"RESTORED\n"
+        assert (
+            await asyncio.to_thread(cancel_rollback, state, parent.rollback_id)
+        ).status == "CANCEL_PENDING"
+        child.stdin.write(b"continue\n")
+        await child.stdin.drain()
+        _, stderr = await asyncio.wait_for(child.communicate(), 15)
+        assert child.returncode == 0, stderr
+        parent_view = RollbackOperations(store).view(parent.rollback_id)
+        assert parent_view.status == "ROLLBACK_CANCELLED" and parent_view.files_written == 1
+        continuation = await prepare_rollback_continuation(state, parent.rollback_id, project)
+        assert [c.path for c in continuation.operation.plan.changes] == ["b"]
+        ApprovalService(store).decide(run.run_id, continuation.operation.approval_id, True)
+        result = await rollback_in_worker(state, continuation.operation.rollback_id)
+        assert result.status == "ROLLED_BACK" and result.files_written == 1
+        assert (project / "a").read_text() == "# old a\n"
+        assert (project / "b").read_text() == "# old b\n"
+        assert RollbackOperations(store).view(parent.rollback_id) == parent_view
+        assert store.read_run(run.run_id).status == RunStatus.COMPLETED
+        assert store.model_requests(run.run_id) == []
+    finally:
+        if child is not None:
+            if child.returncode is None:
+                child.kill()
+            await child.communicate()
+        try:
+            if workspace is not None and workspace.ready:
+                await workspace.cleanup()
+        finally:
+            store.close()

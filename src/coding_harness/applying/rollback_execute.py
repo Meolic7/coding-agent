@@ -12,6 +12,7 @@ from filelock import FileLock, Timeout
 
 from coding_harness.applying.filesystem import (
     Observation,
+    Parent,
     PrivateSlots,
     observe,
     open_parent,
@@ -21,11 +22,14 @@ from coding_harness.applying.native import AtomicRename, lock_project
 from coding_harness.applying.project import ProjectReader, identity
 from coding_harness.applying.recovery import inspect_recovery, observed_file
 from coding_harness.applying.rollback_files import open_retained
+from coding_harness.applying.rollback_recovery import inspect_rollback_recovery
 from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.rollback import (
     RollbackChange,
+    RollbackContinuationPlan,
     RollbackOperation,
     RollbackOperationView,
+    RollbackScope,
 )
 from coding_harness.contracts.types import content_hash
 from coding_harness.evaluation.files import EvaluationDirectory
@@ -76,6 +80,13 @@ def _parent_matches(parent_descriptor: int, expected: str) -> None:
         raise RollbackRejected("ROLLBACK_PARENT_IDENTITY_CHANGED")
 
 
+def _ancestors_match(scope: RollbackScope, parent: Parent) -> None:
+    for anchor in scope.ancestor_counters:
+        with open_retained(parent, anchor.rollback_id, anchor.index) as retained:
+            if observed_file(retained.read()[0]) != anchor.expected:
+                raise RollbackRejected("ROLLBACK_ANCESTOR_COUNTER_CHANGED")
+
+
 def _one_file(
     operation: RollbackOperation,
     change: RollbackChange,
@@ -100,6 +111,7 @@ def _one_file(
         original, data = retained.read()
         if observed_file(current) != change.expected or observed_file(original) != change.retained:
             raise RollbackRejected("ROLLBACK_PRECONDITION_CHANGED")
+        _ancestors_match(operation.plan.scope[change.source_index], parent)
         operations.file_intent(operation.rollback_id, index)
         directory = slots.directory(parent.descriptor)
         name = f"{index:04d}.original"
@@ -121,6 +133,7 @@ def _one_file(
                     raise RollbackRejected("ROLLBACK_STAGED_CONTENT_CHANGED")
             if observe(parent.descriptor, parent.leaf) != current or retained.read()[0] != original:
                 raise RollbackRejected("ROLLBACK_PRECONDITION_CHANGED")
+            _ancestors_match(operation.plan.scope[change.source_index], parent)
             parent.verify()
             counter.verify()
             if change.operation == "create":
@@ -164,6 +177,7 @@ def _one_file(
                 raise RollbackRejected("ROLLBACK_POSTCONDITION_CHANGED")
             if retained.read()[0] != original:
                 raise RollbackRejected("ROLLBACK_RETAINED_SOURCE_CHANGED")
+            _ancestors_match(operation.plan.scope[change.source_index], parent)
             counter.verify()
             operations.file_restored(operation.rollback_id)
             return after, saved
@@ -190,7 +204,7 @@ def _perform(
             return
         assert root.descriptor is not None
         # Check the whole original scope, retaining versions observed immediately after each effect.
-        for entry in operation.plan.review.entries:
+        for entry in operation.plan.scope:
             ProjectReader(root).read(entry.path)
             with open_parent(
                 root.descriptor,
@@ -200,17 +214,18 @@ def _perform(
             ) as parent:
                 _parent_matches(parent.descriptor, entry.parent_identity_hash)
                 current = observe(parent.descriptor, parent.leaf)
-                if entry.index in results:
-                    index, (expected_current, expected_saved) = results[entry.index]
+                if entry.source_index in results:
+                    index, (expected_current, expected_saved) = results[entry.source_index]
                     with open_retained(parent, operation.rollback_id, index) as counter:
                         if current != expected_current or counter.read()[0] != expected_saved:
                             raise RollbackRejected("ROLLBACK_FINAL_STATE_CHANGED")
                 elif observed_file(current) != entry.current:
                     raise RollbackRejected("ROLLBACK_UNSELECTED_PATH_CHANGED")
-                if entry.retained is not None:
-                    with open_retained(parent, source.operation_id, entry.index) as retained:
-                        if observed_file(retained.read()[0]) != entry.retained:
+                if entry.original is not None:
+                    with open_retained(parent, source.operation_id, entry.source_index) as retained:
+                        if observed_file(retained.read()[0]) != entry.original:
                             raise RollbackRejected("ROLLBACK_RETAINED_SOURCE_CHANGED")
+                _ancestors_match(entry, parent)
                 parent.verify()
         operations.finish(operation.rollback_id, "ROLLED_BACK")
     finally:
@@ -267,7 +282,11 @@ def execute_rollback(state: Path, rollback_id: str) -> RollbackOperationView:
                 assert root.descriptor is not None
                 lock_project(root.descriptor)
                 try:
-                    review = inspect_recovery(state, operation.plan.source.operation_id, project)
+                    review = (
+                        inspect_rollback_recovery(state, operation.plan.review.rollback_id, project)
+                        if isinstance(operation.plan, RollbackContinuationPlan)
+                        else inspect_recovery(state, operation.plan.source.operation_id, project)
+                    )
                     if review.model_dump(
                         exclude={"observed_at"}
                     ) != operation.plan.review.model_dump(exclude={"observed_at"}):

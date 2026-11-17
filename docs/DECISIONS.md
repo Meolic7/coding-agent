@@ -550,3 +550,28 @@ ROLLED_BACK 后的偏离只改变此次报告。原 blobs 可缺失，此入口�
 文件或改写 SQL 控制/审批/日志；files_written=0、continuation_authorized=false。实际续写须另备
 方案、批准和新观察，未决效果的显式决策与版本清理继续待实现。schema 保持 7，旧 JSON、
 工具协议、模型配置和 Docker 边界保持原样，真实 Docker/Windows/模型验收待验证。
+
+## 2026-11-17：部分回滚续写创建独立方案，只执行已证实未派发的剩余动作
+
+prepare-rollback-continuation 只接受原始 v1 回滚的已确认非空 RESTORED 前缀，前序终态为
+ROLLBACK_CANCELLED/ROLLBACK_INCOMPLETE，且尚有未派发动作。全原范围、原备份和前序回滚
+槽都须匹配新观察；任何 INTENT、偏离或错误范围拒绝。未知总数不因已确认前缀而变确定。
+首版限一代，续写再次中断保留证据，不递归串联或复活原操作。
+
+独立 rollback-continuation-plan-v1 含前序 v1 方案、身份/控制 hash、完整新观察及剩余
+动作，使用新的 rollback/approval ID、host_rollback_continuation、host.rollback.continue
+与 host-rollback-continue-v1。原回写或原回滚批准不能替代；计划/批准/首审计/来源事件仍
+一个事务，原 apply 与前序控制/真实文件日志在事务内重新核对，拒绝观察伪造或变化。
+
+沿用现有 rollback 执行器：根 inode flock 下重新观察全范围，再消费新批准；仅派发
+剩余动作，每文件意图与最终成功事务复核原/前序控制。已恢复路径、原备份和前序已用/
+未用回滚槽作为版本锚点，暂存后、效果后及最终也核对；新被替换 inode 存于新操作槽位。
+迟到编辑保留各方版本并停止，不覆盖前序恢复或合并原未知计数。新 files_written 仅计本次。
+
+SQL schema 仍为 7，计划类型按 schema_version 区分；v1 序列化/身份/批准 hash 保持。
+旧安装 v1 解码器对新生成的已提交 v1 记录/首审计作实际兼容核对。读取输出升级到
+rollback-recovery-review-v2，新增祖先版本观察；v1 观察缓存须重新获取，不能作为续写
+审批输入。续写操作也可核对自己的结果及祖先锚点，但不再生成第二代续写。
+
+源 run/原回滚的终态、消息、账本和日志不改写，模型工具与 Docker 边界不变。Windows/
+真实 Docker/真实模型验收保持待验证，未决意图的显式决策与版本清理另行实现。

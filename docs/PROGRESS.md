@@ -9,7 +9,7 @@
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、观察绑定的放弃决定、工具 ASK、Docker 范围指纹、写审批与 CLI 续接；重新规划/检查点决策待补齐 | 离线恢复/放弃/审批/取消/指纹/续接 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、显式脚本批次和只读汇总；实时模型批次待补齐 | 离线协议/评分/报告/登记/脚本编排 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、确定性证据压缩及来源核对、命令记忆/失效管理及预算内引用；语义模型摘要/其他记忆类型待实现 | 离线视图/证据/记忆/引用 PASS；真实质量/成本影响 NOT_RUN |
-| M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 回写/回滚、各自取消及完整版本恢复核对；保留原/被替换版本和日志，实际续写/未决决策/清理与 Windows 适配待实现 | Linux 文件/真实进程故障、取消/双版本恢复核对/回滚 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
+| M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 回写/回滚、取消、完整版本核对与首代受控续写；保留原/被替换版本和日志，多代续写/未决决策/清理与 Windows 适配待实现 | Linux 文件/真实进程故障、取消/版本核对/回滚/首代续写 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
 
 ## 已实现
 
@@ -966,3 +966,39 @@ SHA-256 保持不变。本轮无历史镜像清理或夹具清单修改，旧固
 **1 failed at preflight**，退出 1，未创建任务项目，主体 NOT_RUN_BLOCKED_PREFLIGHT。
 真实 Docker 来源链路、Windows 与付费模型继续待验证，没有付费调用或 GitHub 推送；
 操作说明见 [APPLY](APPLY.md)。
+
+## M5：已确认部分回滚的首代受控续写
+
+新增 `prepare-rollback-continuation PREDECESSOR_ID --project ORIGINAL --json`：只接受原始
+v1 回滚的已确认非空 RESTORED 前缀，以及仍有未派发动作的 ROLLBACK_CANCELLED 或
+ROLLBACK_INCOMPLETE。任何未决 INTENT、当前路径/原备份/前序槽偏离或控制变化拒绝。
+前序原始未知数量仍为 null，不用文件观察补齐历史。首版只支持一代，续写中断后继续保留
+证据，不生成第二代或重启旧操作；未决效果决策与版本清理继续待实现。
+
+新方案、rollback ID、approval ID 与 host.rollback.continue 绑定，独立审批后由现有
+`rollback` 命令执行剩余动作；原批准不可代用。准备、开始、每文件意图及最终事务核对
+前序真实日志/控制，观察报告不能跳过未完成文件。根 inode 锁下重新观察完整原范围，
+已恢复路径与前序已用/未用保留槽作为锚点；暂存后、效果后和最终复核。新被替换版本留在
+新操作槽位，前序记录和原备份保留；本次 files_written 只统计本次确认恢复。
+
+SQL schema 保持 7，原 v1 计划 JSON/身份/批准 hash 兼容。只读核对输出升级为
+rollback-recovery-review-v2，补充祖先槽观察；旧 v1 观察缓存须重新读取。续写结果可独立
+核对/取消，但不能据此生成多代链。来源 run 的终态、消息与模型账本保持原样。
+
+新增 **27 项**检查，覆盖取消/未完成后的剩余恢复、独立待批/拒绝/过期批准、完整原范围
+和两套保留版本变化、控制竞争、准备事务回滚、伪造观察、并行续写、首代限制、当前文件
+意图前后真实可信子进程退出、暂停进程取消及 CLI 全流程。暂存后的祖先迟到编辑也在原子
+写入前被拒绝；已恢复路径 inode 不再替换。测试来源运行仍为合成记录，不替代真实 Docker。
+
+完整离线回归 **1174 passed / 17 deselected**，Linux 无 skip；Ruff/格式与 mypy（100 个源
+文件）通过。wheel/sdist 与仓库外安装通过，确认加载 site-packages 后续写 27、执行 40、
+只读核对 39 项共 **106 passed**，安装 CLI help 可用。升级前实际安装的 v1 解码器核对
+**2 个**新生成已提交 v1 记录和首审计通过。镜像真实重建，实际 ID 与 wheel/requirements
+hash 已核对并更新 [image-build.json](../docker/image-build.json)，附件原文 SHA-256 不变。
+
+已安装 doctor 退出 4，新镜像 AVAILABLE/protocol=1/fingerprint=1，内存/PID/CPU 限制
+仍缺失。新增双文件真实 Docker 来源的取消→续写验收用例，显式选择两项 Docker 用例得到
+**2 failed at preflight**、退出 1；均在创建任务项目/状态前停止，主体为
+NOT_RUN_BLOCKED_PREFLIGHT。真实 Docker 来源链路、Windows 与付费模型仍待验证；前轮
+local10 固定镜像缺失待处理项保留，未修改夹具镜像 pin。本轮未清理历史镜像、调用付费
+模型或推送 GitHub。命令和边界见 [APPLY](APPLY.md)。

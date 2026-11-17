@@ -9,6 +9,19 @@ from coding_harness.contracts.apply_recovery import ApplyObservedFile
 from coding_harness.contracts.types import Contract, content_hash
 
 
+class RollbackCounterAnchor(Contract):
+    rollback_id: str = Field(pattern=r"^rollback_[a-f0-9]{32}$")
+    index: int = Field(ge=0, le=99)
+    path: str = Field(min_length=1, max_length=1200)
+    expected: ApplyObservedFile
+
+
+class RollbackCounterObservation(Contract):
+    anchor: RollbackCounterAnchor
+    current: ApplyObservedFile
+    matches_plan: bool
+
+
 class RollbackRecoveryEntry(Contract):
     source_index: int = Field(ge=0, le=99)
     path: str = Field(min_length=1, max_length=1024)
@@ -32,10 +45,11 @@ class RollbackRecoveryEntry(Contract):
         "UNRESOLVED_INTENT",
         "DIVERGED",
     ]
+    ancestor_counters: list[RollbackCounterObservation] = Field(default_factory=list, max_length=1)
 
 
 class RollbackRecoveryReview(Contract):
-    schema_version: Literal["rollback-recovery-review-v1"] = "rollback-recovery-review-v1"
+    schema_version: Literal["rollback-recovery-review-v2"] = "rollback-recovery-review-v2"
     rollback_id: str = Field(pattern=r"^rollback_[a-f0-9]{32}$")
     rollback_identity_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     rollback_plan_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
