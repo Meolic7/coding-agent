@@ -85,6 +85,9 @@ def select_memories(state_dir: Path, run_id: str, config: MemoryConfig) -> Memor
                 if memory.disabled:
                     skipped["DISABLED"] += 1
                     continue
+                if not config.allows(memory.kind):
+                    skipped["MEMORY_KIND_DISABLED"] += 1
+                    continue
                 if memory.source_manifest_hash != snapshot.manifest_hash:
                     skipped["BASELINE_MISMATCH"] += 1
                     continue

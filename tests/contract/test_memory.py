@@ -250,12 +250,77 @@ def test_failed_or_incomplete_scan_revokes_previous_match_without_following_link
         ({"argv": ["pytest", "--api-key=secret"]}, "MEMORY_COMMAND_NOT_SUPPORTED"),
         ({"argv": ["pytest", "grader/test_hidden.py"]}, "MEMORY_EVALUATION_DATA_FORBIDDEN"),
         ({"argv": ["pytest", "-p", "some_plugin"]}, "MEMORY_COMMAND_NOT_SUPPORTED"),
+        ({"argv": ["python", "-m", "build", "--wheel"]}, "MEMORY_COMMAND_NOT_SUPPORTED"),
+        ({"argv": ["python", "-m", "build", "--no-isolation"]}, "MEMORY_COMMAND_NOT_SUPPORTED"),
+        (
+            {"argv": ["python", "-m", "build", "--no-isolation", "--wheel", "--outdir=private"]},
+            "MEMORY_COMMAND_NOT_SUPPORTED",
+        ),
+        (
+            {"argv": ["python", "-m", "build", "--no-isolation", "--wheel", "../outside"]},
+            "MEMORY_COMMAND_NOT_SUPPORTED",
+        ),
+        (
+            {"argv": ["python", "-m", "build", "--no-isolation", "--sdist", "--sdist"]},
+            "MEMORY_COMMAND_NOT_SUPPORTED",
+        ),
+        (
+            {"argv": ["python", "-m", "build", "--no-isolation", "--sdist"], "exit_code": 1},
+            "MEMORY_COMMAND_NOT_OBSERVED",
+        ),
     ],
 )
 def test_non_evidence_sources_and_unsafe_command_content_are_rejected(tmp_path, changes, reason):
     service, run, selected, _ = source(tmp_path, **changes)
     try:
         with pytest.raises(MemoryRejected, match=reason):
+            service.record(run.run_id, selected.attempt_id)
+        assert service.memories() == []
+    finally:
+        service.store.close()
+
+
+@pytest.mark.parametrize("format_flag", ["--wheel", "--sdist"])
+def test_record_command_classifies_successful_build_and_preserves_evidence(tmp_path, format_flag):
+    argv = ["python", "-m", "build", "--no-isolation", format_flag]
+    service, run, selected, _ = source(tmp_path, argv=argv)
+    try:
+        attempts = service.store.attempts(run.run_id)
+        invocation = runner.invoke(
+            app,
+            [
+                "--state-dir",
+                str(service.state_dir),
+                "memory",
+                "record-command",
+                run.run_id,
+                selected.attempt_id,
+                "--project",
+                str(service.project),
+                "--json",
+            ],
+        )
+        assert invocation.exit_code == 0, invocation.output
+        payload = json.loads(invocation.stdout)
+        saved = service.memories()[0]
+        assert payload["commands_executed"] == 0
+        assert payload["memory"]["kind"] == saved.kind == "observed_build_command"
+        assert saved.content.argv == argv and saved.content.exit_code == 0
+        assert "DO_NOT_RETAIN_OUTPUT_CANARY" not in saved.model_dump_json()
+        assert service.record(run.run_id, selected.attempt_id) == saved
+        assert service.check()[0].validity == "MATCHING"
+        assert service.store.attempts(run.run_id) == attempts
+    finally:
+        service.store.close()
+
+
+def test_registered_evaluation_cannot_provide_build_memory(tmp_path):
+    service, run, selected, _ = source(
+        tmp_path, argv=["python", "-m", "build", "--no-isolation", "--wheel"]
+    )
+    try:
+        service.store.event(run.run_id, "run.registered_trial", {"trial_id": "synthetic"})
+        with pytest.raises(MemoryRejected, match="MEMORY_EVALUATION_DATA_FORBIDDEN"):
             service.record(run.run_id, selected.attempt_id)
         assert service.memories() == []
     finally:

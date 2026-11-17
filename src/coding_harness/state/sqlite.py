@@ -326,7 +326,11 @@ class SQLiteStore:
             ).fetchone()
             if existing is not None:
                 previous = ProjectMemory.model_validate_json(existing[0])
-                if previous.source_evidence_hash != memory.source_evidence_hash:
+                if (
+                    previous.source_evidence_hash != memory.source_evidence_hash
+                    or previous.kind != memory.kind
+                    or previous.content != memory.content
+                ):
                     raise ValueError("Memory source evidence changed")
                 return previous  # Idempotency must preserve disabled and stale states.
             self.db.execute(

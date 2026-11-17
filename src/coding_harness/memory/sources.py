@@ -5,7 +5,7 @@ import re
 from pathlib import Path, PurePosixPath
 
 from coding_harness.contracts.interfaces import StateStore
-from coding_harness.contracts.memory import ObservedCommand, ProjectMemory
+from coding_harness.contracts.memory import MemoryKind, ObservedCommand, ProjectMemory
 from coding_harness.contracts.types import RunStatus, action_hash, content_hash
 from coding_harness.contracts.workspace import (
     ChangeSet,
@@ -41,8 +41,19 @@ def frozen_files(root: Path) -> tuple[WorkspaceSnapshot, ChangeSet, list[FileEnt
         raise MemoryRejected(str(exc).replace("FROZEN_", "MEMORY_", 1)) from None
 
 
-def _command(argv: list[str], cwd: str) -> ObservedCommand:
-    """Allow a small pytest grammar without inline code, env or arbitrary option values."""
+def _command_kind(argv: list[str]) -> MemoryKind:
+    """Admit only fixed build flags or a small pytest grammar without free-form options."""
+    if argv[:3] == ["python", "-m", "build"]:
+        flags = set(argv[3:])
+        formats = {"--wheel", "--sdist"}
+        if (
+            "--no-isolation" not in flags
+            or not flags.intersection(formats)
+            or flags - (formats | {"--no-isolation"})
+            or len(flags) != len(argv) - 3
+        ):
+            raise MemoryRejected("MEMORY_COMMAND_NOT_SUPPORTED")
+        return "observed_build_command"
     if argv[:3] == ["python", "-m", "pytest"]:
         rest = argv[3:]
     elif argv[:1] == ["pytest"]:
@@ -65,9 +76,7 @@ def _command(argv: list[str], cwd: str) -> ObservedCommand:
         if value.startswith("-") or not re.fullmatch(r"[a-zA-Z0-9_./]+(?:::[a-zA-Z0-9_]+)*", value):
             raise MemoryRejected("MEMORY_COMMAND_NOT_SUPPORTED")
         _path(value.split("::")[0])
-    if cwd != ".":
-        _path(cwd)
-    return ObservedCommand(argv=argv, cwd=cwd)
+    return "observed_test_command"
 
 
 def admit_command(
@@ -102,6 +111,9 @@ def _admit(
         or run.status != RunStatus.COMPLETED
     ):
         raise MemoryRejected("MEMORY_SOURCE_NOT_COMPLETED_AGENT")
+    events = store.events(run_id)
+    if any(event.kind == "run.registered_trial" for event in events):
+        raise MemoryRejected("MEMORY_EVALUATION_DATA_FORBIDDEN")
     attempts = store.attempts(run_id)
     if any(item.status in {"PREPARED", "STARTED", "UNKNOWN", "CANCELLED"} for item in attempts):
         raise MemoryRejected("MEMORY_SOURCE_ATTEMPT_UNRESOLVED")
@@ -147,11 +159,14 @@ def _admit(
         or not isinstance(cwd, str)
     ):
         raise MemoryRejected("MEMORY_COMMAND_NOT_SUPPORTED")
-    command = _command([str(arg) for arg in argv], cwd)
+    command_argv = [str(arg) for arg in argv]
+    kind = _command_kind(command_argv)
+    if cwd != ".":
+        _path(cwd)
+    command = ObservedCommand(argv=command_argv, cwd=cwd)
     snapshot, changes, files = frozen_files(state_dir / "runs" / run_id)
     if content_hash(snapshot.source_root_ref) != project_id:
         raise MemoryRejected("MEMORY_PROJECT_MISMATCH")
-    events = store.events(run_id)
     prepared = [event for event in events if event.kind == "workspace.prepared"]
     exported = [event for event in events if event.kind == "workspace.exported"]
     started = [
@@ -193,6 +208,7 @@ def _admit(
     }
     return ProjectMemory(
         project_id=project_id,
+        kind=kind,
         content=command,
         source_run_id=run_id,
         source_attempt_id=attempt_id,

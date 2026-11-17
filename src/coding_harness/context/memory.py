@@ -81,6 +81,9 @@ class ProjectMemoryContext:
                     current = self.store.read_memory(project_id, reference.memory_id)
                     if current.disabled or reference != reference_for(current):
                         raise ValueError("Memory changed after snapshot")
+                    if not self.config.allows(current.kind):
+                        skipped["MEMORY_KIND_DISABLED"] = skipped.get("MEMORY_KIND_DISABLED", 0) + 1
+                        continue
                     references.append(reference)
                 except (KeyError, ValueError):
                     skipped["RECORD_CHANGED"] = skipped.get("RECORD_CHANGED", 0) + 1

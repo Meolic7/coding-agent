@@ -35,8 +35,8 @@ pytestmark = [
 MEMORY = MemoryConfig(mode="observed_test_commands", max_input_tokens=4096)
 
 
-def prepared(tmp_path):
-    service, old, observed, old_root = source(tmp_path)
+def prepared(tmp_path, *, argv=None):
+    service, old, observed, old_root = source(tmp_path, argv=argv)
     memory = service.record(old.run_id, observed.attempt_id)
     store = service.store
     run = Application.initialize_run(
@@ -119,6 +119,30 @@ async def test_verified_references_are_derived_bounded_and_do_not_rewrite_histor
         assert event.payload["derived_message_ids"] == [selected[1].message_id]
         assert store.read_memory(memory.project_id, memory.memory_id).validity == "UNCHECKED"
         assert store.model_requests(run.run_id) == [] and store.attempts(run.run_id) == []
+    finally:
+        store.close()
+
+
+async def test_opt_in_build_memory_reference_requires_same_frozen_bytes(tmp_path):
+    argv = ["python", "-m", "build", "--no-isolation", "--wheel"]
+    service, memory, run, old_root = prepared(tmp_path, argv=argv)
+    build_mode = MemoryConfig(mode="observed_test_and_build_commands", max_input_tokens=4096)
+    store = service.store
+    try:
+        original = store.messages(run.run_id)
+        refused = select_memories(service.state_dir, run.run_id, MEMORY)
+        assert refused.references == [] and refused.skipped == {"MEMORY_KIND_DISABLED": 1}
+        assert await context(service).build(run.run_id) == original
+        view = context(service, memory=build_mode)
+        selected = await view.build(run.run_id)
+        assert len(selected) == len(original) + 1
+        references = json.loads(selected[1].content.split("\n", 1)[1])
+        assert references[0]["command"]["argv"] == argv
+        assert references[0]["source_evidence_hash"] == memory.source_evidence_hash
+        assert store.messages(run.run_id) == original
+        assert store.attempts(run.run_id) == [] and store.model_requests(run.run_id) == []
+        next((old_root / "snapshot" / "blobs").iterdir()).write_bytes(b"tampered")
+        assert await view.build(run.run_id) == original
     finally:
         store.close()
 

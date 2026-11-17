@@ -1,8 +1,7 @@
 # 项目记忆：显式登记和文件有效性
 
-当前支持有来源的 `observed_test_command`、显式管理与可选的预算内上下文引用。默认关闭，
-不会自动提炼记忆或执行其中命令；评测仍关闭记忆。构建命令、项目结构、约束、失败经验、
-语义检索和结构化模型摘要仍待实现。
+当前支持有来源的 `observed_test_command` 和 `observed_build_command`。登记和引用均由用户
+显式启用，引用受上下文预算约束。项目结构、约束、失败经验和结构化模型摘要仍待实现。
 
 ```sh
 harness --state-dir CONTROL memory record-command RUN_ID ATTEMPT_ID --project PROJECT --json
@@ -18,13 +17,15 @@ RUN_ID/ATTEMPT_ID 可从 `status`/`trace` 的持久化记录查看。每个命�
 
 ## 准入证据
 
-- 来源必须是同一项目、已 COMPLETED 的 Docker Agent run；模拟、grader、恢复中、取消或
-  失败 run 不准入。此约束不会改变来源 run 的状态、消息、工具结果和用量。
+- 来源必须是同一项目、已 COMPLETED 的常规 Docker Agent run。已登记的评测试次与 grader
+  不作为项目记忆来源。
 - 指定 attempt 必须是经 ALLOW 的规范化 run_command，具有匹配的 Docker 执行身份、
   成功结果和退出码 0，动作 hash/策略与来源绑定。其后不能有修改工作区的 attempt。
-- 仅接受 `python -m pytest` 或 `pytest`，加少量无值标志和简单相对测试路径/节点 ID。
-  任意选项值、插件、内联代码、环境变量、自由文本过滤和参数化 ID 均不进入首版记忆。
-  这是保存内容的准入范围，不改变工具网关原有的命令权限。
+- 测试命令接受 `python -m pytest` 或 `pytest`，支持少量无值标志和简单相对测试路径或节点 ID。
+- 构建命令接受 `python -m build --no-isolation --wheel` 或 `python -m build --no-isolation --sdist`，
+  两种格式可以同时指定。只支持这三个标志，每个最多一次，无位置参数，通过已核对的 cwd
+  选择构建目录。原执行镜像需具备 `build` 和项目所需的构建依赖。登记只读取已有工具记录。
+- 选项值、插件、内联代码、环境变量和自由文本过滤不进入命令记忆。
 - 使用完整冻结的 snapshot/changes，检查全部原始及新 blob 的大小/hash、修改语义、重复、
   路径碰撞、最终清单和限额。SQLite 的唯一 prepared/started/completed/exported 记录必须
   按顺序匹配。凭据路径和 grader/reference/隐藏测试目录不能成为记忆内容或来源文件清单。
@@ -32,7 +33,7 @@ RUN_ID/ATTEMPT_ID 可从 `status`/`trace` 的持久化记录查看。每个命�
 内容只有 argv/cwd/exit_code；不保存 stdout/stderr、源文件内容、凭据或评测答案。
 同时记录 run/attempt/event IDs、最终文件 hash/大小/可执行位、镜像身份、策略版本和证据 hash。
 `trust_level=observed_exit_zero` 只表示指定命令曾报告退出 0，不能代替独立 grader，亦不证明
-命令适用于之后的文件、策略、依赖或镜像。
+命令适用于之后的文件、策略、依赖或镜像。构建记忆不检查 wheel/sdist 内容或发布状态。
 
 ## 有效性与禁用
 
@@ -61,7 +62,9 @@ SQL schema 4 增加 memories 表及来源外键，schema 1/2/3 事务升级，�
 ## 显式启用预算内引用
 
 示例见 [project-memory.toml](../examples/project-memory.toml)，与普通 run 的 project/image/
-script 或明确模型配置一起使用。memory 未配置时保留原完整/近期历史行为，不读取记忆表。
+script 或明确模型配置一起使用。`observed_test_commands` 只引用测试命令。选择
+`observed_test_and_build_commands` 时，测试和构建命令共享候选数、引用数和输入预算。
+memory 未配置时保留原完整/近期历史行为，不读取记忆表。
 启用时必须同时声明有界 context；默认 max_input_tokens=2048、max_entries=3、max_candidates=16，
 上限分别为 8192、10、32。命名为 tokens 的限额继续采用保守 UTF-8 JSON 字节估算，不是供应商
 报告用量；引用同时受独立预算和完整上下文剩余预算限制，不额外裁掉既有用户约束或完整工具组。
@@ -75,8 +78,8 @@ memory_id 稳定扫描有界候选，去重相同命令；这不是语义排序�
 - 当前为运行中的非评测 Docker Agent，项目身份与来源一致，没有取消请求。
 - 当前导入的完整原始文件清单/全部 blob 通过校验，且与来源最终清单一致；非默认排除使
   基线不完整时不引用。实际镜像与 policy revision 必须相同。
-- 重验来源准入：已完成 Agent、实际结构化 attempt/退出码/审计、有界全部冻结字节和严格
-  pytest argv；存储内容或来源改变不能靠旧 MATCHING 缓存继续使用。
+- 重验来源准入，包括已完成 Agent、实际结构化 attempt、退出码、审计、全部有界冻结字节
+  和对应的命令参数规则。返回后再根据当前配置核对记忆类型和记录内容。
 - 任意编辑或通用命令曾准备/执行且没有被明确拒绝/标记未执行时，保守停止本轮后续引用。
   命令退出非零也可能写文件，因此同样停止；只读工具不会撤销原始基线匹配。
 - 禁用/删除均生效；进程返回后还要重新核对当前记录及全部引用字段，拒绝并发改变或替换。

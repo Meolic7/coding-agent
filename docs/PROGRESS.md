@@ -8,7 +8,7 @@
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、显式放弃、工具 ASK、范围指纹、审批续接与从原始检查点启动新脚本运行；当前工作区重新规划和结果补记待实现 | 离线恢复/审批/取消/检查点 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、脚本/显式实时批次、公开输入核对和只读汇总；真实模型批次验收待补齐 | 离线协议/评分/报告/登记/脚本与实时编排 PASS；真实服务/评分与 Windows NOT_RUN |
-| M4 上下文与记忆 | PARTIAL：none/recent_only、确定性证据压缩及来源核对、命令记忆/失效管理及预算内引用；语义模型摘要/其他记忆类型待实现 | 离线视图/证据/记忆/引用 PASS；真实质量/成本影响 NOT_RUN |
+| M4 上下文与记忆 | PARTIAL：none/recent_only、确定性证据压缩、测试和构建命令记忆、失效管理及预算内引用；语义模型摘要/其他记忆类型待实现 | 离线视图/证据/记忆/引用 PASS；真实质量/成本影响 NOT_RUN |
 | M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 回写/回滚、取消、完整版本核对与首代受控续写；保留原/被替换版本和日志，多代续写/未决决策/清理与 Windows 适配待实现 | Linux 文件/真实进程故障、取消/版本核对/回滚/首代续写 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
 
 ## 已实现
@@ -1102,3 +1102,23 @@ wheel 和 sdist 构建通过，仓库外 wheel 安装后运行检查点、恢复
 主体 NOT_RUN_BLOCKED_PREFLIGHT。镜像实际重建，核对构建记录、wheel/依赖哈希与原规范
 SHA-256。Windows
 与真实付费模型验收保持待验证。命令和状态见 [RECOVERY](RECOVERY.md)。
+
+## M4 构建命令记忆
+
+`memory record-command` 新增 `observed_build_command`，从已完成的常规 Docker Agent 运行
+中登记符合参数范围的 Python wheel/sdist 构建退出观察。记录复用执行身份、成功结果、事件
+顺序和冻结文件清单，保存命令及来源。构建的实际产物与可重复性单独验证。
+
+新增 `observed_test_and_build_commands` 配置。只读检索和主控制器都检查类型，沿用项目、
+镜像、策略、来源哈希和上下文预算。原测试模式只返回测试命令，注册评测试次排除在记忆
+来源之外，数据库 schema 保持 7。
+
+新增 10 项离线检查，涵盖 wheel/sdist 登记、无效构建参数和失败退出、评测来源隔离、
+显式引用及归档损坏。来源使用合成执行记录，归档检索走实际只读进程。
+仓库外安装 wheel 后，记忆、证据压缩和上下文相关验证共 **121 passed**。
+完整离线回归 **1261 passed / 18 deselected**，Ruff、格式和 mypy（105 个源文件）通过。
+wheel/sdist 与源码一致，核对镜像构建记录、依赖哈希和原规范 SHA-256。
+
+新执行镜像实际重建。安装后 `doctor --require-docker` 退出 4，镜像可用，协议和指纹版本
+均为 1，环境仍缺内存、PID、CPU 限制。显式选择已有真实 Docker 记忆用例在预检阶段退出 1，
+主体 NOT_RUN_BLOCKED_PREFLIGHT。真实构建命令记忆、Windows 和付费模型保持待验证。

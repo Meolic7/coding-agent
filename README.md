@@ -176,8 +176,8 @@ uv run python scripts/check_docker.py --required --image sha256:ACTUAL_IMAGE_ID
 长任务可显式选择完整历史、近期完整轮次或[有来源的证据压缩](examples/evidence-context.toml)，
 示例与估算边界见 [CONTEXT](docs/CONTEXT.md)。原始消息保留，最小视图超限时在模型请求前停止。
 证据压缩为确定性提取，不额外请求模型；语义模型摘要仍待实现。
-项目记忆默认关闭，可[显式配置](examples/project-memory.toml)在输入预算内引用已验证的历史测试命令；
-不会自动执行记忆中的命令，评测保持关闭。来源和失效规则见 [MEMORY](docs/MEMORY.md)。
+项目记忆默认关闭。可显式配置，在输入预算内引用带来源的历史测试命令或 Python 构建命令。
+引用仅作为历史资料，评测保持关闭。 [配置示例](examples/project-memory.toml) [记忆说明](docs/MEMORY.md)
 已有试验可按明确计划生成只读汇总，包含缺失项、失败费用和未知用量，见
 [REPORTING](docs/REPORTING.md)。该报告入口不启动模型或容器。
 新试验可先登记固定计划，再显式分配独立 Agent/grader run；重复项和失败不会被替换，见

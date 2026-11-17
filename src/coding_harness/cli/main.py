@@ -253,7 +253,7 @@ def memory_record(
     project: Annotated[Path, typer.Option(exists=True, file_okay=False)],
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """Record an observed pytest command from an already completed Docker Agent run."""
+    """Record a supported test or build command from a completed Docker Agent run."""
     _memory_operation(ctx, project, "record", as_json, run_id=run_id, attempt_id=attempt_id)
 
 

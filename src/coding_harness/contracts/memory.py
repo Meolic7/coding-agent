@@ -7,6 +7,7 @@ from coding_harness.contracts.types import Contract, content_hash, new_id, utc_n
 from coding_harness.contracts.workspace import FileEntry
 
 type Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+type MemoryKind = Literal["observed_test_command", "observed_build_command"]
 type MemoryValidity = Literal["UNCHECKED", "MATCHING", "POSSIBLY_STALE", "UNKNOWN"]
 
 
@@ -23,7 +24,7 @@ class ProjectMemory(Contract):
     )
     project_id: Digest
     namespace: Literal["project"] = "project"
-    kind: Literal["observed_test_command"] = "observed_test_command"
+    kind: MemoryKind = "observed_test_command"
     content: ObservedCommand
     source_run_id: str = Field(pattern=r"^run_[a-f0-9]{32}$")
     source_attempt_id: str = Field(pattern=r"^attempt_[a-f0-9]{32}$")
