@@ -519,7 +519,7 @@ def test_preparation_failure_is_a_failure_without_requiring_a_prepared_workspace
 def test_read_only_report_does_not_migrate_version_three_state(tmp_path):
     store, state, slot = recorded(tmp_path)
     store.db.execute("DROP TABLE memories")
-    store.db.execute("DELETE FROM schema_migrations WHERE version=4")
+    store.db.execute("DELETE FROM schema_migrations WHERE version>=4")
     store.close()
     report = summarize_plan(plan(slot), FIXTURES, state)
     assert report.summary.passed == 1

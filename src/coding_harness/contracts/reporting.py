@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
@@ -34,6 +35,7 @@ class TrialSlot(Contract):
     variant: str = Field(default="baseline", pattern=r"^[A-Za-z0-9_-]{1,64}$")
     repetition: int = Field(ge=1, le=1000)
     expected_model_config_hash: Digest
+    expected_config_revision: Digest | None = None
     expected_budget_hash: Digest
     expected_task_hash: Digest
     expected_policy_revision: str = Field(min_length=1, max_length=128)
@@ -92,6 +94,7 @@ class TrialReport(Contract):
     model: str | None = None
     request_prompt_hashes: list[str] = Field(default_factory=list)
     model_config_hash: str | None = None
+    config_revision: str | None = None
     budget: Budget | None = None
     task_hash: str | None = None
     policy_revision: str | None = None
@@ -147,14 +150,25 @@ class OutcomeSummary(Contract):
     completed_agent_grading_errors: int
 
 
+class RegistryEvidence(Contract):
+    registered_plan_hash: Digest
+    registered_record_hash: Digest
+    registered_at: datetime
+    bindings_hash: Digest
+    allocated_agents: int = Field(ge=0)
+    allocated_graders: int = Field(ge=0)
+    declarations: Literal["EXTERNAL_DECLARATION_NOT_ATTESTED"] = "EXTERNAL_DECLARATION_NOT_ATTESTED"
+
+
 class EvaluationReport(Contract):
     schema_version: Literal[1] = 1
     status: Literal["RECORDED_EVIDENCE_REPORT"] = "RECORDED_EVIDENCE_REPORT"
     plan_id: str
     plan_hash: Digest
-    plan_provenance: Literal["EXTERNAL_DECLARATION_NOT_ATTESTED"] = (
+    plan_provenance: Literal["EXTERNAL_DECLARATION_NOT_ATTESTED", "REGISTERED_IN_LOCAL_STATE"] = (
         "EXTERNAL_DECLARATION_NOT_ATTESTED"
     )
+    registry: RegistryEvidence | None = None
     declared_harness_commit: str
     declared_prompt_hash: str
     declared_parameter_hash: str

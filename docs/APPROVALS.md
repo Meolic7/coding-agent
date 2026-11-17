@@ -88,7 +88,7 @@ profile = "ask_writes"
 仅保存模型环境变量名称与 endpoint hash，不保存 API key 或 endpoint 明文。不读取项目配置。
 旧 run 没有可信 setup 时拒绝猜测，配置/协议/包版本不兼容时也不自动迁移续接契约。
 
-continue 先读取 schema 3/4 的一致性只读 SQL 快照和受限控制文件。PENDING 时直接退出 8，
+continue 先读取 schema 3/4/5 的一致性只读 SQL 快照和受限控制文件。PENDING 时直接退出 8，
 不探测 Docker 或读模型环境变量。默认不读取当前配置；显式 --config 必须与保存配置相同，
 没有更换项目、镜像、脚本或预算的覆盖参数。批准或拒绝后先预检原实际镜像，再重组执行器。
 实时模型从原变量重新解析，同一模型/endpoint/参数/价格身份必须一致；密钥可轮换，账本不重置。

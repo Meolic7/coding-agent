@@ -12,6 +12,7 @@ from coding_harness import __version__
 from coding_harness.config import SandboxConfig
 from coding_harness.contracts.errors import CancellationRequested, ExecutionUncertain, HarnessError
 from coding_harness.contracts.evaluation import CandidateSource, GradeCase, GradingResult
+from coding_harness.contracts.registry import TrialReference
 from coding_harness.contracts.types import (
     ErrorInfo,
     PolicyContext,
@@ -36,6 +37,7 @@ from coding_harness.runtime.doctor import DockerReport
 from coding_harness.state.artifacts import LocalArtifacts
 from coding_harness.state.locks import run_lock
 from coding_harness.state.sqlite import SQLiteStore
+from coding_harness.state.trials import RegistryRejected, TrialRegistry
 from coding_harness.tools.executor import Gateway
 from coding_harness.tools.schema import RunCommand, normalize
 
@@ -96,10 +98,12 @@ class DockerGrader:
         *,
         client: DockerTransport | None = None,
         on_created: Callable[[str], None] | None = None,
+        trial: TrialReference | None = None,
     ) -> None:
         self.state_dir, self.config, self.report, self.store = state_dir, config, report, store
         self.client = client or DockerCLI()
         self.on_created = on_created
+        self.trial = trial
 
     async def evaluate(
         self,
@@ -155,15 +159,40 @@ class DockerGrader:
                 sort_keys=True,
             )
         )
-        run = Application.initialize_run(
-            self.store,
-            f"Trusted grading {metadata.fixture_id} {case}",
-            metadata.budget,
-            plan_hash,
-            metadata.baseline_manifest_hash,
-            "docker",
-            purpose="grader",
-        )
+        task = f"Trusted grading {metadata.fixture_id} {case}"
+        if self.trial is None:
+            run = Application.initialize_run(
+                self.store,
+                task,
+                metadata.budget,
+                plan_hash,
+                metadata.baseline_manifest_hash,
+                "docker",
+                purpose="grader",
+            )
+        else:
+            if source is None:
+                raise RegistryRejected("TRIAL_GRADING_REQUIRES_AGENT_SOURCE")
+            registry = TrialRegistry(self.store)
+            slots = [
+                slot
+                for slot in registry.record(self.trial.plan_id).plan.trials
+                if slot.trial_id == self.trial.trial_id
+            ]
+            if len(slots) != 1 or (
+                slots[0].fixture_id != metadata.fixture_id
+                or slots[0].fixture_version != metadata.version
+                or slots[0].fixture_manifest_hash != content_hash(metadata.model_dump_json())
+            ):
+                raise RegistryRejected("TRIAL_GRADER_FIXTURE_MISMATCH")
+            run = registry.allocate_grader(
+                self.trial,
+                agent_run_id=source.run_id,
+                task=task,
+                budget=metadata.budget,
+                model_hash=plan_hash,
+                project_id=metadata.baseline_manifest_hash,
+            )
         if self.on_created is not None:
             self.on_created(run.run_id)
         artifacts = LocalArtifacts(self.state_dir, run.run_id)

@@ -27,7 +27,8 @@ class SyntheticBackend:
     created = []
     behavior = ""
 
-    def __init__(self, state_dir, config, report, store, *, on_created=None):
+    def __init__(self, state_dir, config, report, store, *, on_created=None, trial=None):
+        assert trial is None, "Registered trials require the actual allocator, not this stub"
         self.store, self.on_created = store, on_created
 
     async def evaluate(self, bundle, candidate, case, *, source=None):

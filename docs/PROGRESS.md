@@ -7,7 +7,7 @@
 | M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，未实测 |
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、工具 ASK API、Docker 范围指纹、显式写审批与 CLI 续接；未知执行的恢复决策待补齐 | 离线恢复/审批/取消/指纹/续接 PASS；真实验收受环境阻塞 |
-| M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、计划绑定的只读汇总；trial 编排待补齐 | 离线协议/评分/报告 PASS；真实服务/评分与 Windows NOT_RUN |
+| M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地计划登记、独立 trial 分配和只读汇总；自动批量编排待补齐 | 离线协议/评分/报告/登记 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、视图审计、显式命令记忆及失效管理；模型摘要/记忆检索待实现 | 离线视图/记忆 PASS；真实质量/成本影响 NOT_RUN |
 | M5 Windows/apply | NOT_STARTED | NOT_RUN |
 
@@ -62,10 +62,10 @@ wheel hash 见 [image-build.json](../docker/image-build.json)。
 继续 M2 的未知执行后明确决策及故障窗口验收。M1 在支持 cgroup 内存/CPU/PID
 控制的环境补真实 Docker F01/F04、超时、输出和隔离验收。无需因这一已知阻塞迁移整个开发。
 
-M3 的实时入口预算、独立 grader、十项夹具、来源绑定与只读报告已实现，后续补 trial 编排；
+M3 的实时入口预算、独立 grader、十项夹具、来源绑定、本地登记/分配与只读报告已实现，后续补自动批量编排；
 未知执行的恢复决策、M4 模型摘要/记忆检索、M5 Windows/apply 仍待实现。
 Windows 离线 CI 仅已配置，完整 Windows/Docker Desktop 保持 NOT_RUN_PLATFORM。
-数据库当前 schema=4，事务升级既有 schema=1/2/3；未知版本或缺失迁移链拒绝打开。
+数据库当前 schema=5，事务升级既有 schema=1/2/3/4；未知版本或缺失迁移链拒绝打开。
 
 ## 本轮安装包与入口复核
 
@@ -465,3 +465,41 @@ hash 已核对并记录在 image-build.json，开发规范原文未改动。
 控制状态或调用 worker 前即遇到内存/PID/CPU 限制缺失。已安装 CLI 的实际 doctor 退出 4，
 新镜像 AVAILABLE、worker protocol=1、fingerprint=1。真实 Docker 续接、Windows 和付费模型
 保持 NOT_RUN，未推送 GitHub。详见 [APPROVALS](APPROVALS.md) 和显式配置示例。
+
+## M3：固定本地计划与原子分配独立试验
+
+新增 RegisteredPlan/TrialReference/TrialBinding、本地 TrialRegistry 与 eval register/trials。
+登记前校验可信 fixture 字节/清单和原始文件版本，拒绝已绑定旧 run 的计划；记录的分母不能
+缩减或修改。同 ID/同内容重复登记返回原记录和原时间，注册时间由存储事务内控制器生成。
+完整 expected_config_revision 成为登记必填项，避免实时模型 profile 漏掉上下文或沙箱配置。
+外部历史报告继续兼容没有该字段的旧计划，不将其追认成事前登记。
+
+run 和 eval grade-candidate 新增成对的 --registered-plan/--trial-id。在原单包、统一网关与
+Docker 边界内，核对模型、完整配置、预算、任务、策略和实际镜像后，原子创建新 session/run/
+初始 user 消息、一次性绑定及双侧审计。每个角色只分配一次，两连接争抢只有一个成功；
+已有成功或失败 run 不能被绑定/替换。导入文件清单不匹配登记基线时，在请求模型前停止。
+重复试验不继承上一候选/对话/评分反馈；grader 绑定精确来源与 fixture，另用独立会话/卷。
+人工审批 continue 沿用原 run 与账本，不重新分配槽位或扩大预算。
+
+登记报告 --registered-plan 在同一一致性只读 SQL 快照中读取固定计划、全体分配和运行证据，
+核对登记/分配事件、run 起始审计、顺序/时间和身份，不提供外部文件覆盖受控记录的路径。
+未运行、准备失败、未评分和错误都保留在分母；原始登记 hash 与含绑定的报告计划 hash 分列。
+REGISTERED_IN_LOCAL_STATE 仅表示本地协议，Git commit、prompt 模板和全局参数声明仍为
+EXTERNAL_DECLARATION_NOT_ATTESTED，不证明全部外部试验都已登记，也不宣称抵御恶意管理员。
+
+SQL **schema 5** 新增计划/绑定/登记事件表，现有 1–4 事务升级，旧 JSON 不改写；失败迁移
+及登记/分配/审计写入失败完整回滚。查询和登记报告不自动升级，外部报告只读兼容 schema 3/4/5。
+自动批量 trial 编排、不可变构建源码证明及真实模型成绩仍待后续，未引入任何隐式付费评测。
+
+新增 **29 项**离线验证；完整 **722 passed / 12 deselected**，Linux 无 skip。Ruff/格式与
+mypy（72 源文件）通过。覆盖配置/任务/镜像/预算漂移、完整配置固定、分母不变、时钟回退、
+双连接竞争、登记和 run 审计回滚、损坏/替换/缺失绑定、只读 CLI、旧 schema 升级失败、
+重复试验的独立会话/原始字节、基线失配前阻断模型，以及真实组装器配合 fake Docker/XML 的
+来源→新 grader→登记报告链。此链为合成执行证据，不是容器或模型成绩。
+
+wheel/sdist 与执行镜像重建通过；从 /tmp 确认独立环境加载 site-packages 后运行新增 29 项，
+全部通过，测试仅借用仓库的 fake transport。新 image ID 和 wheel/锁定依赖 hash 已核对并
+记录到 image-build.json，附件开发规范 SHA-256 不变。新增真实 Docker 重复试验用例，显式
+选择 **1 failed at preflight**，退出 1，尚未创建控制状态或分配试验；已安装 CLI 实际 doctor
+退出 4，仍缺内存/PID/CPU 限制。真实 Docker/Windows/付费模型保持 NOT_RUN，未推送 GitHub。
+使用方式及可信范围见 [TRIALS](TRIALS.md)。

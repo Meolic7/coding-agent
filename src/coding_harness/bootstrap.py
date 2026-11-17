@@ -8,6 +8,7 @@ from coding_harness.context.history import HistoryContext
 from coding_harness.context.views import BoundedHistoryContext
 from coding_harness.contracts.errors import HarnessError
 from coding_harness.contracts.interfaces import ContextManager, ModelBudget, ModelProvider, TextSink
+from coding_harness.contracts.registry import TrialReference
 from coding_harness.contracts.types import (
     ErrorInfo,
     ModelError,
@@ -48,6 +49,7 @@ from coding_harness.runtime.workspaces import WorkspaceError
 from coding_harness.state.artifacts import LocalArtifacts
 from coding_harness.state.locks import run_lock
 from coding_harness.state.sqlite import SQLiteStore
+from coding_harness.state.trials import TrialRegistry
 from coding_harness.testing import InMemoryRunner
 from coding_harness.tools.executor import Gateway
 
@@ -135,14 +137,32 @@ def build_demo(
 class ProjectPreparer:
     """Bind the explicit project choice to one run; the core receives only a Protocol."""
 
-    def __init__(self, workspace: DockerWorkspace, project: Path) -> None:
+    def __init__(
+        self, workspace: DockerWorkspace, project: Path, expected_baseline: str | None = None
+    ) -> None:
         self.workspace, self.project = workspace, project
+        self.expected_baseline = expected_baseline
 
     async def prepare(self, run_id: str) -> None:
         if run_id != self.workspace.runner.run_id:
             raise ValueError("Project preparation run binding mismatch")
         try:
             await self.workspace.prepare(self.project)
+            if self.expected_baseline is not None:
+                prepared = [
+                    e for e in self.workspace.store.events(run_id) if e.kind == "workspace.prepared"
+                ]
+                if (
+                    len(prepared) != 1
+                    or prepared[0].payload.get("manifest_hash") != self.expected_baseline
+                ):
+                    raise HarnessError(
+                        ErrorInfo(
+                            code="TRIAL_BASELINE_MISMATCH",
+                            layer="environment",
+                            message="The imported workspace does not match the registered fixture",
+                        )
+                    )
         except WorkspaceError as exc:
             raise HarnessError(
                 ErrorInfo(
@@ -157,6 +177,39 @@ def validate_run_preflight(config: Config, report: DockerReport) -> None:
     create_plan(config.sandbox, report, new_id("run"), new_id("attempt"), ["true"])
     if config.policy.profile == "ask_writes" and report.workspace_fingerprint_version != "1":
         raise SandboxUnavailable("WORKSPACE_FINGERPRINT_REQUIRED")
+
+
+def _initialize_agent(
+    store: SQLiteStore,
+    task: str,
+    config: Config,
+    model_hash: str,
+    project: Path,
+    report: DockerReport,
+    trial: TrialReference | None,
+) -> Run:
+    project_id = content_hash(str(project.resolve()))
+    if trial is not None:
+        assert report.image_id is not None
+        return TrialRegistry(store).allocate_agent(
+            trial,
+            task=task,
+            budget=config.run,
+            model_hash=model_hash,
+            project_id=project_id,
+            policy_revision=config.policy_revision,
+            image_id=report.image_id,
+            config_revision=config.revision,
+        )
+    return Application.initialize_run(
+        store,
+        task,
+        config.run,
+        model_hash,
+        project_id,
+        "docker",
+        policy_revision=config.policy_revision,
+    )
 
 
 class ContinuationPreparer:
@@ -191,18 +244,19 @@ def build_docker_run(
     report: DockerReport,
     *,
     client: DockerTransport | None = None,
+    trial: TrialReference | None = None,
 ) -> tuple[Application, Run, DockerWorkspace]:
     # A second immutable plan validation protects non-CLI callers from bypassing preflight.
     validate_run_preflight(config, report)
     model = ScriptedModel(script.turns, retain_requests=False)
-    run = Application.initialize_run(
+    run = _initialize_agent(
         store,
         task,
-        config.run,
+        config,
         content_hash(f"scripted:{script.digest}:{config.revision}"),
-        content_hash(str(project.resolve())),
-        "docker",
-        policy_revision=config.policy_revision,
+        project,
+        report,
+        trial,
     )
     artifacts = LocalArtifacts(state_dir, run.run_id)
     script_path = artifacts.root.parent / "run-script.json"
@@ -219,7 +273,17 @@ def build_docker_run(
         store, state_dir, run, config, report.image_id, "scripted", script_hash=script.digest
     )
     return _assemble_docker(
-        state_dir, config, project, sink, store, report, model, run, artifacts, client=client
+        state_dir,
+        config,
+        project,
+        sink,
+        store,
+        report,
+        model,
+        run,
+        artifacts,
+        client=client,
+        expected_baseline=TrialRegistry(store).baseline_hash(trial) if trial else None,
     )
 
 
@@ -253,20 +317,21 @@ def build_live_run(
     report: DockerReport,
     *,
     client: DockerTransport | None = None,
+    trial: TrialReference | None = None,
 ) -> tuple[Application, Run, DockerWorkspace]:
     validate_run_preflight(config, report)
     planner = setup.planner
     if config.model != planner.settings.config or config.pricing != planner.profile.price:
         raise ValueError("Live model setup configuration mismatch")
     planner.validate_budget(config.run)
-    run = Application.initialize_run(
+    run = _initialize_agent(
         store,
         task,
-        config.run,
+        config,
         planner.profile.identity_hash,
-        content_hash(str(project.resolve())),
-        "docker",
-        policy_revision=config.policy_revision,
+        project,
+        report,
+        trial,
     )
     artifacts = LocalArtifacts(state_dir, run.run_id)
     profile_path = artifacts.root.parent / "model-profile.json"
@@ -318,6 +383,7 @@ def build_live_run(
         model_budget=planner,
         context_window_tokens=planner.settings.config.context_window_tokens,
         max_output_tokens=planner.settings.config.max_output_tokens,
+        expected_baseline=TrialRegistry(store).baseline_hash(trial) if trial else None,
     )
 
 
@@ -337,6 +403,7 @@ def _assemble_docker(
     context_window_tokens: int | None = None,
     max_output_tokens: int = 0,
     continuation: RunSetup | None = None,
+    expected_baseline: str | None = None,
 ) -> tuple[Application, Run, DockerWorkspace]:
     runner = DockerRunner(config.sandbox, report, run.run_id, client or DockerCLI(), artifacts)
     workspace = DockerWorkspace(runner, state_dir, store)
@@ -363,7 +430,9 @@ def _assemble_docker(
         lambda run_id: run_lock(state_dir / "locks", run_id),
         sink,
         finalizer=workspace,
-        preparer=ProjectPreparer(workspace, project) if project is not None else None,
+        preparer=ProjectPreparer(workspace, project, expected_baseline)
+        if project is not None
+        else None,
         approval_preparer=ContinuationPreparer(workspace, state_dir, continuation, run)
         if continuation is not None
         else None,

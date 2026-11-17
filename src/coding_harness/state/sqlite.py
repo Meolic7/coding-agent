@@ -74,6 +74,18 @@ CREATE TABLE memories(
     UNIQUE(project_id, source_run_id, source_attempt_id));
 CREATE INDEX memories_project ON memories(project_id);
 """
+_EVALUATION_SCHEMA = """
+CREATE TABLE evaluation_plans(plan_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+CREATE TABLE evaluation_bindings(
+    plan_id TEXT NOT NULL REFERENCES evaluation_plans, trial_id TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('agent', 'grader')),
+    run_id TEXT NOT NULL UNIQUE REFERENCES runs,
+    session_id TEXT NOT NULL UNIQUE REFERENCES sessions, data TEXT NOT NULL,
+    PRIMARY KEY(plan_id, trial_id, role));
+CREATE TABLE evaluation_events(
+    plan_id TEXT NOT NULL REFERENCES evaluation_plans, seq INTEGER NOT NULL,
+    kind TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(plan_id, seq));
+"""
 _TERMINAL = {
     RunStatus.COMPLETED,
     RunStatus.FAILED,
@@ -97,8 +109,8 @@ class SQLiteStore:
         try:
             store.db.execute("PRAGMA query_only=ON")
             store.db.execute("BEGIN")
-            if store._schema_versions() not in ([1, 2, 3], [1, 2, 3, 4]):
-                raise ValueError("Read-only reports require state schema 3 or 4")
+            if store._schema_versions() not in ([1, 2, 3], [1, 2, 3, 4], [1, 2, 3, 4, 5]):
+                raise ValueError("Read-only reports require state schema 3, 4 or 5")
             return store
         except BaseException:
             store.close()
@@ -115,7 +127,7 @@ class SQLiteStore:
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
                 versions = self._schema_versions()
-                for version in (1, 2, 3, 4):
+                for version in (1, 2, 3, 4, 5):
                     if version not in versions:
                         self._apply_migration(version)
                         self.db.execute(
@@ -138,12 +150,18 @@ class SQLiteStore:
             if exists
             else []
         )
-        if versions not in ([], [1], [1, 2], [1, 2, 3], [1, 2, 3, 4]):
+        if versions not in ([], [1], [1, 2], [1, 2, 3], [1, 2, 3, 4], [1, 2, 3, 4, 5]):
             raise ValueError("Unsupported state schema version or migration chain")
         return versions
 
     def _apply_migration(self, version: int) -> None:
-        script = {1: _SCHEMA, 2: _APPROVAL_SCHEMA, 3: _MODEL_SCHEMA, 4: _MEMORY_SCHEMA}[version]
+        script = {
+            1: _SCHEMA,
+            2: _APPROVAL_SCHEMA,
+            3: _MODEL_SCHEMA,
+            4: _MEMORY_SCHEMA,
+            5: _EVALUATION_SCHEMA,
+        }[version]
         # executescript implicitly commits; execute fixed statements inside our transaction.
         for statement in script.split(";"):
             if statement.strip():

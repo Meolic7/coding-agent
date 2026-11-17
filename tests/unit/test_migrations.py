@@ -52,7 +52,7 @@ def test_version_one_upgrade_preserves_existing_json_and_history(tmp_path):
         assert store.approvals(legacy.run_id) == []
         assert store.db.execute(
             "SELECT version FROM schema_migrations ORDER BY version"
-        ).fetchall() == [(1,), (2,), (3,), (4,)]
+        ).fetchall() == [(1,), (2,), (3,), (4,), (5,)]
     finally:
         store.close()
     reopened = SQLiteStore(path)

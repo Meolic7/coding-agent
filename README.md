@@ -131,7 +131,7 @@ uv run harness --state-dir PATH continue RUN_ID --json
 先暂停审批；可使用 [示例配置](examples/ask-writes.toml)，配合 run 的实际 `--image`。
 approve 只记录决定，continue 才重验指纹并续接原任务卷、模型配置及预算，不重新导入原项目。
 该生产入口已通过离线替身验证，真实 Docker 续接和真实 apply 仍待验收。现有 schema 1 状态会事务升级到
-schema 4，包含审批表、模型预算账本及项目记忆。详见 [APPROVALS](docs/APPROVALS.md)。
+schema 5，包含审批表、模型预算账本、项目记忆及试验登记。详见 [APPROVALS](docs/APPROVALS.md)。
 
 ## 开发验证
 
@@ -155,3 +155,5 @@ uv run python scripts/check_docker.py --required --image sha256:ACTUAL_IMAGE_ID
 项目记忆当前仅显式管理，不自动注入模型或执行其中命令。
 已有试验可按明确计划生成只读汇总，包含缺失项、失败费用和未知用量，见
 [REPORTING](docs/REPORTING.md)。该入口不启动模型或容器，自动 trial 调度仍待实现。
+新试验可先登记固定计划，再显式分配独立 Agent/grader run；重复项和失败不会被替换，见
+[TRIALS](docs/TRIALS.md)。登记、查询和登记报告也不启动模型或容器。

@@ -1,5 +1,6 @@
 """Summarize every declared attempt from a consistent read-only control-state snapshot."""
 
+import json
 from collections import Counter
 from decimal import Decimal, localcontext
 from pathlib import Path
@@ -9,6 +10,7 @@ from coding_harness.contracts.reporting import (
     EvaluationPlan,
     EvaluationReport,
     OutcomeSummary,
+    RegistryEvidence,
     TokenSummary,
     TrialOutcome,
     TrialReport,
@@ -22,6 +24,7 @@ from coding_harness.evaluation.files import EvaluationDirectory
 from coding_harness.evaluation.sources import load_agent_candidate
 from coding_harness.state.accounting import money
 from coding_harness.state.sqlite import SQLiteStore
+from coding_harness.state.trials import TrialRegistry
 
 
 def load_plan(directory: Path) -> EvaluationPlan:
@@ -201,6 +204,9 @@ def _trial(
         }
     )
     configured = [event for event in events if event.kind == "model.configured"]
+    config_revision = configured[0].payload.get("config_revision") if len(configured) == 1 else None
+    if isinstance(config_revision, str):
+        report = report.model_copy(update={"config_revision": config_revision})
     provider = configured[0].payload.get("provider") if len(configured) == 1 else "unknown"
     records = store.model_requests(run.run_id)
     started = max(
@@ -254,6 +260,13 @@ def _trial(
     ):
         return report.model_copy(
             update={"outcome": "EVIDENCE_ERROR", "reason": "SOURCE_MODEL_CONFIG_MISMATCH"}
+        )
+    if slot.expected_config_revision is not None and (
+        (configured and config_revision != slot.expected_config_revision)
+        or (run.status != RunStatus.CREATED and not configured)
+    ):
+        return report.model_copy(
+            update={"outcome": "EVIDENCE_ERROR", "reason": "PLANNED_CONFIGURATION_MISMATCH"}
         )
     if slot.grading_run_id is None:
         return report
@@ -341,7 +354,7 @@ def _trial(
     )
 
 
-def summarize_plan(plan: EvaluationPlan, fixtures: Path, state_dir: Path) -> EvaluationReport:
+def validate_plan_fixtures(plan: EvaluationPlan, fixtures: Path) -> dict[str, FixtureBundle]:
     bundles: dict[str, FixtureBundle] = {}
     for slot in plan.trials:
         if slot.fixture_id not in bundles:
@@ -351,43 +364,100 @@ def summarize_plan(plan: EvaluationPlan, fixtures: Path, state_dir: Path) -> Eva
             metadata.model_dump_json()
         ):
             raise CandidateRejected("EVALUATION_PLAN_FIXTURE_MISMATCH")
+    return bundles
+
+
+def summarize_plan(plan: EvaluationPlan, fixtures: Path, state_dir: Path) -> EvaluationReport:
+    bundles = validate_plan_fixtures(plan, fixtures)
     database = state_dir / "state.sqlite3"
     store = SQLiteStore.read_only(database) if database.exists() else None
     try:
-        trials = [_trial(slot, bundles[slot.fixture_id], store, state_dir) for slot in plan.trials]
-        return EvaluationReport(
-            plan_id=plan.plan_id,
-            plan_hash=content_hash(plan.model_dump_json()),
-            declared_harness_commit=plan.declared_harness_commit,
-            declared_prompt_hash=plan.declared_prompt_hash,
-            declared_parameter_hash=plan.declared_parameter_hash,
-            summary=_outcomes(trials),
-            by_task={
-                key: _outcomes(
-                    [
-                        trial
-                        for trial in trials
-                        if f"{trial.fixture_id}@{trial.fixture_version}:{trial.variant}" == key
-                    ]
-                )
-                for key in sorted(
-                    {
-                        f"{trial.fixture_id}@{trial.fixture_version}:{trial.variant}"
-                        for trial in trials
-                    }
-                )
-            },
-            by_variant={
-                key: _outcomes([trial for trial in trials if trial.variant == key])
-                for key in sorted({trial.variant for trial in trials})
-            },
-            by_provider={
-                key: _outcomes([trial for trial in trials if trial.provider == key])
-                for key in sorted({trial.provider for trial in trials})
-            },
-            usage=_usage(trials),
-            trials=trials,
-        )
+        return _summarize(plan, bundles, state_dir, store)
     finally:
         if store is not None:
             store.close()
+
+
+def summarize_registered_plan(plan_id: str, fixtures: Path, state_dir: Path) -> EvaluationReport:
+    store = SQLiteStore.read_only(state_dir / "state.sqlite3")
+    try:
+        registry = TrialRegistry(store)
+        record = registry.record(plan_id)
+        bindings = registry.bindings(plan_id)
+        bundles = validate_plan_fixtures(record.plan, fixtures)
+        if record.baseline_hashes != {
+            key: bundle.manifest.baseline_manifest_hash for key, bundle in bundles.items()
+        }:
+            raise CandidateRejected("EVALUATION_REGISTERED_BASELINE_MISMATCH")
+        bound = {(b.reference.trial_id, b.role): b.run_id for b in bindings}
+        plan = EvaluationPlan.model_validate(
+            {
+                **record.plan.model_dump(),
+                "trials": [
+                    slot.model_copy(
+                        update={
+                            "agent_run_id": bound.get((slot.trial_id, "agent")),
+                            "grading_run_id": bound.get((slot.trial_id, "grader")),
+                        }
+                    )
+                    for slot in record.plan.trials
+                ],
+            }
+        )
+        result = _summarize(plan, bundles, state_dir, store)
+        return result.model_copy(
+            update={
+                "plan_provenance": "REGISTERED_IN_LOCAL_STATE",
+                "registry": RegistryEvidence(
+                    registered_plan_hash=record.plan_hash,
+                    registered_record_hash=record.record_hash,
+                    registered_at=record.registered_at,
+                    bindings_hash=content_hash(
+                        json.dumps([b.model_dump(mode="json") for b in bindings], sort_keys=True)
+                    ),
+                    allocated_agents=sum(b.role == "agent" for b in bindings),
+                    allocated_graders=sum(b.role == "grader" for b in bindings),
+                ),
+            }
+        )
+    finally:
+        store.close()
+
+
+def _summarize(
+    plan: EvaluationPlan,
+    bundles: dict[str, FixtureBundle],
+    state_dir: Path,
+    store: SQLiteStore | None,
+) -> EvaluationReport:
+    trials = [_trial(slot, bundles[slot.fixture_id], store, state_dir) for slot in plan.trials]
+    return EvaluationReport(
+        plan_id=plan.plan_id,
+        plan_hash=content_hash(plan.model_dump_json()),
+        declared_harness_commit=plan.declared_harness_commit,
+        declared_prompt_hash=plan.declared_prompt_hash,
+        declared_parameter_hash=plan.declared_parameter_hash,
+        summary=_outcomes(trials),
+        by_task={
+            key: _outcomes(
+                [
+                    trial
+                    for trial in trials
+                    if f"{trial.fixture_id}@{trial.fixture_version}:{trial.variant}" == key
+                ]
+            )
+            for key in sorted(
+                {f"{trial.fixture_id}@{trial.fixture_version}:{trial.variant}" for trial in trials}
+            )
+        },
+        by_variant={
+            key: _outcomes([trial for trial in trials if trial.variant == key])
+            for key in sorted({trial.variant for trial in trials})
+        },
+        by_provider={
+            key: _outcomes([trial for trial in trials if trial.provider == key])
+            for key in sorted({trial.provider for trial in trials})
+        },
+        usage=_usage(trials),
+        trials=trials,
+    )

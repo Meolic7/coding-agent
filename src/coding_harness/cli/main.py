@@ -34,12 +34,14 @@ from coding_harness.contracts.errors import (
     RecoveryNotAllowed,
 )
 from coding_harness.contracts.evaluation import FixtureValidation
+from coding_harness.contracts.registry import TrialReference
 from coding_harness.contracts.types import Budget, RunStatus, content_hash, utc_now
 from coding_harness.evaluation.candidates import CandidateRejected
 from coding_harness.evaluation.catalog import inspect_suite, load_fixture
 from coding_harness.evaluation.docker_grader import DockerGrader
 from coding_harness.evaluation.files import inspect_candidate
-from coding_harness.evaluation.reporting import load_plan, summarize_plan
+from coding_harness.evaluation.registry import prepare_registration
+from coding_harness.evaluation.reporting import load_plan, summarize_plan, summarize_registered_plan
 from coding_harness.evaluation.sources import load_agent_candidate
 from coding_harness.evaluation.validation import validate_fixture
 from coding_harness.memory.service import ProjectMemories
@@ -50,6 +52,7 @@ from coding_harness.runtime.docker_plan import SandboxUnavailable
 from coding_harness.runtime.doctor import DockerReport, doctor
 from coding_harness.runtime.run_setup import SetupRejected, load_setup
 from coding_harness.state.sqlite import SQLiteStore
+from coding_harness.state.trials import RegistryRejected, TrialRegistry
 
 app = typer.Typer(no_args_is_help=True, help="Coding Agent Harness — offline demo and Docker runs.")
 eval_app = typer.Typer(no_args_is_help=True, help="Independent evaluation preparation.")
@@ -123,6 +126,17 @@ def main(
 def options(ctx: typer.Context) -> Options:
     assert isinstance(ctx.obj, Options)
     return ctx.obj
+
+
+def trial_reference(plan_id: str | None, trial_id: str | None) -> TrialReference | None:
+    if (plan_id is None) != (trial_id is None):
+        raise RegistryRejected("TRIAL_REFERENCE_REQUIRES_PLAN_AND_TRIAL")
+    if plan_id is None or trial_id is None:
+        return None
+    try:
+        return TrialReference(plan_id=plan_id, trial_id=trial_id)
+    except ValueError:
+        raise RegistryRejected("TRIAL_REFERENCE_INVALID") from None
 
 
 def _memory_operation(
@@ -294,28 +308,111 @@ def inspect_fixtures_command(
         raise typer.Exit(2) from None
 
 
+@eval_app.command(name="register")
+def register_evaluation_command(
+    ctx: typer.Context,
+    plan_dir: Annotated[Path, typer.Option(help="Trusted unbound plan.json directory.")],
+    fixtures: Annotated[Path, typer.Option(help="Trusted local10 fixture directory.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Register an immutable local denominator; never starts Docker or a model."""
+    settings = options(ctx)
+    store: SQLiteStore | None = None
+    try:
+        root, control = fixtures.resolve(strict=True), settings.state_dir.resolve()
+        if root.is_relative_to(control) or control.is_relative_to(root):
+            raise CandidateRejected("EVALUATION_CONTROL_DIRECTORY_OVERLAP")
+        prepared = prepare_registration(load_plan(plan_dir), root)
+        store = SQLiteStore(settings.state_dir / "state.sqlite3")
+        registered = TrialRegistry(store).register(prepared)
+        output(
+            {
+                "status": "REGISTERED_IN_LOCAL_STATE",
+                "registration": registered.model_dump(mode="json"),
+                "runs_started": 0,
+            },
+            as_json=as_json,
+        )
+    except (CandidateRejected, RegistryRejected) as exc:
+        output({"status": "INVALID_REGISTRATION", "error_code": str(exc)}, as_json=as_json)
+        raise typer.Exit(2) from None
+    except (sqlite3.Error, OSError, ValueError):
+        output(
+            {"status": "REGISTRY_UNAVAILABLE", "error_code": "CONTROL_EVIDENCE_UNAVAILABLE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    finally:
+        if store is not None:
+            store.close()
+
+
+@eval_app.command(name="trials")
+def evaluation_trials_command(
+    ctx: typer.Context,
+    plan_id: str,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Read the complete registered plan and allocated identities without migrating state."""
+    store: SQLiteStore | None = None
+    try:
+        store = SQLiteStore.read_only(options(ctx).state_dir / "state.sqlite3")
+        registry = TrialRegistry(store)
+        record = registry.record(plan_id)
+        bindings = registry.bindings(plan_id)
+        output(
+            {
+                "status": "REGISTERED_IN_LOCAL_STATE",
+                "registration": record.model_dump(mode="json"),
+                "bindings": [b.model_dump(mode="json") for b in bindings],
+                "runs_started": 0,
+            },
+            as_json=as_json,
+        )
+    except RegistryRejected as exc:
+        output({"status": "INVALID_TRIAL_SELECTION", "error_code": str(exc)}, as_json=as_json)
+        raise typer.Exit(2) from None
+    except (sqlite3.Error, OSError, ValueError, KeyError):
+        output(
+            {"status": "REGISTRY_UNAVAILABLE", "error_code": "CONTROL_EVIDENCE_UNAVAILABLE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    finally:
+        if store is not None:
+            store.close()
+
+
 @eval_app.command(name="report")
 def evaluation_report_command(
     ctx: typer.Context,
-    plan_dir: Annotated[
-        Path, typer.Option(help="Trusted directory containing explicit plan.json.")
-    ],
     fixtures: Annotated[Path, typer.Option(help="Trusted local10 fixture directory.")],
+    plan_dir: Annotated[
+        Path | None, typer.Option(help="Trusted directory containing explicit plan.json.")
+    ] = None,
+    registered_plan: Annotated[
+        str | None, typer.Option(help="Use an immutable local registration.")
+    ] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Summarize all declared trial slots using recorded evidence; never starts a trial."""
     settings = options(ctx)
     try:
-        plan = load_plan(plan_dir)
+        if (plan_dir is None) == (registered_plan is None):
+            raise CandidateRejected("EVALUATION_REPORT_REQUIRES_ONE_PLAN_SOURCE")
         root, control = fixtures.resolve(strict=True), settings.state_dir.resolve()
         if root.is_relative_to(control) or control.is_relative_to(root):
             raise CandidateRejected("EVALUATION_CONTROL_DIRECTORY_OVERLAP")
-        result = summarize_plan(plan, root, settings.state_dir)
+        if registered_plan is not None:
+            result = summarize_registered_plan(registered_plan, root, settings.state_dir)
+        else:
+            assert plan_dir is not None
+            result = summarize_plan(load_plan(plan_dir), root, settings.state_dir)
         output(result.model_dump(mode="json"), as_json=as_json)
-    except CandidateRejected as exc:
+    except (CandidateRejected, RegistryRejected) as exc:
         output({"status": "INVALID_REPORT_INPUT", "error_code": str(exc)}, as_json=as_json)
         raise typer.Exit(2) from None
-    except (sqlite3.Error, OSError, ValueError):
+    except (sqlite3.Error, OSError, ValueError, KeyError):
         output(
             {"status": "REPORT_UNAVAILABLE", "error_code": "CONTROL_EVIDENCE_UNAVAILABLE"},
             as_json=as_json,
@@ -464,6 +561,8 @@ def grade_candidate_command(
     run_id: str,
     fixtures: Annotated[Path, typer.Option(help="Explicit trusted local10 fixture directory.")],
     fixture: Annotated[str, typer.Option(help="Fixture ID, F01 through F10.")],
+    registered_plan: Annotated[str | None, typer.Option(help="Registered plan ID.")] = None,
+    trial_id: Annotated[str | None, typer.Option(help="Registered trial slot ID.")] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Grade a frozen Agent run against a trusted fixture in a new grading volume."""
@@ -477,6 +576,7 @@ def grade_candidate_command(
         grading_run_id = created
 
     try:
+        reference = trial_reference(registered_plan, trial_id)
         source_root, control = fixtures.resolve(strict=True), settings.state_dir.resolve()
         if control.is_relative_to(source_root) or source_root.is_relative_to(control):
             raise CandidateRejected("EVALUATION_CONTROL_DIRECTORY_OVERLAP")
@@ -510,6 +610,7 @@ def grade_candidate_command(
             DockerReport.model_validate(docker),
             store,
             on_created=remember,
+            trial=reference,
         )
         grade = asyncio.run(grader.evaluate(bundle, candidate, "candidate", source=source))
         output(
@@ -531,7 +632,7 @@ def grade_candidate_command(
             if grade.status == "PASSED"
             else 7
         )
-    except CandidateRejected as exc:
+    except (CandidateRejected, RegistryRejected) as exc:
         output(
             {
                 "status": "INVALID_CHANGESET",
@@ -998,6 +1099,8 @@ def run(
     image: Annotated[
         str | None, typer.Option(help="Local immutable execution image ID/digest.")
     ] = None,
+    registered_plan: Annotated[str | None, typer.Option(help="Registered plan ID.")] = None,
+    trial_id: Annotated[str | None, typer.Option(help="Registered trial slot ID.")] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Run the explicitly configured model or JSON script in Docker and export a frozen diff."""
@@ -1010,6 +1113,14 @@ def run(
     if not task.strip():
         output({"status": "INVALID_INPUT", "error_code": "TASK_REQUIRED"}, as_json=as_json)
         raise typer.Exit(2)
+    try:
+        reference = trial_reference(registered_plan, trial_id)
+    except ValueError:
+        output(
+            {"status": "INVALID_TRIAL_SELECTION", "error_code": "TRIAL_REFERENCE_INVALID"},
+            as_json=as_json,
+        )
+        raise typer.Exit(2) from None
     diagnostics = doctor(config.sandbox)
     docker = diagnostics["docker"]
     if (
@@ -1033,8 +1144,17 @@ def run(
             raise ValueError("Control directory overlaps selected project")
         report = DockerReport.model_validate(docker)
         validate_run_preflight(config, report)
+        if reference is not None:
+            registry_store = SQLiteStore.read_only(settings.state_dir / "state.sqlite3")
+            try:
+                TrialRegistry(registry_store).check_available(reference, "agent")
+            finally:
+                registry_store.close()
         definition = load_script(script) if script is not None else None
         live_setup = prepare_live_model(config) if script is None else None
+    except RegistryRejected as exc:
+        output({"status": "INVALID_TRIAL_SELECTION", "error_code": str(exc)}, as_json=as_json)
+        raise typer.Exit(2) from None
     except SandboxUnavailable as exc:
         output({"status": "BLOCKED_ENVIRONMENT", "error_code": str(exc)}, as_json=as_json)
         raise typer.Exit(4) from None
@@ -1075,6 +1195,7 @@ def run(
                 sink,
                 store,
                 report,
+                trial=reference,
             )
         else:
             assert live_setup is not None
@@ -1087,6 +1208,7 @@ def run(
                 sink,
                 store,
                 report,
+                trial=reference,
             )
         current_run_id = created.run_id
         summary = asyncio.run(application.execute(created.run_id))
@@ -1100,6 +1222,9 @@ def run(
         raise typer.Exit(_EXIT.get(summary.run.status, 6))
     except KeyboardInterrupt:
         interrupted_controller(as_json, current_run_id)
+    except RegistryRejected as exc:
+        output({"status": "INVALID_TRIAL_SELECTION", "error_code": str(exc)}, as_json=as_json)
+        raise typer.Exit(2) from None
     except Timeout:
         output({"status": "RECOVERY_REQUIRED", "error_code": "RUN_LOCK_BUSY"}, as_json=as_json)
         raise typer.Exit(6) from None

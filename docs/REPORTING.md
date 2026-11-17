@@ -7,7 +7,7 @@ harness --state-dir /CONTROL/agent-state eval report \
 
 plan-dir 内必须有明确选择的 plan.json。只读取 fixture 字节/AST、冻结产物和 SQLite 一致性
 只读快照，不迁移数据库、不改变 run/消息/事件、不启动 Docker、目标代码或模型请求。
-已有状态须为 schema 3/4；缺状态时仍能输出全部未绑定/缺失项，不创建控制目录。
+已有状态须为 schema 3/4/5；缺状态时仍能输出全部未绑定/缺失项，不创建控制目录。
 退出 0 表示报告生成成功，题目是否通过由 summary/trials 判定；非法计划退出 2，无法读取
 控制证据退出 6。全部未运行的示例见 [report-example](../evals/report-example/plan.json)。
 
@@ -18,10 +18,13 @@ plan-dir 内必须有明确选择的 plan.json。只读取 fixture 字节/AST、
 hash、策略、Agent 镜像和可选 Agent/grader run IDs。ID、task/variant/repetition 和 run 绑定
 必须唯一，不能重复计入某个成功 run。没有 Agent 绑定时不能填写 grader。
 
-外部计划不提供事前登记证明。输出始终标为 EXTERNAL_DECLARATION_NOT_ATTESTED：
+外部计划不提供事前登记证明。--plan-dir 的输出标为 EXTERNAL_DECLARATION_NOT_ATTESTED：
 commit、prompt 模板和参数声明尚不能从旧 run 独立验证。报告涵盖提供计划中的每一项，
-不能证明调用者列出了其所有实验。自动创建/持久化计划、trial 调度和不可变来源元数据仍待实现。
+不能证明调用者列出了其所有实验。新计划可先 eval register，再通过 --registered-plan 报告
+不可变的本地登记与分配记录；区别和配置固定值见 [TRIALS](TRIALS.md)。自动批量调度仍待实现。
 示例中 EXAMPLE 派生的配置/预算/任务 hash 需在绑定真实 run 前替换，不能当成真实试验配置。
+可选 expected_config_revision 在报告时与 model.configured 的完整配置 revision 核对；
+登记计划必须提供该字段，不能仅用实时模型的部分能力配置替代完整上下文/沙箱配置。
 
 源码/预算/模型/策略/Agent 镜像与计划核对，fixture 版本与 manifest hash 必须与可信目录
 相符。通过只来自已提交 COMPLETED 的独立 grader run 中的 GradingResult；来源 DTO、

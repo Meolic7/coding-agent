@@ -12,7 +12,7 @@ Docker、供应商 SDK、Rich、Typer 或文件锁实现。
 | context | 完整/近期完整轮次视图、全历史配对检查、输入估算与预算事件；模型摘要/记忆待实现 |
 | tools | 五种工具 schema、路径规范化、统一 Gateway |
 | policy | workspace / readonly ALLOW/DENY、显式 ask_writes；ASK 的参数/候选/基线/revision/有效期与一次性绑定 |
-| state | SQLite schema 4：会话、run、消息、usage、模型预算账本、attempt/执行身份、审批、项目记忆、事件、锁和有界 artifacts |
+| state | SQLite schema 5：会话、run、消息、usage、模型预算账本、attempt/执行身份、审批、项目记忆、试验登记/绑定、事件、锁和有界 artifacts |
 | testing | InMemoryRunner；仅测试与显式 simulated 演示使用 |
 | evaluation | 独立基线/候选校验、local10、DockerGrader、JUnit 与原始/参考/空候选验证；真实执行待验证 |
 | runtime | DockerRunner、worker、任务卷、有界传输、快照/归档、监测、finalizer、DockerReconciler |
