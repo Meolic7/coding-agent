@@ -19,6 +19,7 @@ from coding_harness.applying.cancel import cancel_apply
 from coding_harness.applying.execute import apply_in_worker
 from coding_harness.applying.prepare import prepare_apply
 from coding_harness.applying.project import ApplyReviewRejected
+from coding_harness.applying.recovery import ApplyRecoveryRejected, recovery_review_in_worker
 from coding_harness.applying.review import review_in_worker
 from coding_harness.bootstrap import (
     DemoScenario,
@@ -1180,6 +1181,46 @@ def resume(
     finally:
         if store is not None:
             store.close()
+
+
+@app.command(name="review-apply-recovery")
+def review_apply_recovery(
+    ctx: typer.Context,
+    operation_id: str,
+    project: Annotated[
+        Path,
+        typer.Option(help="Original project directory; files and retained slots are read only."),
+    ],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Compare settled apply journals with current files and retained versions; never restores."""
+    settings = options(ctx)
+    if not (settings.state_dir / "state.sqlite3").is_file():
+        output(
+            {"status": "INVALID_INPUT", "error_code": "APPLY_OPERATION_NOT_FOUND"}, as_json=as_json
+        )
+        raise typer.Exit(2)
+    try:
+        review = asyncio.run(recovery_review_in_worker(settings.state_dir, operation_id, project))
+        output(
+            {"review": review.model_dump(mode="json"), "observation_hash": review.observation_hash},
+            as_json=as_json,
+        )
+        if review.status == "REQUIRES_ATTENTION":
+            raise typer.Exit(6)
+    except ApplyRecoveryRejected as exc:
+        code = str(exc)
+        output({"status": "APPLY_RECOVERY_REVIEW_REJECTED", "error_code": code}, as_json=as_json)
+        raise typer.Exit(
+            2
+            if code in {"APPLY_OPERATION_NOT_FOUND", "APPLY_OPERATION_ID_INVALID"}
+            else 4
+            if code.endswith("UNSUPPORTED")
+            else 6
+        ) from None
+    except KeyboardInterrupt:
+        output({"status": "APPLY_RECOVERY_REVIEW_INTERRUPTED", "files_written": 0}, as_json=as_json)
+        raise typer.Exit(130) from None
 
 
 @app.command(name="cancel-apply")

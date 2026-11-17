@@ -9,7 +9,7 @@
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、观察绑定的放弃决定、工具 ASK、Docker 范围指纹、写审批与 CLI 续接；重新规划/检查点决策待补齐 | 离线恢复/放弃/审批/取消/指纹/续接 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、显式脚本批次和只读汇总；实时模型批次待补齐 | 离线协议/评分/报告/登记/脚本编排 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、确定性证据压缩及来源核对、命令记忆/失效管理及预算内引用；语义模型摘要/其他记忆类型待实现 | 离线视图/证据/记忆/引用 PASS；真实质量/成本影响 NOT_RUN |
-| M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 原子回写/旧版本/日志及显式取消；恢复/回滚/清理与 Windows 适配待实现 | Linux 文件/真实进程故障与取消 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
+| M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 原子回写/旧版本/日志、显式取消与只读恢复核对；实际恢复/回滚/清理与 Windows 适配待实现 | Linux 文件/真实进程故障、取消与恢复核对 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
 
 ## 已实现
 
@@ -767,3 +767,37 @@ wheel/sdist 构建和仓库外安装通过，确认从 site-packages 加载后�
 未创建任务项目/执行回写，主体 NOT_RUN_BLOCKED_PREFLIGHT。真实 Docker 来源全链路、
 Windows 和付费模型继续待验证；没有付费调用或 GitHub 推送。恢复/回滚/保留版本清理仍
 待实现，M5 保持部分实现，操作说明见 [APPLY](APPLY.md)。
+
+## M5：恢复前只读核对实际文件与保留版本
+
+新增 `review-apply-recovery APPLY_OPERATION_ID --project ORIGINAL --json`，只接受已终结
+的 Linux 回写操作。显式核对原项目/根身份、日志中的父身份和私有保留目录，逐个观察当前
+文件与保留槽的内容/普通权限/版本，分别显示未派发、跳过、已记录结果、未决意图和偏离。
+不会把历史保留路径直接作为可信文件；父目录重建、私有目录替换和链接等情况拒绝。
+
+未决 INTENT 即使结果字节/旧版本符合预期，也不补记成功或确定数量。原 APPLIED 后发生
+用户编辑只在报告显示偏离，不改写历史操作。报告保留 recorded_files_written 的未知值，
+自身 files_written=0、restore_authorized=false；观察 hash 不能作为恢复批准。保留 inode
+中的迟到编辑会被观察到，不自动清理。实际继续写入、回滚和清理仍待实现，M5 保持部分。
+
+固定可信 -I 读取进程限时 30 秒/1 MiB/100 项，不执行目标模块、不初始化 native 写入或
+Docker。SQL 只读快照验证方案/审批/审计，关闭后才读取文件，再重开核对控制证据 hash；
+读取期间合法审批变化也不能混入同一报告。来源 blobs 缺失时仍可观察实际保留 inode，
+这不重新证明完整候选来源。全项目非原子观察的限制明确保留，schema 继续为 6。
+
+新增 **36 项**检查，包括真实创建/交换/删除后的观察、当前/保留版本迟到编辑、链接/
+硬链接/FIFO/不安全目录、根/父身份替换、读取期间当前/父/私有目录替换、旧日志缺失父身份、
+冻结 blobs 缺失、控制快照变化、worker 绑定/输出/取消和 CLI。真实可信子进程分别停在
+文件效果前、效果后结果落库前、结果落库后三处并被杀死，重开后保留日志事实与未知数量，
+不改写原状态。观察前后完整 SQL dump 与实际文件字节保持一致；来源运行记录为合成数据。
+
+完整离线回归 **1009 passed / 16 deselected**，Linux 无 skip；Ruff/格式与 mypy（92 个源
+文件）通过。附件原文 SHA-256 不变，没有将合成来源当作真实 Docker 验收。
+
+wheel/sdist 构建与仓库外安装通过；确认加载 site-packages 后恢复核对 36、取消 25、执行
+42 项共 **103 passed**，安装 CLI 的新入口 help 可用。镜像真实重建并核对实际 ID、wheel/
+requirements hash，更新 [image-build.json](../docker/image-build.json)。已安装 doctor
+退出 4，镜像 AVAILABLE/protocol=1/fingerprint=1，内存/PID/CPU 限制仍缺失。扩展真实
+Docker 导出→审查/审批/撤销→回写→恢复核对用例，显式选择 **1 failed at preflight**，
+退出 1；未创建任务项目或执行主体，NOT_RUN_BLOCKED_PREFLIGHT。真实 Docker 来源全链路、
+Windows 和付费模型继续待验证，没有付费调用或 GitHub 推送；详见 [APPLY](APPLY.md)。

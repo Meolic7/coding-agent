@@ -61,6 +61,7 @@ POSIX 上可显式运行 `review-apply RUN_ID --project /ORIGINAL/PROJECT --json
 APPROVED_NOT_APPLIED。Linux 上可显式 `apply APPLY_OPERATION_ID --json` 执行已批准方案，
 保留实际旧版本及逐文件日志；冲突/中断保持未完成状态，详见 [APPLY](docs/APPLY.md)。
 `cancel-apply APPLY_OPERATION_ID` 可撤销待执行方案或请求活动写入器停止后续文件，保留已完成的变更。
+`review-apply-recovery APPLY_OPERATION_ID --project /ORIGINAL/PROJECT` 可只读核对日志、当前文件和保留版本。
 项目记忆支持显式登记成功测试命令、查看、文件检查、禁用和删除，见 [MEMORY](docs/MEMORY.md)。
 禁止盲目重放未完成 run。eval 提供只读产物检查与严格 Docker 夹具验证，
 见 [EVALUATION](docs/EVALUATION.md)。
