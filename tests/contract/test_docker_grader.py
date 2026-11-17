@@ -249,3 +249,66 @@ async def test_original_reference_and_empty_have_distinct_run_and_volume_identit
     ]
     assert len(set(volumes)) == 3
     assert all(not any("reference/" in path for path in client.volume) for client in clients)
+
+
+async def test_candidate_grading_binds_authoritative_source_and_keeps_source_terminal(
+    tmp_path,
+):
+    from test_candidate_source import synthetic_source
+
+    from coding_harness.evaluation.sources import load_agent_candidate
+
+    state, store, source_run, real_fixture, _ = synthetic_source(tmp_path)
+    try:
+        fixture = replace(
+            real_fixture, manifest=real_fixture.manifest.model_copy(update={"image_ref": IMAGE})
+        )
+        candidate, source = load_agent_candidate(fixture, state, store, source_run.run_id)
+        before = store.read_run(source_run.run_id), store.events(source_run.run_id)
+        grader = DockerGrader(
+            state,
+            SandboxConfig(image=IMAGE),
+            report().model_copy(update={"image_reference": IMAGE}),
+            store,
+            client=GradingDocker(fixture),
+        )
+        grade = await grader.evaluate(fixture, candidate, "candidate", source=source)
+        assert grade.status == "PASSED" and grade.source == source
+        assert grade.run_id != source.run_id
+        assert (store.read_run(source_run.run_id), store.events(source_run.run_id)) == before
+    finally:
+        store.close()
+
+
+async def test_candidate_without_source_or_with_modified_evidence_cannot_start_grading(tmp_path):
+    from test_candidate_source import synthetic_source
+
+    from coding_harness.evaluation.sources import load_agent_candidate
+
+    state, store, source_run, real_fixture, _ = synthetic_source(tmp_path)
+    try:
+        fixture = replace(
+            real_fixture, manifest=real_fixture.manifest.model_copy(update={"image_ref": IMAGE})
+        )
+        candidate, source = load_agent_candidate(fixture, state, store, source_run.run_id)
+        client = GradingDocker(fixture)
+        grader = DockerGrader(
+            state,
+            SandboxConfig(image=IMAGE),
+            report().model_copy(update={"image_reference": IMAGE}),
+            store,
+            client=client,
+        )
+        with pytest.raises(CandidateRejected, match="GRADING_SOURCE_BINDING_REQUIRED"):
+            await grader.evaluate(fixture, candidate, "candidate")
+        with pytest.raises(CandidateRejected, match="GRADING_SOURCE_EVIDENCE_MISMATCH"):
+            await grader.evaluate(
+                fixture,
+                candidate,
+                "candidate",
+                source=source.model_copy(update={"model_config_hash": "0" * 64}),
+            )
+        assert not client.calls
+        assert store.db.execute("SELECT count(*) FROM runs").fetchone()[0] == 1
+    finally:
+        store.close()

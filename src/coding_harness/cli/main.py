@@ -36,6 +36,7 @@ from coding_harness.evaluation.candidates import CandidateRejected
 from coding_harness.evaluation.catalog import inspect_suite, load_fixture
 from coding_harness.evaluation.docker_grader import DockerGrader
 from coding_harness.evaluation.files import inspect_candidate
+from coding_harness.evaluation.sources import load_agent_candidate
 from coding_harness.evaluation.validation import validate_fixture
 from coding_harness.models.scripts import load_script
 from coding_harness.policy.approvals import ApprovalService
@@ -282,6 +283,107 @@ def validate_fixtures_command(
                 "error_code": "GRADING_CONTROL_UNAVAILABLE",
                 "run_id": current_run_id,
                 "completed_fixtures": len(validations),
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    finally:
+        if store is not None:
+            store.close()
+
+
+@eval_app.command(name="grade-candidate")
+def grade_candidate_command(
+    ctx: typer.Context,
+    run_id: str,
+    fixtures: Annotated[Path, typer.Option(help="Explicit trusted local10 fixture directory.")],
+    fixture: Annotated[str, typer.Option(help="Fixture ID, F01 through F10.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Grade a frozen Agent run against a trusted fixture in a new grading volume."""
+    settings = options(ctx)
+    config = settings.config()
+    store: SQLiteStore | None = None
+    grading_run_id: str | None = None
+
+    def remember(created: str) -> None:
+        nonlocal grading_run_id
+        grading_run_id = created
+
+    try:
+        source_root, control = fixtures.resolve(strict=True), settings.state_dir.resolve()
+        if control.is_relative_to(source_root) or source_root.is_relative_to(control):
+            raise CandidateRejected("EVALUATION_CONTROL_DIRECTORY_OVERLAP")
+        suite = inspect_suite(source_root)
+        if fixture not in {item.fixture_id for item in suite.fixtures}:
+            raise CandidateRejected("FIXTURE_ID_INVALID")
+        bundle = load_fixture(source_root / fixture, fixture)
+        database = settings.state_dir / "state.sqlite3"
+        if not database.is_file():
+            raise CandidateRejected("SOURCE_RUN_NOT_FOUND")
+        store = SQLiteStore(database)
+        candidate, source = load_agent_candidate(bundle, settings.state_dir, store, run_id)
+        sandbox = config.sandbox.model_copy(update={"image": bundle.manifest.image_ref})
+        diagnostics = doctor(sandbox)
+        docker = diagnostics.get("docker")
+        if not isinstance(docker, dict) or docker.get("status") != "PREFLIGHT_READY_NOT_VERIFIED":
+            output(
+                {
+                    "status": "BLOCKED_ENVIRONMENT",
+                    "error_code": "STRICT_DOCKER_PREFLIGHT_REQUIRED",
+                    "source_run_id": run_id,
+                    "doctor": diagnostics,
+                    "graded_jobs": 0,
+                },
+                as_json=as_json,
+            )
+            raise typer.Exit(4)
+        grader = DockerGrader(
+            settings.state_dir,
+            sandbox,
+            DockerReport.model_validate(docker),
+            store,
+            on_created=remember,
+        )
+        grade = asyncio.run(grader.evaluate(bundle, candidate, "candidate", source=source))
+        output(
+            {
+                "grading": grade.model_dump(mode="json"),
+                "source_usage": [item.model_dump(mode="json") for item in store.usages(run_id)],
+                "source_model_turns": source.model_turns,
+                "grading_model_requests": grade.model_requests,
+            },
+            as_json=as_json,
+        )
+        grade_run = store.read_run(grade.run_id)
+        raise typer.Exit(
+            130
+            if grade.status == "CANCELLED"
+            else 6
+            if grade_run.status == RunStatus.RECOVERY_REQUIRED
+            else 0
+            if grade.status == "PASSED"
+            else 7
+        )
+    except CandidateRejected as exc:
+        output(
+            {
+                "status": "INVALID_CHANGESET",
+                "error_code": str(exc),
+                "source_run_id": run_id,
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(2) from None
+    except KeyboardInterrupt:
+        interrupted_controller(as_json, grading_run_id)
+    except (sqlite3.Error, OSError, ValueError, HarnessError, ExecutionUncertain, Timeout):
+        output(
+            {
+                "status": "RECOVERY_REQUIRED",
+                "error_code": "GRADING_CONTROL_UNAVAILABLE",
+                "run_id": grading_run_id,
+                "source_run_id": run_id,
             },
             as_json=as_json,
         )

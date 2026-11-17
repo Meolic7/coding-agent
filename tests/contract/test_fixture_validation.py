@@ -30,7 +30,7 @@ class SyntheticBackend:
     def __init__(self, state_dir, config, report, store, *, on_created=None):
         self.store, self.on_created = store, on_created
 
-    async def evaluate(self, bundle, candidate, case):
+    async def evaluate(self, bundle, candidate, case, *, source=None):
         metadata = bundle.manifest
         run = Application.initialize_run(
             self.store,
@@ -48,6 +48,8 @@ class SyntheticBackend:
         if self.behavior == "interrupt":
             raise KeyboardInterrupt
         failed = case != "reference"
+        if self.behavior == "candidate_pass" and case == "candidate":
+            failed = False
         if self.behavior == f"{case}_unexpected":
             failed = not failed
         status = "FAILED_TESTS" if failed else "PASSED"
@@ -87,6 +89,7 @@ class SyntheticBackend:
             execution_seconds=0.0,
             total_seconds=0.0,
             package_version=__version__,
+            source=source,
         )
         if self.behavior == "cancel":
             self.store.request_cancel(run.run_id)

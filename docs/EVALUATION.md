@@ -104,7 +104,8 @@ pytest 禁用自动插件、conftest 和项目 addopts，使用固定配置/根�
 夹具 VALIDATED 必须同时满足：原始与空候选的全部 FAIL_TO_PASS 失败且 PASS_TO_PASS 通过，
 参考修复的全部可信测试通过；三次证据必须绑定同一 fixture/版本/镜像和不同 run。
 产品行为不匹配继续记录其他夹具；基础设施错误或取消停止后续调度，报告所有计划数与未运行项。
-夹具验证不是 coding eval，不产生模型成功率。正式模型 trial 与 Agent 候选评分入口仍待接续。
+夹具验证不是 coding eval，不产生模型成功率。正式模型 trial 编排仍待接续；
+已有 Agent 候选可通过下述独立入口评分。
 
 评分 run 标记 purpose=grader、model_turns=0；摘要记录 image、manifest/候选/config hash、
 有效命令时限、准备/执行/总时长、每个测试结果和 package version。
@@ -116,3 +117,34 @@ grading-result artifact 先准备，SQL run 成功提交终态后才返回；失
 离线使用合成 JUnit、fake Docker 和合成验证后端检查组合行为，不算真实容器验收。
 tests/docker/test_fixture_grading.py 显式运行时检查全部十题的 30 个独立评分任务；
 当前环境在预检处非零退出，评分主体未执行。Windows 与恶意作弊抵抗不在本轮验证范围内。
+
+## 已有 Agent run 的候选评分
+
+```sh
+uv run harness --state-dir /CONTROL/agent-state eval grade-candidate RUN_ID \
+  --fixtures /ABSOLUTE/PATH/evals/local10 --fixture F01 --json
+```
+
+只接受 purpose=agent、Docker 模式且已确认 COMPLETED / FAILED / BUDGET_EXCEEDED 的来源；
+还必须有完整冻结导出。恢复中、取消、模拟或评分 run 不作来源。输入从同一控制目录的
+runs/RUN_ID/snapshot 和 changes 读取，逐文件策略来自可信 fixture，不采用候选自带权限。
+
+除 fixture 基线和每个 blob，还核对 SQLite 中唯一的 workspace.prepared / workspace.exported：
+snapshot ID、基线、完整性、ChangeSet hash 与顺序须一致。替换产物并重新计算文件 hash 仍会
+因导出记录不匹配而拒绝。评分前再次绑定来源证据，不能把另一来源关联到该候选。
+该验证依赖可信控制状态；不宣称抵御拥有 SQLite 写权限的恶意管理员。
+
+评分创建新的 session/run/卷，不改变来源 run 的终态、消息、用量或事件。摘要关联来源 ID、
+停止类别、模型配置/task/budget hash、策略、模型/工具次数、snapshot/ChangeSet 和审计 hash。
+来源执行镜像与评分镜像分别记录，手动评分不假设二者相同。model.configured 标明
+scripted / openai_compatible / unknown，缺失来源类型保持 unknown，矛盾记录拒绝。
+协议适配器类型不等于已证明真实模型能力；ScriptedModel/未知来源的通过不能算真实模型成绩。
+
+输出将 source_usage、source_model_turns 与 grading_model_requests 分开。来源失败或未知费用
+保持原值，不在评分时重新计价或当作免费；本次评分不调用模型。成功退出 0 只表示独立测试通过，
+不是来源 Agent run 终态改变，也不是完整 coding eval 汇总。测试失败退出 7，非法候选退出 2，
+预检阻塞退出 4，需恢复退出 6，已确认取消退出 130。
+
+tests/docker/test_candidate_grading.py 覆盖真实 ScriptedModel 工具编辑、导出和独立评分串联；
+当前在资源预检处受阻，尚未执行。即使用例未来通过，也只证明脚本决策下的执行/评分闭环，
+不表示真实模型解题成功率。

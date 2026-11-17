@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from coding_harness.contracts.types import Budget, Contract, content_hash
+from coding_harness.contracts.types import Budget, Contract, RunStatus, content_hash
 from coding_harness.contracts.workspace import FileEntry
 
 type GradeCase = Literal["original", "reference", "empty", "candidate"]
@@ -61,6 +61,24 @@ class TestObservation(Contract):
     outcome: Literal["PASSED", "FAILED", "ERROR", "SKIPPED"]
 
 
+class CandidateSource(Contract):
+    run_id: str = Field(pattern=r"^run_[a-f0-9]{32}$")
+    run_status: RunStatus
+    stop_code: str | None = None
+    model_config_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    provider: Literal["scripted", "openai_compatible", "unknown"] = "unknown"
+    image_id: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+    budget_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    task_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    policy_revision: str
+    model_turns: int = Field(ge=0)
+    tool_calls: int = Field(ge=0)
+    snapshot_id: str
+    baseline_manifest_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    changeset_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    evidence_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class GradingResult(Contract):
     schema_version: Literal[1] = 1
     run_id: str = Field(pattern=r"^run_[a-f0-9]{32}$")
@@ -84,6 +102,7 @@ class GradingResult(Contract):
     total_seconds: float = Field(ge=0, allow_inf_nan=False)
     model_requests: Literal[0] = 0
     package_version: str
+    source: CandidateSource | None = None
 
 
 class FixtureValidation(Contract):

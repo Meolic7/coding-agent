@@ -165,3 +165,16 @@ DockerGrader 不使用 ModelProvider，单独创建 purpose=grader 的 run/sessi
 报告先存 artifact，再提交 SQL 终态，提交失败不返回通过。未知执行保留恢复状态、取消需要
 复核停止，证据与任务卷保留。验证计划清楚列出未运行的后续任务，不把基础设施失败排除成成功。
 实际容器验收仍受当前资源限制阻塞，fake 后端/合成 XML 只证明协议与控制流程。
+
+## 2026-11-16：评分绑定来源冻结记录，来源模型类型与评分结果分别报告
+
+grade-candidate 仅从同一控制目录读取已确认 Agent run 的 snapshot/changes，按可信 fixture
+策略验证，并与 SQLite 中唯一准备/导出记录核对。候选自行换内容并重算 hash 不足以更换来源。
+评分前再核对 source evidence；来源状态、消息、用量和事件不被修改。
+
+完整冻结的失败/预算停止候选也可评分，避免仅评成功停止的 Agent 而忽略已产生结果；
+恢复中、取消、模拟及评分 run 不作为来源。新评分使用独立 run/卷，来源和评分镜像分别记账。
+
+来源 provider 从受控 model.configured 记录识别，缺失为 unknown；保留 task/budget/model
+配置和审计 hash、停止类别及计数。ScriptedModel、未知来源、协议兼容服务都不自动等于
+已验证真实模型成绩。来源用量原样展示，评分模型请求始终 0，不把未知费用改成免费。

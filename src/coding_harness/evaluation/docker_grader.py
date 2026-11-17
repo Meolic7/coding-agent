@@ -11,7 +11,7 @@ from pathlib import Path
 from coding_harness import __version__
 from coding_harness.config import SandboxConfig
 from coding_harness.contracts.errors import CancellationRequested, ExecutionUncertain, HarnessError
-from coding_harness.contracts.evaluation import GradeCase, GradingResult
+from coding_harness.contracts.evaluation import CandidateSource, GradeCase, GradingResult
 from coding_harness.contracts.types import (
     ErrorInfo,
     PolicyContext,
@@ -26,6 +26,7 @@ from coding_harness.evaluation.candidates import CandidateRejected, ValidatedCan
 from coding_harness.evaluation.catalog import FixtureBundle
 from coding_harness.evaluation.files import EvaluationDirectory, _json
 from coding_harness.evaluation.reports import parse_junit, report_status
+from coding_harness.evaluation.sources import source_evidence
 from coding_harness.policy.workspace import WorkspacePolicy
 from coding_harness.runtime.docker_client import DockerCLI, DockerTransport
 from coding_harness.runtime.docker_plan import create_plan
@@ -105,6 +106,8 @@ class DockerGrader:
         bundle: FixtureBundle,
         candidate: ValidatedCandidate,
         case: GradeCase,
+        *,
+        source: CandidateSource | None = None,
     ) -> GradingResult:
         metadata = bundle.manifest
         if (
@@ -131,10 +134,18 @@ class DockerGrader:
         )
         if expected_hash is not None and candidate.review.final_manifest_hash != expected_hash:
             raise CandidateRejected("GRADING_CASE_BINDING_MISMATCH")
+        if (case == "candidate") != (source is not None):
+            raise CandidateRejected("GRADING_SOURCE_BINDING_REQUIRED")
+        if (
+            source is not None
+            and source_evidence(self.store, source.run_id, candidate.review) != source
+        ):
+            raise CandidateRejected("GRADING_SOURCE_EVIDENCE_MISMATCH")
         plan_hash = content_hash(
             json.dumps(
                 {
                     "kind": "trusted-grader-v1",
+                    "source": source.model_dump(mode="json") if source is not None else None,
                     "fixture": metadata.model_dump(mode="json"),
                     "candidate": candidate.review.final_manifest_hash,
                     "case": case,
@@ -316,6 +327,7 @@ class DockerGrader:
                     "execution_seconds": execution_seconds,
                     "total_seconds": time.perf_counter() - started,
                     "package_version": __version__,
+                    "source": source,
                 }
             )
             reference = artifacts.save("grading-result", grade.model_dump_json().encode())

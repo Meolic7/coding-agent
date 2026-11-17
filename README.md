@@ -62,6 +62,9 @@ uv run harness --state-dir /tmp/harness-f01-state run \
 在具备强制资源限制且存在 fixture 固定镜像的环境，可运行
 `eval validate-fixtures --fixtures /ABSOLUTE/PATH/evals/local10 --suite local10`。
 它分别执行原始、参考和空候选；当前云端在预检处退出 4，不执行评分或模型请求。
+已完成且基线匹配的 Docker Agent run 可用
+`eval grade-candidate RUN_ID --fixtures /ABSOLUTE/PATH/evals/local10 --fixture F01`
+独立评分。来源用量和终态保留；检查候选、导出记录和严格预检后才创建新评分卷。
 
 ## 显式模型运行
 

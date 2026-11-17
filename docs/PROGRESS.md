@@ -1,13 +1,13 @@
 # 开发进度
 
-更新：2026-11-16（UTC）。当前交付 `0.1.0a0`。
+更新：2026-11-17（UTC）。当前交付 `0.1.0a0`。
 
 | 阶段 | implementation_status | verification_status |
 | --- | --- | --- |
 | M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，未实测 |
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
 | M2 恢复与审批 | PARTIAL：UNKNOWN、reconcile/resume、通用审批、独立取消请求与当前控制者协调；工具 ASK/恢复决策待补齐 | 离线恢复/审批/取消 PASS；真实 REC01/CAN01 受环境阻塞 |
-| M3 模型与评测 | PARTIAL：OpenAI 兼容协议库、显式配置与失败用量保留；预算/实时入口/grader 待补齐 | 离线协议 PASS；真实服务与评分 NOT_RUN |
+| M3 模型与评测 | PARTIAL：实时模型入口、持久化 token/费用预算、local10、DockerGrader、候选来源绑定；trial 编排/汇总待补齐 | 489 项离线验证 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4–M5 | NOT_STARTED | NOT_RUN |
 
 ## 已实现
@@ -61,9 +61,10 @@ wheel hash 见 [image-build.json](../docker/image-build.json)。
 继续 M2 的工具 ASK 衔接、恢复后的明确决策及故障窗口验收。M1 在支持 cgroup 内存/CPU/PID
 控制的环境补真实 Docker F01/F04、超时、输出和隔离验收。无需因这一已知阻塞迁移整个开发。
 
-M3 的实时入口预算、独立 grader 与十项夹具、M4 压缩/记忆、M5 Windows/apply 仍待实现。
+M3 的实时入口预算、独立 grader、十项夹具与来源绑定已实现，后续补 trial 编排/汇总；
+完整工具 ASK/恢复决策、M4 压缩/记忆、M5 Windows/apply 仍待实现。
 Windows 离线 CI 仅已配置，完整 Windows/Docker Desktop 保持 NOT_RUN_PLATFORM。
-数据库当前 schema=2，事务升级既有 schema=1；未知版本或缺失迁移链拒绝打开。
+数据库当前 schema=3，事务升级既有 schema=1/2；未知版本或缺失迁移链拒绝打开。
 
 ## 本轮安装包与入口复核
 
@@ -270,3 +271,24 @@ trial/Agent 候选评分衔接尚待接续。详情见 [EVALUATION](EVALUATION.m
 wheel/sdist 与执行镜像重建通过，image-build.json 已同步实际 ID 和 wheel hash。
 仓库外独立 wheel 验证新命令与合成 JUnit 解析；实际 daemon 预检仍退出 4、graded_jobs=0，
 状态目录未创建，没有执行 fixture 或请求外部模型。附件原文 hash 未变。
+
+## M3：Agent 冻结候选与独立评分衔接
+
+新增 CandidateSource、来源证据校验和 eval grade-candidate。只接受已确认终态的 Docker
+Agent 来源及完整冻结导出；候选权限来自可信 fixture，并与 SQLite 的唯一准备/导出事件
+核对 snapshot、基线、ChangeSet 和完整性。评分前再次绑定证据，不改变来源终态/消息/用量/事件。
+失败和预算停止但完整冻结的候选可评分，恢复中、取消、模拟或评分 run 被拒绝。
+
+摘要记录来源 model/task/budget/策略、provider、源镜像、停止类别、步骤和审计 hash；
+ScriptedModel/unknown 明确标记，live profile hash 矛盾或多条配置记录拒绝。
+来源 usage 原样保留，评分模型请求单列 0，不伪造未知费用或真实模型成绩。
+
+新增 20 个来源/CLI/后端边界用例，完整离线 **489 passed / 8 deselected**，
+Ruff / 格式 / mypy（57 源文件）通过。数据源、评分与容器均为合成或 fake，
+未执行 fixture 源码、真实模型或真实容器评分；coding eval trial 编排与真实运行验收仍待接续。
+
+新增真实 ScriptedModel 工具编辑 → 冻结 → 来源绑定 → 新卷评分的端到端验收用例；
+显式选择时在预检处退出 1，三个资源 blocker 不变，工具/评分主体未执行。
+wheel/sdist 与执行镜像重建通过。独立安装 wheel 从仓库外读取合成来源和冻结文件，
+来源绑定通过，实际 daemon 预检退出 4、graded_jobs=0，未创建评分 run，来源状态/事件保持不变。
+合成来源标记 unknown，不作为真实 Agent 或模型成绩；没有项目源码执行或外部模型请求。

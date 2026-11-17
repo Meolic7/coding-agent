@@ -74,3 +74,8 @@ DockerGrader 不使用模型：在新 run/任务卷导入冻结输入和可信�
 pytest，再只读导出有界 JUnit。核对真实退出、逐测试结果和评分文件完整性，准备 artifact 后
 提交 SQL 终态；未知执行不重放，取消先核对停止。Run.purpose 默认 agent，评分设为 grader，
 兼容旧 JSON，无新 SQL 迁移。FixtureValidation 将三次独立证据合并，不将静态成功当作运行成绩。
+
+CandidateSource 将冻结候选与来源 run 的状态/用途、模型类型、配置/budget/task、镜像及
+唯一 workspace 准备/导出事件绑定；来源只读，评分另建 run。来源为 ScriptedModel 或未知时
+明确标记，不把适配器或 Docker 模式当作真实模型证据。grade-candidate 的编辑策略来自 fixture，
+不允许候选自选范围。预算停止/失败但完整冻结的候选可评分，未知执行不评分。

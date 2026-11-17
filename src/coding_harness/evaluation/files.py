@@ -120,10 +120,25 @@ def inspect_candidate(
 ) -> ValidatedCandidate:
     """Read only control directories. No target modules, patch tools, commands or Docker."""
     try:
+        with EvaluationDirectory(policy_directory) as policies:
+            policy = GradingPolicy.model_validate(
+                _json(policies.read_file("policy.json", 1024 * 1024))
+            )
+        return inspect_candidate_with_policy(baseline_directory, candidate_directory, policy)
+    except CandidateRejected:
+        raise
+    except (OSError, ValueError, RecursionError):
+        raise CandidateRejected("EVALUATION_INPUT_INVALID") from None
+
+
+def inspect_candidate_with_policy(
+    baseline_directory: Path, candidate_directory: Path, policy: GradingPolicy
+) -> ValidatedCandidate:
+    """Use the caller's trusted fixture policy; candidate data cannot select permissions."""
+    try:
         with (
             EvaluationDirectory(baseline_directory) as baseline,
             EvaluationDirectory(candidate_directory) as candidate,
-            EvaluationDirectory(policy_directory) as policies,
             EvaluationDirectory(baseline_directory / "blobs") as original_blobs,
             EvaluationDirectory(candidate_directory / "blobs") as candidate_blobs,
         ):
@@ -132,9 +147,6 @@ def inspect_candidate(
             )
             changeset = ChangeSet.model_validate(
                 _json(candidate.read_file("changes.json", 8 * 1024 * 1024))
-            )
-            policy = GradingPolicy.model_validate(
-                _json(policies.read_file("policy.json", 1024 * 1024))
             )
             return validate_candidate(snapshot, changeset, policy, original_blobs, candidate_blobs)
     except CandidateRejected:
