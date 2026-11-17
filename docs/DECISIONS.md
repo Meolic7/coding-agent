@@ -482,3 +482,28 @@ schema 7 新增 rollback_operations/rollback_events，保持原回写表、Run/c
 批准只记录决定，APPROVED_NOT_ROLLED_BACK 与消费异常分别展示，execution_available=false。
 不提供实际 rollback 执行、审批消费或文件清理。重复准备为独立请求，不续旧请求期限；
 inspect-rollback 为只读历史元数据，不要求项目还在，不等同于重新验证可恢复性。
+
+## 2026-11-17：回滚执行保留两套历史版本，逐文件确认逆向效果
+
+显式 rollback 只接受独立批准的 rollback ID。持自身操作锁与同一项目根 inode flock，
+重读原全范围恢复观察（排除观察时间，保留版本 hash）、大小写别名和来源控制状态，再将
+一次审批消费与 ROLLING_BACK 同事务提交。每个新意图与最终成功事务内再次核对来源控制；
+数据库事务不跨越文件读取或原子操作。模型工具 schema、统一 Gateway 与 Docker 边界不改。
+
+原 .harness/apply_ID 保留 inode 从不移动或删除；从逐层 no-follow 且 owner/0700/同设备的
+私有目录中有界读取原字节与版本，复制到独立 .harness/rollback_ID/序号.original 暂存。
+Linux renameat2 no-replace 重建、exchange 恢复更新、保留式移动撤销创建。实际被替换的
+候选 inode 在回滚槽保留，持有它的编辑器后续写入也有存放位置。更新前内容以副本恢复，
+不重新连接原编辑器 inode，也不宣称完整 ACL/所有权元数据迁移；文件沿用当前 UID/默认 GID、
+普通权限、无 xattr/ACL/特殊位和 2 MiB 限制。新读字节 helper 保留原 observe 的校验语义。
+
+file.intent 先提交，效果及内容/私有目录/原备份核对与 fsync 后才记 file.restored。迟到
+编辑只在当前仍为本次结果时尝试换回实际被替换 inode，否则保留双方并停止；所有这种
+竞争均为 ROLLBACK_INCOMPLETE。最终复核原全部路径、未选择路径、原备份与回滚槽，才记
+ROLLED_BACK。多文件非事务，原 apply 历史与来源 run/消息/模型账本不改写。
+
+固定 -I 可信工作进程 60 秒/64 KiB 控制响应；中断先杀死并回收进程，再只在操作锁空闲时
+记录未知计数与未决意图，禁止普通重跑。已完成重复返回历史，不覆盖后来的用户编辑。
+ROLLED_BACK 是当时确认，不等同于持续一致性或 grader 通过。生命周期新增字段有默认值，
+不进入旧身份 hash，schema 保持 7，使用既有 rollback 表；缺少开始证据的审批消费显示
+需关注及未知计数。显式回滚取消、未决恢复和版本清理继续独立实现，Windows 待验收。

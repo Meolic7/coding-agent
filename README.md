@@ -63,7 +63,8 @@ APPROVED_NOT_APPLIED。Linux 上可显式 `apply APPLY_OPERATION_ID --json` 执�
 `cancel-apply APPLY_OPERATION_ID` 可撤销待执行方案或请求活动写入器停止后续文件，保留已完成的变更。
 `review-apply-recovery APPLY_OPERATION_ID --project /ORIGINAL/PROJECT` 可只读核对日志、当前文件和保留版本。
 `prepare-rollback APPLY_OPERATION_ID --project /ORIGINAL/PROJECT` 可保存独立逆向方案和审批；
-`inspect-rollback ROLLBACK_ID` 可查询。批准后仍为 APPROVED_NOT_ROLLED_BACK，实际回滚待实现。
+`inspect-rollback ROLLBACK_ID` 可查询。批准后为 APPROVED_NOT_ROLLED_BACK，Linux 上可显式
+`rollback ROLLBACK_ID` 执行，保留原备份和实际被替换的文件版本。
 项目记忆支持显式登记成功测试命令、查看、文件检查、禁用和删除，见 [MEMORY](docs/MEMORY.md)。
 禁止盲目重放未完成 run。eval 提供只读产物检查与严格 Docker 夹具验证，
 见 [EVALUATION](docs/EVALUATION.md)。

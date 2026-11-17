@@ -2,12 +2,15 @@
 
 import json
 import re
+import sys
 from collections.abc import Callable
 from datetime import datetime
+from typing import Literal
 
 from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.rollback import (
     ROLLBACK_POLICY,
+    RollbackFileProgress,
     RollbackOperation,
     RollbackOperationView,
     RollbackPlan,
@@ -119,18 +122,232 @@ class RollbackOperations:
                     source.plan.project_id,
                     operation.plan.plan_hash,
                 )
-                or events
-                != [
-                    (
-                        1,
-                        "rollback.prepared",
-                        json.dumps({"identity_hash": operation.identity_hash}, sort_keys=True),
-                    )
-                ]
+                or not events
+                or events[0]
+                != (
+                    1,
+                    "rollback.prepared",
+                    json.dumps({"identity_hash": operation.identity_hash}, sort_keys=True),
+                )
             ):
                 raise RollbackRejected("ROLLBACK_OPERATION_AUDIT_MISMATCH")
-            self._approval(operation)
+            self._validate_lifecycle(operation, events)
             return operation
+
+    def _validate_lifecycle(
+        self, operation: RollbackOperation, events: list[tuple[int, str, str]]
+    ) -> None:
+        approval = self._approval(operation)
+        starts = [e for e in events if e[1] == "rollback.started"]
+        finishes = [e for e in events if e[1] == "rollback.finished"]
+        if (
+            [e[0] for e in events] != list(range(1, len(events) + 1))
+            or len(starts) > 1
+            or len(finishes) > 1
+            or sum(e[1] == "rollback.prepared" for e in events) != 1
+            or any(
+                e[1]
+                not in {
+                    "rollback.prepared",
+                    "rollback.started",
+                    "rollback.finished",
+                    "file.intent",
+                    "file.restored",
+                }
+                for e in events
+            )
+        ):
+            raise RollbackRejected("ROLLBACK_LIFECYCLE_INVALID")
+        finished = json.loads(finishes[0][2]) if finishes else None
+        status = (
+            finished["status"] if finished else "ROLLING_BACK" if starts else "WAITING_APPROVAL"
+        )
+        if (
+            operation.status != status
+            or operation.error_code != (finished.get("error_code") if finished else None)
+            or starts
+            and (
+                approval.consumed_at is None
+                or json.loads(starts[0][2]) != {"plan_hash": operation.plan.plan_hash}
+            )
+            or finishes
+            and finishes[0][0] != events[-1][0]
+            or finished
+            and (
+                status not in {"ROLLED_BACK", "ROLLBACK_CONFLICT", "ROLLBACK_INCOMPLETE"}
+                or (status == "ROLLBACK_CONFLICT") == bool(starts)
+            )
+        ):
+            raise RollbackRejected("ROLLBACK_LIFECYCLE_INVALID")
+        journal = self.journal(operation)
+        file_events = [e for e in events if e[1].startswith("file.")]
+        if file_events and (not starts or file_events[0][0] <= starts[0][0]):
+            raise RollbackRejected("ROLLBACK_LIFECYCLE_INVALID")
+        count = (
+            None
+            if status == "ROLLBACK_INCOMPLETE" or journal and journal[-1].state == "INTENT"
+            else len(journal)
+        )
+        if (
+            operation.files_written != count
+            or status == "ROLLED_BACK"
+            and (
+                len(journal) != len(operation.plan.changes)
+                or any(f.state != "RESTORED" for f in journal)
+            )
+        ):
+            raise RollbackRejected("ROLLBACK_LIFECYCLE_INVALID")
+
+    def journal(self, operation: RollbackOperation) -> list[RollbackFileProgress]:
+        result: list[RollbackFileProgress] = []
+        for kind, raw in self.store.db.execute(
+            "SELECT kind, data FROM rollback_events WHERE rollback_id=? "
+            "AND kind IN ('file.intent','file.restored') ORDER BY seq",
+            (operation.rollback_id,),
+        ):
+            record = RollbackFileProgress.model_validate_json(raw)
+            if record.index >= len(operation.plan.changes):
+                raise RollbackRejected("ROLLBACK_JOURNAL_INVALID")
+            change = operation.plan.changes[record.index]
+            if (record.path, record.expected_hash, record.restored_hash, record.slot_path) != (
+                change.path,
+                change.expected.content_hash,
+                change.restore_hash,
+                operation.slot_path(record.index),
+            ):
+                raise RollbackRejected("ROLLBACK_JOURNAL_INVALID")
+            if kind == "file.intent":
+                if (
+                    record.index != len(result)
+                    or record.state != "INTENT"
+                    or result
+                    and result[-1].state == "INTENT"
+                ):
+                    raise RollbackRejected("ROLLBACK_JOURNAL_INVALID")
+                result.append(record)
+            elif (
+                not result
+                or record.index != len(result) - 1
+                or result[-1].state != "INTENT"
+                or record.state != "RESTORED"
+                or record.model_copy(update={"state": "INTENT"}) != result[-1]
+            ):
+                raise RollbackRejected("ROLLBACK_JOURNAL_INVALID")
+            else:
+                result[-1] = record
+        return result
+
+    def _source_unchanged(self, operation: RollbackOperation) -> None:
+        source, _, control_hash = ApplyOperations(self.store).evidence(
+            operation.plan.source.operation_id
+        )
+        if (
+            source != operation.plan.source
+            or control_hash != operation.plan.review.control_evidence_hash
+        ):
+            raise RollbackRejected("ROLLBACK_SOURCE_CHANGED")
+
+    def _save(self, operation: RollbackOperation) -> None:
+        self.store.db.execute(
+            "UPDATE rollback_operations SET data=? WHERE rollback_id=?",
+            (operation.model_dump_json(), operation.rollback_id),
+        )
+
+    def _append(self, rollback_id: str, kind: str, data: dict[str, object]) -> None:
+        seq = self.store.db.execute(
+            "SELECT COALESCE(MAX(seq),0)+1 FROM rollback_events WHERE rollback_id=?", (rollback_id,)
+        ).fetchone()[0]
+        self.store.db.execute(
+            "INSERT INTO rollback_events VALUES(?, ?, ?, ?)",
+            (rollback_id, seq, kind, json.dumps(data, sort_keys=True)),
+        )
+
+    def begin(self, rollback_id: str) -> RollbackOperation:
+        with self.store.transaction():
+            operation = self.record(rollback_id)
+            if operation.status != "WAITING_APPROVAL":
+                raise RollbackRejected("ROLLBACK_OPERATION_NOT_WAITING")
+            self._source_unchanged(operation)
+            self.store._consume_approval(operation.binding, self.clock())
+            updated = operation.model_copy(update={"status": "ROLLING_BACK"})
+            self._save(updated)
+            self._append(rollback_id, "rollback.started", {"plan_hash": operation.plan.plan_hash})
+            return updated
+
+    def file_intent(self, rollback_id: str, index: int) -> None:
+        with self.store.transaction():
+            operation = self.record(rollback_id)
+            journal = self.journal(operation)
+            if (
+                operation.status != "ROLLING_BACK"
+                or index != len(journal)
+                or index >= len(operation.plan.changes)
+                or journal
+                and journal[-1].state == "INTENT"
+            ):
+                raise RollbackRejected("ROLLBACK_FILE_INTENT_INVALID")
+            self._source_unchanged(operation)
+            change = operation.plan.changes[index]
+            record = RollbackFileProgress(
+                index=index,
+                path=change.path,
+                expected_hash=change.expected.content_hash,
+                restored_hash=change.restore_hash,
+                slot_path=operation.slot_path(index),
+            )
+            self._append(rollback_id, "file.intent", record.model_dump(mode="json"))
+            self._save(operation.model_copy(update={"files_written": None}))
+
+    def file_restored(self, rollback_id: str) -> None:
+        with self.store.transaction():
+            operation = self.record(rollback_id)
+            journal = self.journal(operation)
+            if operation.status != "ROLLING_BACK" or not journal or journal[-1].state != "INTENT":
+                raise RollbackRejected("ROLLBACK_FILE_RESULT_INVALID")
+            record = journal[-1].model_copy(update={"state": "RESTORED"})
+            self._append(rollback_id, "file.restored", record.model_dump(mode="json"))
+            self._save(operation.model_copy(update={"files_written": len(journal)}))
+
+    def finish(
+        self,
+        rollback_id: str,
+        status: Literal["ROLLED_BACK", "ROLLBACK_CONFLICT", "ROLLBACK_INCOMPLETE"],
+        code: str | None = None,
+    ) -> RollbackOperationView:
+        with self.store.transaction():
+            operation = self.record(rollback_id)
+            if (
+                status == "ROLLBACK_CONFLICT"
+                and operation.status != "WAITING_APPROVAL"
+                or status != "ROLLBACK_CONFLICT"
+                and operation.status != "ROLLING_BACK"
+            ):
+                raise RollbackRejected("ROLLBACK_FINISH_INVALID")
+            if status == "ROLLED_BACK":
+                journal = self.journal(operation)
+                if len(journal) != len(operation.plan.changes) or any(
+                    f.state != "RESTORED" for f in journal
+                ):
+                    raise RollbackRejected("ROLLBACK_RESULT_INCOMPLETE")
+                self._source_unchanged(operation)
+            self._save(
+                operation.model_copy(
+                    update={
+                        "status": status,
+                        "error_code": code,
+                        "files_written": None
+                        if status == "ROLLBACK_INCOMPLETE"
+                        else operation.files_written,
+                    }
+                )
+            )
+            self._append(rollback_id, "rollback.finished", {"status": status, "error_code": code})
+            self.store._event(
+                operation.plan.source.plan.source_run_id,
+                "rollback.finished",
+                {"rollback_id": rollback_id, "status": status, "error_code": code},
+            )
+            return self.view(rollback_id)
 
     def _approval(self, operation: RollbackOperation) -> Approval:
         row = self.store.db.execute(
@@ -155,12 +372,19 @@ class RollbackOperations:
                 {
                     "operation": operation,
                     "approval": gate,
-                    "status": {
+                    "status": operation.status
+                    if operation.status != "WAITING_APPROVAL"
+                    else {
                         "WAITING_APPROVAL": "WAITING_APPROVAL",
                         "APPROVED": "APPROVED_NOT_ROLLED_BACK",
                         "DENIED": "DENIED_NOT_ROLLED_BACK",
                         "EXPIRED": "EXPIRED",
                         "CONSUMED": "CONSUMED_REQUIRES_ATTENTION",
                     }[gate.status],
+                    "execution_available": sys.platform == "linux",
+                    "files_written": None
+                    if operation.status == "WAITING_APPROVAL" and gate.status == "CONSUMED"
+                    else operation.files_written,
+                    "file_journal": self.journal(operation),
                 }
             )

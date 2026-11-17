@@ -25,10 +25,14 @@ class Observation:
 
 
 def observe(parent: int, name: str) -> Observation:
+    return read_observed(parent, name)[0]
+
+
+def read_observed(parent: int, name: str) -> tuple[Observation, bytes]:
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     except FileNotFoundError:
-        return Observation(None, None, None)
+        return Observation(None, None, None), b""
     with os.fdopen(fd, "rb") as stream:
         before = os.fstat(stream.fileno())
         try:
@@ -57,7 +61,7 @@ def observe(parent: int, name: str) -> Observation:
             raise ApplyOperationRejected("APPLY_FILE_CHANGED_DURING_READ")
         return Observation(
             hashlib.sha256(data).hexdigest(), stat.S_IMODE(before.st_mode), version(before)
-        )
+        ), data
 
 
 @dataclass

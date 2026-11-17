@@ -9,7 +9,7 @@
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、观察绑定的放弃决定、工具 ASK、Docker 范围指纹、写审批与 CLI 续接；重新规划/检查点决策待补齐 | 离线恢复/放弃/审批/取消/指纹/续接 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、显式脚本批次和只读汇总；实时模型批次待补齐 | 离线协议/评分/报告/登记/脚本编排 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、确定性证据压缩及来源核对、命令记忆/失效管理及预算内引用；语义模型摘要/其他记忆类型待实现 | 离线视图/证据/记忆/引用 PASS；真实质量/成本影响 NOT_RUN |
-| M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 原子回写/旧版本/日志、取消、恢复核对及独立回滚方案/审批；实际恢复/回滚/清理与 Windows 适配待实现 | Linux 文件/真实进程故障、取消/恢复核对/回滚准备 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
+| M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 回写/取消/恢复核对与独立审批回滚，保留原/被替换版本及日志；未决恢复、回滚取消、清理及 Windows 适配待实现 | Linux 文件/真实进程故障、取消/恢复核对/回滚 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
 
 ## 已实现
 
@@ -845,3 +845,46 @@ protocol=1/fingerprint=1，仍缺内存/PID/CPU 限制。真实导出→审查/�
 →回滚准备/审批用例已扩展，显式选择 **1 failed at preflight**，退出 1，未创建任务项目，
 主体 NOT_RUN_BLOCKED_PREFLIGHT。真实 Docker、Windows 和付费模型继续待验证；无付费调用
 或 GitHub 推送，操作说明见 [APPLY](APPLY.md)。
+
+## M5：独立审批后的 Linux 原子回滚与真实被替换版本
+
+新增 `rollback ROLLBACK_ID --json` 与固定可信 -I 写入进程，持独立操作锁和项目根 inode
+flock，完整重验原恢复观察/版本、来源控制与大小写别名后原子消费自身批准并开始
+ROLLING_BACK。每个新文件意图及最终成功事务内再查来源控制，数据库事务不跨越文件操作。
+原 apply 批准不能复用，原 apply 的历史终态/计数与来源 run/消息/模型账本不改写。
+
+从原私有槽有界读取原字节及元数据，复制到独立回滚槽；原备份 inode 从不移动/删除。
+Linux no-replace 重建、exchange 恢复更新、保留式移动撤销创建，真实被替换的候选 inode
+在回滚槽保留，编辑器已有句柄的后续写入也保留。新目录/槽位逐层 no-follow、身份、owner/
+0700/同设备检查，沿用普通权限、当前 UID/默认 GID、无 xattr/ACL/特殊位与 2 MiB 限制。
+更新前内容以副本恢复，不宣称原编辑器 inode 重新连接或完整元数据迁移。
+
+file.intent 先保存，效果后核对实际被替换内容、当前结果、原备份、私有目录及 fsync，再
+保存 file.restored 与计数。迟到编辑仅在当前仍为本次结果时尝试换回实际被替换版本，否则
+保留双方并停止，均为 ROLLBACK_INCOMPLETE。最终复核全部原范围、未选择路径与两套保留
+版本才记录 ROLLED_BACK。多文件非事务，后续用户编辑不改写历史已完成结果；重复完成只
+返回原结果。开始后失败/中断数量为 null，未决意图保留，禁止普通重跑或自动续写。
+
+工作进程 60 秒/64 KiB 控制响应；真实超时/取消先杀死并回收进程，之后仅在操作锁空闲时
+协调元数据。Ctrl+C 不声明已确认取消或零副作用；显式回滚取消、未决恢复与版本清理继续
+待实现。schema 保持 7，新状态/日志用既有 rollback 表，新增生命周期字段有默认值且不
+进入身份 hash，旧待执行记录/审批兼容。缺少开始证据的消费显示需关注及未知计数。
+
+新增 **40 项**实际临时文件检查，包含创建/更新/删除逆向、无批准/拒绝/过期不写、版本/
+权限/根/链接变化、迟到编辑与原/候选 inode 保留、私有目录/父链接替换、原控制事务变化、
+并发旧方案不能重复回滚、部分范围外的用户编辑、旧 JSON、原子能力不足、审批消费无开始
+证据与伪造成功/槽位/计数。真实可信子进程分别在原子效果前/后 os._exit(91)，另在文件已
+变更但结果未落库时被实际超时/取消终止，验证已回收、锁已释放且未决日志/未知计数保留。
+来源运行记录仍为合成数据，不执行目标模块、不替代 Docker 来源链路或真实模型验收。
+
+完整离线回归 **1080 passed / 16 deselected**，Linux 无 skip；Ruff/格式与 mypy（97 个源
+文件）通过。wheel/sdist 与仓库外安装通过，确认加载 site-packages 后回滚 40、准备 29、
+原回写执行 42 项共 **111 passed**，安装 CLI help 可用。镜像真实重建并核对实际 ID 与
+wheel/requirements hash，更新 [image-build.json](../docker/image-build.json)，附件原文
+SHA-256 保持不变。磁盘约 13 GiB 可用，夹具清单保持原固定值。
+
+已安装 doctor 退出 4，新镜像 AVAILABLE/protocol=1/fingerprint=1，仍缺内存/PID/CPU
+限制。真实导出→回写/撤销/恢复核对→回滚准备/审批/执行用例已扩展，显式选择
+**1 failed at preflight**、退出 1，未创建任务项目，主体 NOT_RUN_BLOCKED_PREFLIGHT。
+local10 旧固定镜像缺失的前轮待处理项保留；清单未改。真实 Docker 来源完整链路、Windows
+与付费模型继续待验证，没有付费调用或 GitHub 推送，详见 [APPLY](APPLY.md)。

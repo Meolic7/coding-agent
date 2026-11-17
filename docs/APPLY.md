@@ -214,15 +214,50 @@ host-rollback-v1 策略绑定完整方案；原 apply 批准不能授权回滚�
 
 prepare-rollback 退出 3 表示待审批。approve 只记录决定，inspect-rollback 分别显示
 APPROVED_NOT_ROLLED_BACK、DENIED_NOT_ROLLED_BACK、EXPIRED 或 CONSUMED_REQUIRES_ATTENTION。
-当前 execution_available=false、files_written=0，尚无实际 rollback 执行命令；不消费
-批准或改动原文件、保留槽、原 apply 终态及模型账本。每次准备创建新请求，旧批准期限不续期。
+准备/批准/查询不消费批准或写原项目，files_written=0；Linux 的 execution_available=true
+仅表示已提供执行适配，不替代实际原子能力检查。每次准备创建新请求，旧批准期限不续期。
 元数据查询只读，不要求原项目/旧版本仍存在，不重新验证当前文件，也不自动迁移旧数据库。
 
 schema 7 独立保存回滚计划/审计，不复用原回写表。版本 1–6 写入时事务升级，旧 Run/config/
 ApplyOperation JSON 保持原样；失败迁移不留下半张表。只读报告/记忆/审查兼容 schema 3–7，
 试验登记兼容 5–7；schema 6 查询缺失回滚操作时不会升级。参数/缺失 ID 退出 2，不支持的
 读取平台退出 4，恢复条件/控制状态失败退出 6。中断回收读取进程，准备元数据可能已提交，
-可通过 approvals 查询独立操作 ID；原项目文件没有写入。实际回滚、恢复派发和清理仍待实现。
+可通过 approvals 查询独立操作 ID；准备阶段原项目文件没有写入。未决恢复派发和清理仍待实现。
+
+## 执行已批准回滚（Linux）
+
+```sh
+harness --state-dir /CONTROL rollback ROLLBACK_ID --json
+```
+
+固定可信 -I 工作进程在独立 rollback 锁和原项目根 inode flock 内执行，限时 60 秒、控制
+响应 64 KiB。原子能力缺失时拒绝，没有普通覆盖回退；不运行目标代码、模型或 Docker。
+再次核对原控制证据、全原范围恢复观察（含版本 hash）、相关路径大小写及当前授权，再
+原子消费批准并记录 ROLLING_BACK。文件观察后改回相同字节，版本证据不同也会使旧方案失效。
+
+从原 apply 保留槽中有界复制已核对的旧字节，按原普通权限 stage/fsync；不移动或清理
+原保留 inode。使用 renameat2 no-replace 重建已删除文件、exchange 恢复更新，或把应删除
+的候选移动至独立 .harness/ROLLBACK_ID/序号.original。实际被替换的候选 inode 保留，
+编辑器旧句柄之后的写入仍能留在该版本中。原保留 inode 后续的编辑也保留在原位置，
+不与复制恢复的新文件保持链接；当前仅支持普通文本/权限和既有父目录的元数据边界。
+
+每个文件先提交 file.intent，效果后核对实际被替换内容、当前结果、原保留版本和私有目录
+身份并 fsync，再提交 file.restored 与计数。迟到编辑不匹配时，只在当前路径仍为本次
+预期结果时尝试把实际被替换版本换回；否则保留双方版本并停止，均为 ROLLBACK_INCOMPLETE。
+最终再次核对全部原路径、原保留版本与回滚版本，并在结束事务内复核控制证据才记录
+ROLLED_BACK。多文件非事务，原 apply 的历史终态、计数、来源 run 和模型账本不改写。
+
+冲突发生在消费前时记录 ROLLBACK_CONFLICT、零确认写入；开始后失败/中断为
+ROLLBACK_INCOMPLETE、files_written=null，未决 INTENT 保留。超时/取消先杀死并回收工作
+进程，再只在同一操作锁空闲时协调元数据，不重放文件操作。重复已完成操作返回原历史
+结果，不覆盖后续编辑；未完成/冲突操作不能普通重跑。Ctrl+C 不声明零副作用或已确认取消。
+
+rollback 退出 0 表示持久 ROLLED_BACK，3 待审批，4 派发前原子平台能力不支持，6 活动控制者/
+中断/未完成/审批消费无开始证据，7 冲突/拒绝，2 缺失/无效 ID。ROLLED_BACK 为当时观察，
+不宣称持续一致性或独立 grader 成功。schema 仍为 7，新生命周期字段有默认值且不进入
+身份 hash，旧待执行 JSON/审批兼容；日志与状态使用既有 rollback 表。进入意图后发生的
+原子能力或其他错误均保留未完成证据。显式回滚取消、
+未决恢复与保留版本清理仍待实现，Windows 写入仍需单独适配和真实验收。
 
 ## 验证边界
 

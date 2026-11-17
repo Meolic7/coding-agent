@@ -22,6 +22,7 @@ from coding_harness.applying.project import ApplyReviewRejected
 from coding_harness.applying.recovery import ApplyRecoveryRejected, recovery_review_in_worker
 from coding_harness.applying.review import review_in_worker
 from coding_harness.applying.rollback import prepare_rollback
+from coding_harness.applying.rollback_execute import rollback_in_worker
 from coding_harness.bootstrap import (
     DemoScenario,
     build_approval_continuation,
@@ -1183,6 +1184,53 @@ def resume(
     finally:
         if store is not None:
             store.close()
+
+
+@app.command(name="rollback")
+def rollback_command(
+    ctx: typer.Context,
+    rollback_id: str,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Execute one separately approved rollback plan; retains original and displaced versions."""
+    settings = options(ctx)
+    if not (settings.state_dir / "state.sqlite3").is_file():
+        output(
+            {"status": "INVALID_INPUT", "error_code": "ROLLBACK_OPERATION_NOT_FOUND"},
+            as_json=as_json,
+        )
+        raise typer.Exit(2)
+    try:
+        view = asyncio.run(rollback_in_worker(settings.state_dir, rollback_id))
+        output(view.model_dump(mode="json"), as_json=as_json)
+        if view.status != "ROLLED_BACK":
+            raise typer.Exit(6 if view.status in {"ROLLING_BACK", "ROLLBACK_INCOMPLETE"} else 7)
+    except (RollbackRejected, ApplyOperationRejected, ApprovalRejected) as exc:
+        code = str(exc)
+        output({"status": "ROLLBACK_REJECTED", "error_code": code}, as_json=as_json)
+        raise typer.Exit(
+            3
+            if code == "WAITING_APPROVAL"
+            else 4
+            if code.endswith("UNSUPPORTED")
+            else 2
+            if code in {"ROLLBACK_OPERATION_NOT_FOUND", "ROLLBACK_OPERATION_ID_INVALID"}
+            else 6
+            if code.endswith("ACTIVE") or code == "APPROVAL_ALREADY_CONSUMED"
+            else 7
+        ) from None
+    except KeyboardInterrupt:
+        output(
+            {"status": "ROLLBACK_INTERRUPTED_RECOVERY_REQUIRED", "files_written": None},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    except (OSError, sqlite3.Error, ValueError, KeyError):
+        output(
+            {"status": "ROLLBACK_RECOVERY_REQUIRED", "error_code": "CONTROL_STATE_UNAVAILABLE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
 
 
 @app.command(name="prepare-rollback")

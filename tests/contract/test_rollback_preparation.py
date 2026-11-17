@@ -48,7 +48,7 @@ async def test_independent_inverse_plan_and_approval_are_prepared_without_restor
     files = physical_files(project)
     result = await prepare_rollback(state, source.operation_id, project)
     operation, approval = result.operation, result.approval.approval
-    assert result.status == "WAITING_APPROVAL" and not result.execution_available
+    assert result.status == "WAITING_APPROVAL" and result.execution_available
     assert result.files_written == 0 and approval.consumed_at is None
     assert (
         operation.rollback_id.startswith("rollback_")
@@ -93,7 +93,7 @@ async def test_generic_decision_never_consumes_approval_or_restores_files(tmp_pa
         view = RollbackOperations(store).view(result.operation.rollback_id)
         assert view.status == ("APPROVED_NOT_ROLLED_BACK" if approve else "DENIED_NOT_ROLLED_BACK")
         assert view.approval.approval.consumed_at is None
-        assert view.files_written == 0 and not view.execution_available
+        assert view.files_written == 0 and view.execution_available
     finally:
         store.close()
     assert (
@@ -376,7 +376,7 @@ async def test_view_reads_plan_and_approval_from_one_snapshot_during_a_decision(
         writer.close()
 
 
-async def test_cli_preparation_and_approval_keep_execution_unavailable(tmp_path):
+async def test_cli_preparation_and_approval_do_not_execute_rollback(tmp_path):
     state, run, project, _, source = await completed(tmp_path)
     cli = CliRunner()
     result = await asyncio.to_thread(
@@ -412,7 +412,7 @@ async def test_cli_preparation_and_approval_keep_execution_unavailable(tmp_path)
     )
     assert viewed.exit_code == 0
     assert json.loads(viewed.stdout)["status"] == "APPROVED_NOT_ROLLED_BACK"
-    assert not json.loads(viewed.stdout)["execution_available"]
+    assert json.loads(viewed.stdout)["execution_available"]
 
 
 async def test_version_six_inspection_stays_readonly_and_preparation_upgrades_preserving_apply(

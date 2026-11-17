@@ -11,6 +11,7 @@ from coding_harness.applying.prepare import prepare_apply
 from coding_harness.applying.recovery import recovery_review_in_worker
 from coding_harness.applying.review import review_in_worker
 from coding_harness.applying.rollback import prepare_rollback
+from coding_harness.applying.rollback_execute import rollback_in_worker
 from coding_harness.bootstrap import _tool, build_docker_run
 from coding_harness.config import Config, SandboxConfig
 from coding_harness.contracts.types import (
@@ -113,6 +114,11 @@ async def test_real_export_is_reviewable_and_subsequent_host_edits_are_conflicts
         )
         assert (project / "main.py").read_text() == "# candidate\n"
         assert store.read_run(run.run_id).status == RunStatus.COMPLETED
+        restored = await rollback_in_worker(state, rollback.operation.rollback_id)
+        assert restored.status == "ROLLED_BACK" and restored.files_written == 1
+        assert (project / "main.py").read_text() == "# old\n"
+        assert store.read_run(run.run_id).status == RunStatus.COMPLETED
+        assert ApplyOperations(store).record(replacement.operation.operation_id).status == "APPLIED"
         assert store.model_requests(run.run_id) == []
     finally:
         try:

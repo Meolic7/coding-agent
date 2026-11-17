@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import PurePosixPath
 from typing import Literal
 
 from pydantic import Field, JsonValue, model_validator
@@ -123,7 +124,23 @@ class RollbackOperation(Contract):
     plan: RollbackPlan
     approval_id: str = Field(pattern=r"^approval_[a-f0-9]{32}$")
     created_at: datetime
-    status: Literal["WAITING_APPROVAL"] = "WAITING_APPROVAL"
+    status: Literal[
+        "WAITING_APPROVAL",
+        "ROLLING_BACK",
+        "ROLLED_BACK",
+        "ROLLBACK_CONFLICT",
+        "ROLLBACK_INCOMPLETE",
+    ] = "WAITING_APPROVAL"
+    files_written: int | None = Field(default=0, ge=0, le=100)
+    error_code: str | None = None
+
+    def slot_path(self, index: int) -> str:
+        return str(
+            PurePosixPath(self.plan.changes[index].path).parent
+            / ".harness"
+            / self.rollback_id
+            / f"{index:04d}.original"
+        )
 
     @property
     def identity_hash(self) -> str:
@@ -158,6 +175,15 @@ class RollbackOperation(Contract):
         )
 
 
+class RollbackFileProgress(Contract):
+    index: int = Field(ge=0, le=99)
+    path: str = Field(min_length=1, max_length=1024)
+    expected_hash: str | None = Field(pattern=r"^[a-f0-9]{64}$")
+    restored_hash: str | None = Field(pattern=r"^[a-f0-9]{64}$")
+    slot_path: str = Field(min_length=1, max_length=1200)
+    state: Literal["INTENT", "RESTORED"] = "INTENT"
+
+
 class RollbackOperationView(Contract):
     operation: RollbackOperation
     approval: ApprovalGate
@@ -167,6 +193,11 @@ class RollbackOperationView(Contract):
         "DENIED_NOT_ROLLED_BACK",
         "EXPIRED",
         "CONSUMED_REQUIRES_ATTENTION",
+        "ROLLING_BACK",
+        "ROLLED_BACK",
+        "ROLLBACK_CONFLICT",
+        "ROLLBACK_INCOMPLETE",
     ]
-    execution_available: Literal[False] = False
-    files_written: Literal[0] = 0
+    execution_available: bool = False
+    files_written: int | None = Field(default=0, ge=0, le=100)
+    file_journal: list[RollbackFileProgress] = Field(default_factory=list, max_length=100)
