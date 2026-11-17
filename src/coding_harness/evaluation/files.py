@@ -78,7 +78,8 @@ class EvaluationDirectory:
             raise ValueError("Evaluation directory is not open")
         # Only fixed JSON names or content-addressed blobs, never a target file path.
         if not re.fullmatch(
-            r"(?:manifest\.json|changes\.json|policy\.json|suite\.json|[a-f0-9]{64})", name
+            r"(?:manifest\.json|changes\.json|policy\.json|suite\.json|plan\.json|[a-f0-9]{64})",
+            name,
         ):
             raise CandidateRejected("EVALUATION_ARTIFACT_NAME_INVALID")
         return self.read_relative(name, limit)

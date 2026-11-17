@@ -7,7 +7,7 @@
 | M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，未实测 |
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
 | M2 恢复与审批 | PARTIAL：UNKNOWN、reconcile/resume、通用审批、独立取消请求与当前控制者协调；工具 ASK/恢复决策待补齐 | 离线恢复/审批/取消 PASS；真实 REC01/CAN01 受环境阻塞 |
-| M3 模型与评测 | PARTIAL：实时模型入口、持久化 token/费用预算、local10、DockerGrader、候选来源绑定；trial 编排/汇总待补齐 | 489 项离线验证 PASS；真实服务/评分与 Windows NOT_RUN |
+| M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、计划绑定的只读汇总；trial 编排待补齐 | 离线协议/评分/报告 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、视图审计、显式命令记忆及失效管理；模型摘要/记忆检索待实现 | 离线视图/记忆 PASS；真实质量/成本影响 NOT_RUN |
 | M5 Windows/apply | NOT_STARTED | NOT_RUN |
 
@@ -62,7 +62,7 @@ wheel hash 见 [image-build.json](../docker/image-build.json)。
 继续 M2 的工具 ASK 衔接、恢复后的明确决策及故障窗口验收。M1 在支持 cgroup 内存/CPU/PID
 控制的环境补真实 Docker F01/F04、超时、输出和隔离验收。无需因这一已知阻塞迁移整个开发。
 
-M3 的实时入口预算、独立 grader、十项夹具与来源绑定已实现，后续补 trial 编排/汇总；
+M3 的实时入口预算、独立 grader、十项夹具、来源绑定与只读报告已实现，后续补 trial 编排；
 完整工具 ASK/恢复决策、M4 模型摘要/记忆检索、M5 Windows/apply 仍待实现。
 Windows 离线 CI 仅已配置，完整 Windows/Docker Desktop 保持 NOT_RUN_PLATFORM。
 数据库当前 schema=4，事务升级既有 schema=1/2/3；未知版本或缺失迁移链拒绝打开。
@@ -343,3 +343,30 @@ UNCHECKED → MATCHING → POSSIBLY_STALE → disabled → deleted，schema=[1,2
 
 详见 [MEMORY](MEMORY.md)。M4 仍为部分实现：构建/结构/约束/失败经验记忆、预算内检索与
 结构化模型摘要待补齐；M3 trial 编排/汇总、工具 ASK/恢复决策及 M5 仍待后续开发。
+
+## M3：声明计划的只读试验汇总
+
+新增 EvaluationPlan/TrialSlot/Report 与 eval report，保留每个声明的 task/version/variant/
+repetition 和 Agent/grader 绑定。ID、重复项和 run 重用拒绝；fixture/模型/预算/任务/策略/
+Agent 镜像逐项匹配。评分需绑定完整冻结来源、独立 session、可信 fixture/镜像/清单、零
+模型评分调用和完整测试/退出结果，取消或恢复中的旧 PASSED 内容不能计为通过。
+
+所有声明项留在分母，输出端到端计数、逐题/variant/provider 分组和失败类别；缺失与未评分
+不被丢弃。COMPLETED 但测试失败和评分基础设施/证据问题分开统计，不解析任意完成叙述。
+读取 schema 3/4 一致性只读快照，不自动迁移，缺状态也不创建目录，不检查 Docker 或读模型凭据。
+
+完整/失败/部分 usage 都保留；缓存 token 不重复加到输入。精确配置价 Decimal 累计已知部分，
+旧浮点/无价格来源不补价。启动事件和预留账本覆盖未结算模型调用，未知/缺失或账本不完整
+保持 token/cost total=null，不把预算保留额当消费。Agent 事件时长标 estimated，评分时长
+保留独立记录。外部 commit/prompt/参数和事前计划无法独立证明，明确输出
+EXTERNAL_DECLARATION_NOT_ATTESTED；自动 registry/trial 调度仍待实现。
+
+新增 36 项验证，完整离线 **584 passed / 8 deselected**，Linux 无 skip；Ruff、格式与
+mypy（65 源文件）通过。覆盖固定分母、计划和来源替换、失败费用、部分/未知账本、精确金额、
+缓存子集、伪造/未提交评分、缺失状态、schema 3 不迁移和只读 SQL 写入拒绝。
+
+wheel/sdist 与执行镜像重建通过。仓库外的已安装 CLI 汇总两项合成计划：一项合成 PASSED、
+一项 NOT_RUN，费用 total=null、状态行未改变、报告请求模型/运行目标代码均为 0；结果标
+SYNTHETIC_EVIDENCE_NOT_MODEL_OR_DOCKER_SCORE，不能当成真实模型或 Docker 成绩。
+实际 daemon 预检仍退出 4，内存/PID/CPU 限制缺失；新 image ID/wheel hash 已记录，
+未执行真实 Docker/Windows/付费模型。详见 [REPORTING](REPORTING.md) 与未绑定的示例计划。

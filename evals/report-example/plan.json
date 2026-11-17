@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "plan_id": "example-unbound-not-executed",
+  "declared_harness_commit": "f857401163f4e19140224476560254cee15fd5df",
+  "declared_prompt_hash": "e009896931991fc9e81c0cdad0b452942bf68d347574b4c6755578281faa107c",
+  "declared_parameter_hash": "d62ef5f9bb6130fda11f82e60d71f599856f0cbd40e67471cdf642c3073fd4e2",
+  "memory_namespace": "disabled",
+  "trials": [
+    {
+      "trial_id": "F01-example-1",
+      "fixture_id": "F01",
+      "fixture_version": "local10-dev-1",
+      "fixture_manifest_hash": "7f021eb1a3b205de8dc3555e8c1abd7716502278da142968c07b179c44e686cf",
+      "variant": "baseline",
+      "repetition": 1,
+      "expected_model_config_hash": "07eb84f5f89c574ea61f26a26fe866e4cb7babe8ff9f5abef900efde7d1b0789",
+      "expected_budget_hash": "2b353b8d3cc8f3a39b3ab91308f956e86fe1e82f61e6752c4338a514f57ca58c",
+      "expected_task_hash": "2d1b2605b5674d9b50838dcb761f8b2711997e541d466c51d89ecad141d8e140",
+      "expected_policy_revision": "m0-workspace-v1",
+      "expected_agent_image_id": "sha256:0ca3de7e74e7779f9a6133dbca9aed1a8e5703e084fc002857265b20e186fd5c",
+      "agent_run_id": null,
+      "grading_run_id": null
+    }
+  ]
+}

@@ -78,6 +78,25 @@ _TERMINAL = {
 class SQLiteStore:
     """Each mutation and its audit events commit together; no await inside transactions."""
 
+    @classmethod
+    def read_only(cls, path: Path) -> SQLiteStore:
+        """Consistent SQL snapshot without schema migration or control-state mutations."""
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Regular existing state database required")
+        store = cls.__new__(cls)
+        store.db = sqlite3.connect(
+            path.resolve().as_uri() + "?mode=ro", uri=True, isolation_level=None, timeout=5
+        )
+        try:
+            store.db.execute("PRAGMA query_only=ON")
+            store.db.execute("BEGIN")
+            if store._schema_versions() not in ([1, 2, 3], [1, 2, 3, 4]):
+                raise ValueError("Read-only reports require state schema 3 or 4")
+            return store
+        except BaseException:
+            store.close()
+            raise
+
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.db = sqlite3.connect(path, isolation_level=None, timeout=5)

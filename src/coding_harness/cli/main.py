@@ -36,6 +36,7 @@ from coding_harness.evaluation.candidates import CandidateRejected
 from coding_harness.evaluation.catalog import inspect_suite, load_fixture
 from coding_harness.evaluation.docker_grader import DockerGrader
 from coding_harness.evaluation.files import inspect_candidate
+from coding_harness.evaluation.reporting import load_plan, summarize_plan
 from coding_harness.evaluation.sources import load_agent_candidate
 from coding_harness.evaluation.validation import validate_fixture
 from coding_harness.memory.service import ProjectMemories
@@ -286,6 +287,35 @@ def inspect_fixtures_command(
     except CandidateRejected as exc:
         output({"status": "INVALID_FIXTURE", "error_code": str(exc)}, as_json=as_json)
         raise typer.Exit(2) from None
+
+
+@eval_app.command(name="report")
+def evaluation_report_command(
+    ctx: typer.Context,
+    plan_dir: Annotated[
+        Path, typer.Option(help="Trusted directory containing explicit plan.json.")
+    ],
+    fixtures: Annotated[Path, typer.Option(help="Trusted local10 fixture directory.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Summarize all declared trial slots using recorded evidence; never starts a trial."""
+    settings = options(ctx)
+    try:
+        plan = load_plan(plan_dir)
+        root, control = fixtures.resolve(strict=True), settings.state_dir.resolve()
+        if root.is_relative_to(control) or control.is_relative_to(root):
+            raise CandidateRejected("EVALUATION_CONTROL_DIRECTORY_OVERLAP")
+        result = summarize_plan(plan, root, settings.state_dir)
+        output(result.model_dump(mode="json"), as_json=as_json)
+    except CandidateRejected as exc:
+        output({"status": "INVALID_REPORT_INPUT", "error_code": str(exc)}, as_json=as_json)
+        raise typer.Exit(2) from None
+    except (sqlite3.Error, OSError, ValueError):
+        output(
+            {"status": "REPORT_UNAVAILABLE", "error_code": "CONTROL_EVIDENCE_UNAVAILABLE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
 
 
 @eval_app.command(name="validate-fixtures")

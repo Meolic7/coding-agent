@@ -150,3 +150,5 @@ uv run python scripts/check_docker.py --required --image sha256:ACTUAL_IMAGE_ID
 长任务可显式选择完整历史或近期完整轮次视图，示例与估算边界见 [CONTEXT](docs/CONTEXT.md)。
 原始消息保留，最小视图超限时在模型请求前停止；结构化模型摘要仍待实现。
 项目记忆当前仅显式管理，不自动注入模型或执行其中命令。
+已有试验可按明确计划生成只读汇总，包含缺失项、失败费用和未知用量，见
+[REPORTING](docs/REPORTING.md)。该入口不启动模型或容器，自动 trial 调度仍待实现。

@@ -4,6 +4,7 @@
 当前云端资源预检受阻，真实评分执行尚未验证；真实模型 trial 也未运行。候选有效不等于题目通过。
 M1 的 F01/F04 仍为草稿，见 [fixtures](../evals/fixtures/README.md)。
 项目记忆当前只通过显式 CLI 管理；run/eval 不读取记忆表，评分 run 不能作为命令记忆来源。
+已有试验的计划绑定、只读汇总与费用边界见 [REPORTING](REPORTING.md)。
 
 ## 输入与信任边界
 
@@ -113,7 +114,7 @@ pytest 禁用自动插件、conftest 和项目 addopts，使用固定配置/根�
 run 的 COMPLETED 表示评分控制流程结束，评分结果以 GradingResult.status 单独判定。
 grading-result artifact 先准备，SQL run 成功提交终态后才返回；失败提交不返回 PASSED。
 未知执行保留 RECOVERY_REQUIRED，不重放；取消复用持久化请求和停止确认，任务卷/证据保留。
-完整源码 commit/trial 元数据与模型费用汇总后续由 coding eval 记录。
+现有模型费用可用 eval report 汇总；不可变源码 commit/trial 元数据待编排阶段保存。
 
 离线使用合成 JUnit、fake Docker 和合成验证后端检查组合行为，不算真实容器验收。
 tests/docker/test_fixture_grading.py 显式运行时检查全部十题的 30 个独立评分任务；
@@ -143,7 +144,7 @@ scripted / openai_compatible / unknown，缺失来源类型保持 unknown，矛�
 
 输出将 source_usage、source_model_turns 与 grading_model_requests 分开。来源失败或未知费用
 保持原值，不在评分时重新计价或当作免费；本次评分不调用模型。成功退出 0 只表示独立测试通过，
-不是来源 Agent run 终态改变，也不是完整 coding eval 汇总。测试失败退出 7，非法候选退出 2，
+不是来源 Agent run 终态改变；多个 trial 可用 eval report 单独汇总。测试失败退出 7，非法候选退出 2，
 预检阻塞退出 4，需恢复退出 6，已确认取消退出 130。
 
 tests/docker/test_candidate_grading.py 覆盖真实 ScriptedModel 工具编辑、导出和独立评分串联；
