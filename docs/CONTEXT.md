@@ -1,7 +1,7 @@
 # 上下文视图（M4 部分实现）
 
-当前提供 none / recent_only 两种基线，以及完整历史的工具配对校验。结构化模型摘要、
-CompactionRecord 尚未实现，不自动请求额外模型，也不宣称上下文压缩收益。
+当前提供 none / recent_only 基线、evidence_summary 确定性证据压缩，以及完整历史的工具配对校验。
+证据记录使用 CompactionRecord；语义模型摘要尚未实现，不自动请求额外模型，也不宣称真实质量或成本收益。
 项目记忆默认关闭；显式启用后可在当前上下文剩余预算内加入已验证的历史命令引用，
 不挤掉用户约束或完整工具组，见 [MEMORY](MEMORY.md)。
 
@@ -22,6 +22,39 @@ none 保留所有消息并检查估算输入阈值；recent_only 保留全部用
 再从新到旧增加完整轮次，受 keep_recent_rounds 与输入阈值限制。assistant 工具批次和全部对应
 结果作为同一组，不拆分；保留消息的角色与顺序不变。近期基线可能丢失早期任务信息，
 它不是结构化摘要，不保证与完整历史有相同解题表现。
+
+## 有来源的证据压缩
+
+显式示例见 [evidence-context.toml](../examples/evidence-context.toml)：
+
+```toml
+[context]
+strategy = "evidence_summary"
+max_input_tokens = 30000
+keep_recent_rounds = 2
+summary_max_input_tokens = 4096
+reserve_tool_result_tokens = 1024
+```
+
+完整历史未超阈值时保持原样；超限后保留全部用户消息和最新完整工具组，再预留独立摘要预算，
+从新到旧保留可容纳的近期完整轮次。较早的完整组按确定性规则提取工具名称、参数 hash、有限路径/
+命令元数据、返回状态/退出码、有限输出与 data 摘录；不复制完整 argv、内联代码或编辑内容。
+assistant 自述单独标为 claim，不将“测试通过”等陈述当作工具执行或独立评分事实。
+
+压缩只收录可整体容纳的组，较新旧组优先；各组按原始时间顺序呈现。summary_max_input_tokens
+限制新增视图的估算字节，默认 2048，上限 8192；预算不足时可没有派生消息，事件仍记录未覆盖数量。
+摘录截断、工具原结果截断和未覆盖消息均明确标记，semantic_completeness=NOT_CLAIMED。
+压缩不能保证保留全部语义约束；用户消息始终完整保留，原工具输出可再次通过工具读取当前状态。
+
+派生消息以 UNTRUSTED HISTORICAL EVIDENCE DIGEST 标记，使用 assistant 角色；不是当前文件状态、
+新用户要求、权限或评分。若同时启用项目记忆，先完成证据视图，再用最终剩余容量装入记忆引用。
+两者都受整个模型请求的输入阈值约束，不挤掉用户消息或拆开完整工具组。
+
+context.compacted 保存 CompactionRecord 和内容 hash，绑定来源历史 hash、全部保留/保护 IDs、
+边界、原组引用和输出 hash、配置、信封及 renderer hash、预算与遗漏范围。独立 verify_compaction
+从相同原始历史重新提取事实，拒绝字段篡改、乱序、拆组或丢弃最新组；后续消息增长时使用
+record.source_messages 对应的原历史前缀校验。重建只读取原历史，不对之前的压缩文本反复摘要。
+记录明确 model=null、usage=null、additional_model_requests=0，没有摘要模型费用或额外请求。
 
 ## 估算与停止
 
@@ -45,6 +78,7 @@ SQLite 原始消息不截断或改写；context.view_built 只记录算法版本
 这些是上下文视图事件，不是供应商 token 消耗、模型摘要或已验证的性能收益。
 
 上下文构建处于可取消的 model 阶段，取消等待后不为未发出的模型请求伪造 usage。
+本地同步整理返回后再次检查活动时间和取消标志，耗尽预算时不预留下一次模型费用或发出请求。
 权限、预算、审批、UNKNOWN 和取消状态仍来自结构化控制状态，不由历史文本决定。
 项目内容与工具结果不会因为选视图而升级成 system 或 user 指令。
 

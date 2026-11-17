@@ -1,0 +1,8 @@
+# Explicit deterministic evidence view; this file never starts a model request.
+[context]
+strategy = "evidence_summary"
+# Conservative UTF-8 JSON byte estimates, not provider-reported token counts.
+max_input_tokens = 30000
+keep_recent_rounds = 2
+summary_max_input_tokens = 4096
+reserve_tool_result_tokens = 1024

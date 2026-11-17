@@ -1,6 +1,6 @@
 import tomllib
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field, model_validator
 
@@ -45,10 +45,17 @@ class OpenAIModelConfig(Contract):
 
 
 class ContextConfig(Contract):
-    strategy: Literal["none", "recent_only"]
+    strategy: Literal["none", "recent_only", "evidence_summary"]
     max_input_tokens: int = Field(ge=128, le=2000000)
     keep_recent_rounds: int = Field(default=4, ge=1, le=1000)
     reserve_tool_result_tokens: int = Field(default=1024, ge=0, le=65536)
+    summary_max_input_tokens: int | None = Field(default=None, ge=128, le=8192)
+
+    @model_validator(mode="after")
+    def explicit_summary_budget(self) -> "ContextConfig":
+        if self.summary_max_input_tokens is not None and self.strategy != "evidence_summary":
+            raise ValueError("Summary budget requires the evidence_summary strategy")
+        return self
 
 
 class PolicyConfig(Contract):
@@ -83,10 +90,13 @@ class Config(Contract):
 
     @property
     def revision(self) -> str:
-        # Preserve identities and paused-run compatibility when optional memory is disabled.
-        return content_hash(
-            self.model_dump_json(exclude={"memory"} if self.memory is None else None)
-        )
+        # Omit newly optional fields when inactive, preserving saved configuration identities.
+        excluded: dict[str, Any] = {}
+        if self.memory is None:
+            excluded["memory"] = True
+        if self.context is not None and self.context.summary_max_input_tokens is None:
+            excluded["context"] = {"summary_max_input_tokens"}
+        return content_hash(self.model_dump_json(exclude=excluded))
 
 
 def load_config(explicit_path: Path | None, default_path: Path) -> Config:

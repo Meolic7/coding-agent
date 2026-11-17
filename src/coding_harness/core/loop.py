@@ -81,6 +81,11 @@ class AgentLoop:
                             raise self._budget("MODEL_TURN_BUDGET")
                         self.store.set_phase(run_id, "model")
                         messages = await self.context.build(run_id)
+                        # Synchronous context work can finish before asyncio delivers a timeout.
+                        if elapsed() >= run.budget.max_active_seconds:
+                            raise self._budget("ACTIVE_TIME_BUDGET")
+                        if self.store.read_run(run_id).cancel_requested:
+                            raise CancellationRequested()
                         request = ModelRequest(
                             run_id=run_id,
                             model_turn_id=new_id("turn"),

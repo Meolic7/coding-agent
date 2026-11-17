@@ -5,6 +5,7 @@ from collections.abc import Callable
 from typing import Protocol
 
 from coding_harness.config import ContextConfig
+from coding_harness.context.evidence import compact_evidence
 from coding_harness.context.groups import message_groups
 from coding_harness.contracts.errors import HarnessError
 from coding_harness.contracts.interfaces import StateStore
@@ -79,7 +80,14 @@ class BoundedHistoryContext:
                 ensure_ascii=True,
             )
         )
-        if self.config.strategy == "none":
+        summarize = (
+            self.config.strategy == "evidence_summary" and self.estimate(original) > self.limit
+        )
+        if (
+            self.config.strategy == "none"
+            or self.config.strategy == "evidence_summary"
+            and not summarize
+        ):
             selected = original
         else:
             # All user constraints are protected, together with at least the latest complete round.
@@ -96,13 +104,21 @@ class BoundedHistoryContext:
                 ]
 
             selected = flatten(keep)
+            recent_limit = self.limit
+            if summarize:
+                # Reserve digest space only after the user messages and latest complete group.
+                reserved = min(
+                    self.config.summary_max_input_tokens or 2048,
+                    max(0, self.limit - self.estimate(selected)),
+                )
+                recent_limit -= reserved
             recent_count = 1 if rounds else 0
             if self.estimate(selected) <= self.limit:
                 for index in reversed(rounds[:-1]):
                     if recent_count >= self.config.keep_recent_rounds:
                         break
                     attempt = flatten(keep | {index})
-                    if self.estimate(attempt) > self.limit:
+                    if self.estimate(attempt) > recent_limit:
                         break
                     keep.add(index)
                     selected = attempt
@@ -131,6 +147,16 @@ class BoundedHistoryContext:
                     message="Selected context cannot fit the configured input budget",
                 )
             )
+        if summarize:
+            record, selected = compact_evidence(
+                original, selected, self.config, self.envelope_hash, self.estimate, self.limit
+            )
+            self.store.event(
+                run_id,
+                "context.compacted",
+                {"record_hash": record.record_hash, "record": record.model_dump(mode="json")},
+            )
+            estimated = self.estimate(selected)
         if self.augmenter is not None:
             selected = await self.augmenter.augment(run_id, selected, self.estimate, self.limit)
             message_groups(selected, run_id)

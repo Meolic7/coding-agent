@@ -8,7 +8,7 @@
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、工具 ASK API、Docker 范围指纹、显式写审批与 CLI 续接；未知执行的恢复决策待补齐 | 离线恢复/审批/取消/指纹/续接 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、显式脚本批次和只读汇总；实时模型批次待补齐 | 离线协议/评分/报告/登记/脚本编排 PASS；真实服务/评分与 Windows NOT_RUN |
-| M4 上下文与记忆 | PARTIAL：none/recent_only、视图审计、命令记忆/失效管理及可选预算内引用；模型摘要/其他记忆类型待实现 | 离线视图/记忆/引用 PASS；真实质量/成本影响 NOT_RUN |
+| M4 上下文与记忆 | PARTIAL：none/recent_only、确定性证据压缩及来源核对、命令记忆/失效管理及预算内引用；语义模型摘要/其他记忆类型待实现 | 离线视图/证据/记忆/引用 PASS；真实质量/成本影响 NOT_RUN |
 | M5 Windows/apply | NOT_STARTED | NOT_RUN |
 
 ## 已实现
@@ -573,3 +573,32 @@ Docker 记忆引用验收，显式选择 **1 failed at preflight**、退出 1，
 执行命令。已安装 CLI 实际 doctor 退出 4；镜像 AVAILABLE/protocol=1/fingerprint=1，
 内存/PID/CPU 限制仍缺失。真实 Docker/Windows/模型质量与成本影响继续 NOT_RUN；没有
 付费模型调用或 GitHub 推送。显式配置示例和完整规则见 [MEMORY](MEMORY.md)。
+
+## M4：有来源的确定性证据压缩
+
+新增显式 evidence_summary 视图、CompactionRecord、固定 renderer 和独立来源 verifier。
+完整历史超阈值后，保留全部用户消息与最新完整工具组；较早完整组提取工具状态/退出码、
+有限参数元数据及输出摘录，assistant 自述独立标为 claim。参数/结果/原组与完整历史 hash
+绑定来源；完整 argv、内联代码和编辑内容不复制到摘要。截断及未覆盖消息明确记录，
+semantic_completeness=NOT_CLAIMED。固定策略无额外模型请求或摘要账单，模型语义摘要仍待实现。
+
+摘要具有独立输入预算，默认 2048 估算字节，最终视图同时受全请求阈值约束。与项目记忆
+组合时先完成压缩，再使用剩余容量引用记忆；不拆工具组或移除用户约束。原 messages
+不覆盖、不递归压缩，context.compacted 保存记录及 hash，后续可按原历史前缀重放校验。
+控制循环在本地上下文整理返回后再次检查活动时间与取消，再规划/预留模型请求。
+默认 inactive 字段不改变既有配置身份，旧脚本/审批 setup 继续兼容。SQL 保持 schema 5。
+
+新增 **28 项**离线验证；完整 **808 passed / 15 deselected**，Linux 无 skip。Ruff/格式与
+mypy（77 源文件）通过。覆盖阈值触发、预算极小/溢出、全部用户约束、完整多调用组、
+未决调用拒绝、来源/事实/边界/顺序/估算篡改、非递归前缀校验、工具失败与模型 claim、
+内联代码不复制、记忆共用预算、旧配置 hash、同步整理耗时/取消后不预留或请求模型。
+脚本循环验证 6 次模型回合/5 次内存工具调用，未增加摘要调用，未运行目标代码。
+
+wheel/sdist 构建与仓库外安装通过，确认加载 site-packages 后新增 28 项全部通过；显式
+配置示例可解析。执行镜像真实重建成功，image ID 与 wheel/requirements hash 已核对并
+更新 [image-build.json](../docker/image-build.json)。附件原文 SHA-256 未变。
+已安装 CLI 的 doctor 退出 4：镜像 AVAILABLE/protocol=1/fingerprint=1，但内存/PID/CPU
+限制仍缺失。新增真实文件读取/证据压缩验收显式选择后 **1 failed at preflight**，退出 1，
+尚未创建项目/控制状态或执行任务，测试主体为 NOT_RUN_BLOCKED_PREFLIGHT。
+真实 Docker、Windows、模型质量与成本影响继续待验证；没有付费模型调用或 GitHub 推送。
+使用及估算边界见 [CONTEXT](CONTEXT.md) 与 [配置示例](../examples/evidence-context.toml)。

@@ -285,7 +285,9 @@ def test_opt_in_requires_bounded_context_and_disabled_configuration_identity_is_
     with pytest.raises(ValidationError):
         Config(memory=MEMORY)
     enabled = Config(context=ContextConfig(strategy="none", max_input_tokens=30000), memory=MEMORY)
-    assert enabled.revision == content_hash(enabled.model_dump_json())
+    assert enabled.revision == content_hash(
+        enabled.model_dump_json(exclude={"context": {"summary_max_input_tokens"}})
+    )
 
 
 def test_legacy_saved_configuration_without_memory_keeps_approval_continuation_binding(
