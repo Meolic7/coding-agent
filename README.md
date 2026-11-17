@@ -145,3 +145,6 @@ uv run python scripts/check_docker.py --required --image sha256:ACTUAL_IMAGE_ID
 进度见 [PROGRESS](docs/PROGRESS.md)，附件原文见 [DEVELOPMENT_SPEC](docs/DEVELOPMENT_SPEC.md)，
 边界见 [SECURITY](docs/SECURITY.md)、[WORKSPACES](docs/WORKSPACES.md)，架构见
 [ARCHITECTURE](docs/ARCHITECTURE.md)，平台限制见 [WINDOWS](docs/WINDOWS.md)。
+
+长任务可显式选择完整历史或近期完整轮次视图，示例与估算边界见 [CONTEXT](docs/CONTEXT.md)。
+原始消息保留，最小视图超限时在模型请求前停止；结构化模型摘要和项目记忆仍待后续实现。

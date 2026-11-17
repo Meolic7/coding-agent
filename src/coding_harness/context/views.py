@@ -1,0 +1,139 @@
+"""Deterministic context baselines. Original facts remain in StateStore; no summarizer is called."""
+
+import json
+
+from coding_harness.config import ContextConfig
+from coding_harness.context.groups import message_groups
+from coding_harness.contracts.errors import HarnessError
+from coding_harness.contracts.interfaces import StateStore
+from coding_harness.contracts.types import ErrorInfo, Message, ToolDefinition, content_hash
+
+
+class BoundedHistoryContext:
+    def __init__(
+        self,
+        store: StateStore,
+        config: ContextConfig,
+        tools: list[ToolDefinition],
+        trusted_prompt: str,
+        *,
+        context_window_tokens: int | None = None,
+        max_output_tokens: int = 0,
+    ) -> None:
+        self.store, self.config = store, config
+        self.limit = config.max_input_tokens
+        if context_window_tokens is not None:
+            self.limit = min(
+                self.limit,
+                context_window_tokens - max_output_tokens - config.reserve_tool_result_tokens,
+            )
+        if self.limit < 1:
+            raise HarnessError(
+                ErrorInfo(
+                    code="CONTEXT_RESERVE_EXCEEDS_WINDOW",
+                    layer="environment",
+                    message="Context reserves leave no input capacity",
+                )
+            )
+        self.envelope = json.dumps(
+            {
+                "system": trusted_prompt,
+                "tools": [tool.model_dump(mode="json") for tool in tools],
+                # Fixed framing margin; this byte estimate is not provider-reported usage.
+                "framing_margin": " " * 256,
+            },
+            sort_keys=True,
+            ensure_ascii=True,
+        )
+        self.envelope_hash = content_hash(self.envelope)
+
+    def estimate(self, messages: list[Message]) -> int:
+        payload = json.dumps(
+            [message.model_dump(mode="json") for message in messages],
+            sort_keys=True,
+            ensure_ascii=True,
+        )
+        return len(self.envelope.encode()) + len(payload.encode())
+
+    async def build(self, run_id: str) -> list[Message]:
+        original = self.store.messages(run_id)
+        groups = message_groups(original, run_id)  # Never hide unresolved older calls by pruning.
+        source_hash = content_hash(
+            json.dumps(
+                [message.model_dump(mode="json") for message in original],
+                sort_keys=True,
+                ensure_ascii=True,
+            )
+        )
+        if self.config.strategy == "none":
+            selected = original
+        else:
+            # All user constraints are protected, together with at least the latest complete round.
+            protected = {index for index, group in enumerate(groups) if group[0].role == "user"}
+            rounds = [index for index, group in enumerate(groups) if group[0].role != "user"]
+            keep = protected | ({rounds[-1]} if rounds else set())
+
+            def flatten(indexes: set[int]) -> list[Message]:
+                return [
+                    message
+                    for index, group in enumerate(groups)
+                    if index in indexes
+                    for message in group
+                ]
+
+            selected = flatten(keep)
+            recent_count = 1 if rounds else 0
+            if self.estimate(selected) <= self.limit:
+                for index in reversed(rounds[:-1]):
+                    if recent_count >= self.config.keep_recent_rounds:
+                        break
+                    attempt = flatten(keep | {index})
+                    if self.estimate(attempt) > self.limit:
+                        break
+                    keep.add(index)
+                    selected = attempt
+                    recent_count += 1
+        estimated = self.estimate(selected)
+        if estimated > self.limit:
+            self.store.event(
+                run_id,
+                "context.budget_exceeded",
+                {
+                    "view_version": 1,
+                    "strategy": self.config.strategy,
+                    "configuration": self.config.model_dump(mode="json"),
+                    "envelope_hash": self.envelope_hash,
+                    "source_hash": source_hash,
+                    "source_messages": len(original),
+                    "input_estimate": estimated,
+                    "input_limit": self.limit,
+                    "estimate_source": "utf8_json_bytes_estimated",
+                },
+            )
+            raise HarnessError(
+                ErrorInfo(
+                    code="CONTEXT_BUDGET_EXCEEDED",
+                    layer="budget",
+                    message="Selected context cannot fit the configured input budget",
+                )
+            )
+        self.store.event(
+            run_id,
+            "context.view_built",
+            {
+                "view_version": 1,
+                "strategy": self.config.strategy,
+                "configuration": self.config.model_dump(mode="json"),
+                "source_hash": source_hash,
+                "source_messages": len(original),
+                "source_first_id": original[0].message_id if original else None,
+                "source_last_id": original[-1].message_id if original else None,
+                "retained_message_ids": [message.message_id for message in selected],
+                "dropped_messages": len(original) - len(selected),
+                "input_estimate": estimated,
+                "input_limit": self.limit,
+                "estimate_source": "utf8_json_bytes_estimated",
+                "envelope_hash": self.envelope_hash,
+            },
+        )
+        return selected

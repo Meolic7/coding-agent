@@ -8,7 +8,8 @@
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
 | M2 恢复与审批 | PARTIAL：UNKNOWN、reconcile/resume、通用审批、独立取消请求与当前控制者协调；工具 ASK/恢复决策待补齐 | 离线恢复/审批/取消 PASS；真实 REC01/CAN01 受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时模型入口、持久化 token/费用预算、local10、DockerGrader、候选来源绑定；trial 编排/汇总待补齐 | 489 项离线验证 PASS；真实服务/评分与 Windows NOT_RUN |
-| M4–M5 | NOT_STARTED | NOT_RUN |
+| M4 上下文与记忆 | PARTIAL：none/recent_only、完整轮次边界、估算阈值和视图审计；模型摘要/项目记忆待实现 | 离线视图与取消 PASS；真实质量/成本影响 NOT_RUN |
+| M5 Windows/apply | NOT_STARTED | NOT_RUN |
 
 ## 已实现
 
@@ -292,3 +293,26 @@ Ruff / 格式 / mypy（57 源文件）通过。数据源、评分与容器均为
 wheel/sdist 与执行镜像重建通过。独立安装 wheel 从仓库外读取合成来源和冻结文件，
 来源绑定通过，实际 daemon 预检退出 4、graded_jobs=0，未创建评分 run，来源状态/事件保持不变。
 合成来源标记 unknown，不作为真实 Agent 或模型成绩；没有项目源码执行或外部模型请求。
+
+## M4：完整/近期上下文视图与保护边界
+
+新增显式 ContextConfig、完整消息组校验和 BoundedHistoryContext，提供 none/recent_only
+两种基线。默认未配置 context 时保持完整历史路径；选择近期视图时保留全部用户约束和至少
+最近完整轮次，工具批次与全部结果不拆开，保留顺序/角色。先校验完整历史，旧未决或损坏组
+不能靠截断隐藏；任务缺失、跨 run、重复/乱序配对转入恢复状态，不请求模型。
+
+估算包含可信 prompt、固定工具定义、所选消息和 framing 余量；以 UTF-8 JSON 字节标记
+estimated，不冒充供应商 tokenizer 或账单。实时窗口预留输出及下一工具结果，最小视图超限
+在请求前以 CONTEXT_BUDGET_EXCEEDED 停止。SQLite 原始消息不改写，只追加带版本、来源
+hash/范围、保留 ID、配置/信封 hash、估算/阈值的视图事件。上下文等待进入可取消的 model 阶段。
+
+新增 23 个视图/配对/保护预算/取消用例，完整离线 **512 passed / 8 deselected**，
+Ruff / 格式 / mypy（59 源文件）通过。内存演示在保留完整 8 条消息的同时，可将最后模型
+请求视图缩至用户任务加最近工具轮次 3 条；这仅证明选择机制，不代表真实解题质量/费用改善。
+结构化模型摘要、CompactionRecord 与项目记忆尚未实现，没有额外模型请求。
+示例与边界见 [CONTEXT](CONTEXT.md)。
+
+wheel/sdist 与执行镜像重建通过。独立安装 wheel 后，在仓库外以 ScriptedModel/内存文件
+验证近期视图，结果 SIMULATED_NOT_GRADED：完整消息 8 条、最后请求 3 条，视图事件四次，
+最后丢弃早期消息 4 条。没有目标代码执行、模型 API 请求或真实质量/成本成绩。
+image-build.json 已记录新镜像与 wheel hash，附件原文保持不变。

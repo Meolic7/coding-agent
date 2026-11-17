@@ -1,0 +1,10 @@
+# Explicit opt-in context view. This file alone never issues a model request.
+# Try with: harness --config /ABSOLUTE/PATH/context.example.toml demo --json
+[context]
+strategy = "recent_only"
+# Conservative UTF-8 JSON byte estimate, not provider-reported tokens.
+max_input_tokens = 16000
+keep_recent_rounds = 4
+reserve_tool_result_tokens = 1024
+# A live model profile separately declares its window/output and run token budget.
+# The effective input limit is clamped below that window after output/tool reserves.

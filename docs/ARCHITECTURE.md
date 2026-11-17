@@ -9,7 +9,7 @@ Docker、供应商 SDK、Rich、Typer 或文件锁实现。
 | contracts | Pydantic strict + extra=forbid 数据契约、Protocol、类型化错误 |
 | models | ScriptedModel；OpenAI 兼容流、显式环境引用、凭据封装、模型容量/价格预算规划 |
 | core | 顺序循环、流组装、预算、Application、取消监测、Cancellation/RecoveryCoordinator |
-| context | 完整历史视图；发起模型请求前验证 call/result 配对，无压缩 |
+| context | 完整/近期完整轮次视图、全历史配对检查、输入估算与预算事件；模型摘要/记忆待实现 |
 | tools | 五种工具 schema、路径规范化、统一 Gateway |
 | policy | workspace / readonly ALLOW/DENY；通用 ASK 审批的参数/候选/基线/revision/有效期与一次性绑定 |
 | state | SQLite schema 3：会话、run、消息、usage、模型预算账本、attempt/执行身份、审批、事件、锁和有界 artifacts |
@@ -79,3 +79,8 @@ CandidateSource 将冻结候选与来源 run 的状态/用途、模型类型、�
 唯一 workspace 准备/导出事件绑定；来源只读，评分另建 run。来源为 ScriptedModel 或未知时
 明确标记，不把适配器或 Docker 模式当作真实模型证据。grade-candidate 的编辑策略来自 fixture，
 不允许候选自选范围。预算停止/失败但完整冻结的候选可评分，未知执行不评分。
+
+ContextConfig 显式启用 none/recent_only，默认保持旧完整历史路径。消息按完整工具批次分组，
+选择前校验全历史，所有用户约束与最近轮次保护；估算包含可信 prompt/工具和所选数据，
+实时窗口另留输出/工具余量。只追加视图事件，不覆盖原始事实；异常配对恢复、最小视图超限预算停止。
+model 阶段在 context.build 前设置，取消可中止构建等待，不为未发出请求记账。

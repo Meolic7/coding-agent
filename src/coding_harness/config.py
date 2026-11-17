@@ -44,11 +44,19 @@ class OpenAIModelConfig(Contract):
         return self
 
 
+class ContextConfig(Contract):
+    strategy: Literal["none", "recent_only"]
+    max_input_tokens: int = Field(ge=128, le=2000000)
+    keep_recent_rounds: int = Field(default=4, ge=1, le=1000)
+    reserve_tool_result_tokens: int = Field(default=1024, ge=0, le=65536)
+
+
 class Config(Contract):
     run: Budget = Field(default_factory=Budget)
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
     model: OpenAIModelConfig | None = None
     pricing: ModelPrice | None = None
+    context: ContextConfig | None = None
 
     @property
     def revision(self) -> str:

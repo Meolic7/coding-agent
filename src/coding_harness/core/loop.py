@@ -62,6 +62,7 @@ class AgentLoop:
                         raise CancellationRequested()
                     if run.model_turns >= run.budget.max_model_turns:
                         raise self._budget("MODEL_TURN_BUDGET")
+                    self.store.set_phase(run_id, "model")
                     messages = await self.context.build(run_id)
                     request = ModelRequest(
                         run_id=run_id,
@@ -69,7 +70,6 @@ class AgentLoop:
                         messages=messages,
                         tools=self.tools.definitions(),
                     )
-                    self.store.set_phase(run_id, "model")
                     if self.model_budget is None:
                         self.store.start_model(run_id, request.model_turn_id)
                     else:

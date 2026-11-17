@@ -1,9 +1,9 @@
 {
-  "image_id": "sha256:c74a62731a43aa0920013f83158ef34508f165f0bce23954de8eaedd28ef03a6",
+  "image_id": "sha256:4dc5208fc3a9526364591b89746b757d9d0b64811234d197107f8d897acd22ea",
   "base_image": "docker.io/library/python@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df",
-  "observed_date": "2026-11-16",
+  "observed_date": "2026-11-17",
   "wheel": "coding_agent_harness-0.1.0a0-py3-none-any.whl",
-  "wheel_sha256": "ed12d37f239f17f6d21aa11b4079c8f83bf1b50f01881d0bd711e9983c33b263",
+  "wheel_sha256": "d58a244a9a1b8375edeabca39bbce8461216ad1eb60dffb16468828bf5faeb2c",
   "requirements_sha256": "de0e6a6661d90a14a70ed40de415e020301c4a85e4aa05a76e6b9799b223001b",
   "default_user": "10001:10001",
   "image_build": "PASS",

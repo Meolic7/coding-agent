@@ -5,8 +5,9 @@ from typing import Literal
 
 from coding_harness.config import Config
 from coding_harness.context.history import HistoryContext
+from coding_harness.context.views import BoundedHistoryContext
 from coding_harness.contracts.errors import HarnessError
-from coding_harness.contracts.interfaces import ModelBudget, ModelProvider, TextSink
+from coding_harness.contracts.interfaces import ContextManager, ModelBudget, ModelProvider, TextSink
 from coding_harness.contracts.types import (
     ErrorInfo,
     ModelError,
@@ -24,7 +25,7 @@ from coding_harness.core.cancellation import CancellationCoordinator
 from coding_harness.core.recovery import RecoveryCoordinator
 from coding_harness.models.budget import ModelBudgetPlanner
 from coding_harness.models.configuration import invalid, resolve_model
-from coding_harness.models.openai_compatible import OpenAICompatibleModel
+from coding_harness.models.openai_compatible import SYSTEM_PROMPT, OpenAICompatibleModel
 from coding_harness.models.scripted import ScriptedModel
 from coding_harness.models.scripts import ScriptDefinition
 from coding_harness.policy.workspace import WorkspacePolicy
@@ -110,10 +111,11 @@ def build_demo(
             ("pytest", "-q"): (0, "SIMULATED preset: 1 passed\n", ""),
         },
     )
+    gateway = Gateway(runner, WorkspacePolicy(), store)
     application = Application(
         model=model,
-        context=HistoryContext(store),
-        tools=Gateway(runner, WorkspacePolicy(), store),
+        context=_build_context(config, store, gateway),
+        tools=gateway,
         store=store,
         lock_factory=lambda run_id: run_lock(state_dir / "locks", run_id),
         sink=sink,
@@ -191,6 +193,11 @@ def prepare_live_model(config: Config) -> LiveModelSetup:
     settings = resolve_model(config.model)
     planner = ModelBudgetPlanner(settings, config.pricing)
     planner.validate_budget(config.run)
+    if config.context is not None and (
+        config.model.context_window_tokens
+        <= config.model.max_output_tokens + config.context.reserve_tool_result_tokens
+    ):
+        raise invalid("CONTEXT_RESERVE_EXCEEDS_WINDOW")
     return LiveModelSetup(planner)
 
 
@@ -230,6 +237,7 @@ def build_live_run(
                     "budget": config.run.model_dump(mode="json"),
                     "sandbox": config.sandbox.model_dump(mode="json"),
                     "descriptor": planner.settings.descriptor,
+                    "context": config.context.model_dump(mode="json") if config.context else None,
                 },
                 ensure_ascii=True,
             )
@@ -256,6 +264,8 @@ def build_live_run(
         artifacts,
         client=client,
         model_budget=planner,
+        context_window_tokens=planner.settings.config.context_window_tokens,
+        max_output_tokens=planner.settings.config.max_output_tokens,
     )
 
 
@@ -272,13 +282,22 @@ def _assemble_docker(
     *,
     client: DockerTransport | None = None,
     model_budget: ModelBudget | None = None,
+    context_window_tokens: int | None = None,
+    max_output_tokens: int = 0,
 ) -> tuple[Application, Run, DockerWorkspace]:
     runner = DockerRunner(config.sandbox, report, run.run_id, client or DockerCLI(), artifacts)
     workspace = DockerWorkspace(runner, state_dir, store)
+    gateway = Gateway(runner, WorkspacePolicy(), store, guard=workspace)
     application = Application(
         model,
-        HistoryContext(store),
-        Gateway(runner, WorkspacePolicy(), store, guard=workspace),
+        _build_context(
+            config,
+            store,
+            gateway,
+            context_window_tokens=context_window_tokens,
+            max_output_tokens=max_output_tokens,
+        ),
+        gateway,
         store,
         lambda run_id: run_lock(state_dir / "locks", run_id),
         sink,
@@ -289,6 +308,26 @@ def _assemble_docker(
         model_budget=model_budget,
     )
     return application, run, workspace
+
+
+def _build_context(
+    config: Config,
+    store: SQLiteStore,
+    gateway: Gateway,
+    *,
+    context_window_tokens: int | None = None,
+    max_output_tokens: int = 0,
+) -> ContextManager:
+    if config.context is None:
+        return HistoryContext(store)
+    return BoundedHistoryContext(
+        store,
+        config.context,
+        gateway.definitions(),
+        SYSTEM_PROMPT,
+        context_window_tokens=context_window_tokens,
+        max_output_tokens=max_output_tokens,
+    )
 
 
 def build_recovery(state_dir: Path, store: SQLiteStore) -> RecoveryCoordinator:
