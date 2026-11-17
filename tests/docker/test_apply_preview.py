@@ -1,10 +1,11 @@
-"""Real frozen Docker export followed by read-only host review; no host apply takes place."""
+"""Real frozen Docker export, host review, revocation, conflicts and approved apply."""
 
 import asyncio
 import os
 
 import pytest
 
+from coding_harness.applying.cancel import cancel_apply
 from coding_harness.applying.execute import apply_in_worker
 from coding_harness.applying.prepare import prepare_apply
 from coding_harness.applying.review import review_in_worker
@@ -76,6 +77,12 @@ async def test_real_export_is_reviewable_and_subsequent_host_edits_are_conflicts
             == "APPROVED_NOT_APPLIED"
         )
         assert (project / "main.py").read_text() == "# old\n"
+        revoked = await prepare_apply(state, run.run_id, project)
+        ApprovalService(store).decide(run.run_id, revoked.operation.approval_id, True)
+        cancelled = await asyncio.to_thread(cancel_apply, state, revoked.operation.operation_id)
+        assert cancelled.cancellation_confirmed and cancelled.operation.files_written == 0
+        assert cancelled.operation.approval.approval.consumed_at is None
+        assert (await apply_in_worker(state, revoked.operation.operation_id)).status == "CANCELLED"
         await asyncio.to_thread((project / "main.py").write_text, "# local user edit\n")
         review = await review_in_worker(state, run.run_id, project)
         assert review.status == "CONFLICT" and not review.apply_authorized

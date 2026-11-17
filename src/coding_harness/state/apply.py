@@ -3,7 +3,8 @@
 import json
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Literal
 
@@ -94,6 +95,23 @@ class ApplyOperations:
             return self.view(operation.operation_id)
 
     def record(self, operation_id: str) -> ApplyOperation:
+        with self._snapshot():
+            return self._record(operation_id)
+
+    @contextmanager
+    def _snapshot(self) -> Iterator[None]:
+        if self.store.db.in_transaction:
+            yield
+            return
+        self.store.db.execute("BEGIN")
+        try:
+            yield
+            self.store.db.execute("COMMIT")
+        except BaseException:
+            self.store.db.execute("ROLLBACK")
+            raise
+
+    def _record(self, operation_id: str) -> ApplyOperation:
         if re.fullmatch(r"apply_[a-f0-9]{32}", operation_id) is None:
             raise ApplyOperationRejected("APPLY_OPERATION_ID_INVALID")
         if self.store._schema_versions()[-1] < 6:
@@ -128,10 +146,17 @@ class ApplyOperations:
         ).fetchall()
         starts = [e for e in events if e[1] == "operation.started"]
         finishes = [e for e in events if e[1] == "operation.finished"]
+        cancellations = [e for e in events if e[1] == "operation.cancel_requested"]
         if (
             [e[0] for e in events] != list(range(1, len(events) + 1))
             or len(starts) > 1
             or len(finishes) > 1
+            or len(cancellations) > 1
+            or operation.cancel_requested != bool(cancellations)
+            or any(json.loads(e[2]) != {"actor": "local_user"} for e in cancellations)
+            or starts
+            and cancellations
+            and cancellations[0][0] < starts[0][0]
             or sum(e[1] == "operation.prepared" for e in events) != 1
         ):
             raise ApplyOperationRejected("APPLY_OPERATION_LIFECYCLE_INVALID")
@@ -140,7 +165,7 @@ class ApplyOperations:
         if (
             operation.status != expected
             or finished
-            and finished["status"] not in {"APPLIED", "CONFLICT", "APPLY_INCOMPLETE"}
+            and finished["status"] not in {"APPLIED", "CONFLICT", "APPLY_INCOMPLETE", "CANCELLED"}
             or operation.error_code != (finished.get("error_code") if finished else None)
             or starts
             and (
@@ -150,13 +175,26 @@ class ApplyOperations:
             or finishes
             and finishes[0][0] != events[-1][0]
             or finished
-            and (finished["status"] == "CONFLICT") == bool(starts)
+            and (
+                finished["status"] == "CONFLICT"
+                and bool(starts)
+                or finished["status"] in {"APPLIED", "APPLY_INCOMPLETE"}
+                and not starts
+                or finished["status"] == "CANCELLED"
+                and not cancellations
+                or finished["status"] == "CANCELLED"
+                and not starts
+                and approval.consumed_at is not None
+                or finished["status"] == "APPLIED"
+                and operation.cancel_requested
+            )
             or any(
                 e[1]
                 not in {
                     "operation.prepared",
                     "operation.started",
                     "operation.finished",
+                    "operation.cancel_requested",
                     "file.intent",
                     "file.completed",
                 }
@@ -175,6 +213,8 @@ class ApplyOperations:
         )
         if (
             operation.files_written != count
+            or operation.status == "CANCELLED"
+            and any(f.state == "INTENT" for f in journal)
             or operation.status == "APPLIED"
             and (
                 len(journal) != len(operation.plan.entries)
@@ -197,13 +237,21 @@ class ApplyOperations:
         return approval
 
     def view(self, operation_id: str) -> ApplyOperationView:
+        with self._snapshot():
+            return self._view(operation_id)
+
+    def _view(self, operation_id: str) -> ApplyOperationView:
         operation = self.record(operation_id)
         gate = ApprovalService._gate(self.approval(operation), self.clock())
         return ApplyOperationView.model_validate(
             {
                 "operation": operation,
                 "approval": gate,
-                "status": operation.status
+                "status": "CANCEL_PENDING"
+                if operation.cancel_requested
+                and operation.status in {"WAITING_APPROVAL", "APPLYING"}
+                and not (operation.status == "WAITING_APPROVAL" and gate.status == "CONSUMED")
+                else operation.status
                 if operation.status != "WAITING_APPROVAL"
                 else {
                     "WAITING_APPROVAL": "WAITING_APPROVAL",
@@ -213,7 +261,9 @@ class ApplyOperations:
                     "CONSUMED": "CONSUMED_REQUIRES_ATTENTION",
                 }[gate.status],
                 "execution_available": sys.platform == "linux",
-                "files_written": operation.files_written,
+                "files_written": None
+                if operation.status == "WAITING_APPROVAL" and gate.status == "CONSUMED"
+                else operation.files_written,
                 "file_journal": self.journal(operation),
             }
         )
@@ -239,6 +289,8 @@ class ApplyOperations:
             operation = self.record(operation_id)
             if operation.status != "WAITING_APPROVAL":
                 raise ApplyOperationRejected("APPLY_OPERATION_NOT_WAITING")
+            if operation.cancel_requested:
+                raise ApplyOperationRejected("APPLY_CANCEL_REQUESTED")
             if (
                 source_evidence(
                     self.store, operation.plan.source_run_id, operation.plan
@@ -301,6 +353,8 @@ class ApplyOperations:
     def file_intent(self, operation_id: str, record: ApplyFileProgress) -> None:
         with self.store.transaction():
             operation = self.record(operation_id)
+            if operation.cancel_requested:
+                raise ApplyOperationRejected("APPLY_CANCEL_REQUESTED")
             previous = self.journal(operation)
             if (
                 operation.status != "APPLYING"
@@ -345,19 +399,34 @@ class ApplyOperations:
     def finish(
         self,
         operation_id: str,
-        status: Literal["APPLIED", "CONFLICT", "APPLY_INCOMPLETE"],
+        status: Literal["APPLIED", "CONFLICT", "APPLY_INCOMPLETE", "CANCELLED"],
         code: str | None = None,
     ) -> ApplyOperationView:
         with self.store.transaction():
             operation = self.record(operation_id)
+            if status == "APPLIED" and operation.cancel_requested:
+                status, code = "CANCELLED", "APPLY_CANCEL_CONFIRMED"
             if (
-                status == "CONFLICT"
+                status == "CANCELLED"
+                and (
+                    operation.status not in {"WAITING_APPROVAL", "APPLYING"}
+                    or not operation.cancel_requested
+                )
+                or status == "CONFLICT"
                 and operation.status != "WAITING_APPROVAL"
-                or status != "CONFLICT"
+                or status not in {"CONFLICT", "CANCELLED"}
                 and operation.status != "APPLYING"
             ):
                 raise ApplyOperationRejected("APPLY_FINISH_INVALID")
             journal = self.journal(operation)
+            if (
+                status == "CANCELLED"
+                and operation.status == "WAITING_APPROVAL"
+                and self.approval(operation).consumed_at is not None
+            ):
+                raise ApplyOperationRejected("APPLY_CANCELLATION_UNCONFIRMED")
+            if status == "CANCELLED" and any(f.state == "INTENT" for f in journal):
+                raise ApplyOperationRejected("APPLY_CANCELLATION_UNCONFIRMED")
             if status == "APPLIED" and (
                 len(journal) != len(operation.plan.entries)
                 or any(f.state == "INTENT" for f in journal)
@@ -380,3 +449,22 @@ class ApplyOperations:
                 {"operation_id": operation_id, "status": status, "error_code": code},
             )
             return self.view(operation_id)
+
+    def request_cancel(self, operation_id: str) -> ApplyOperation:
+        """Durable stop intent, independent of the live controller's operation lock."""
+        with self.store.transaction():
+            operation = self.record(operation_id)
+            if operation.cancel_requested or operation.status not in {
+                "WAITING_APPROVAL",
+                "APPLYING",
+            }:
+                return operation
+            updated = operation.model_copy(update={"cancel_requested": True})
+            self._save(updated)
+            self._append(operation_id, "operation.cancel_requested", {"actor": "local_user"})
+            self.store._event(
+                operation.plan.source_run_id,
+                "apply.cancel_requested",
+                {"operation_id": operation_id},
+            )
+            return updated

@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from coding_harness import __version__
+from coding_harness.applying.cancel import cancel_apply
 from coding_harness.applying.execute import apply_in_worker
 from coding_harness.applying.prepare import prepare_apply
 from coding_harness.applying.project import ApplyReviewRejected
@@ -1181,6 +1182,38 @@ def resume(
             store.close()
 
 
+@app.command(name="cancel-apply")
+def cancel_apply_command(
+    ctx: typer.Context,
+    operation_id: str,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Stop dispatching an apply operation; confirmed file changes and backups remain."""
+    try:
+        result = cancel_apply(options(ctx).state_dir, operation_id)
+        output(result.model_dump(mode="json"), as_json=as_json)
+        if result.cancellation_confirmed:
+            raise typer.Exit(130)
+        if result.status in {"CANCEL_PENDING", "RECOVERY_REQUIRED"}:
+            raise typer.Exit(6)
+    except ApplyOperationRejected as exc:
+        code = str(exc)
+        output({"status": "APPLY_CANCEL_REJECTED", "error_code": code}, as_json=as_json)
+        raise typer.Exit(
+            2 if code in {"APPLY_OPERATION_NOT_FOUND", "APPLY_OPERATION_ID_INVALID"} else 6
+        ) from None
+    except (OSError, sqlite3.Error, ValueError, KeyError):
+        output(
+            {
+                "status": "APPLY_CANCEL_PENDING",
+                "error_code": "CONTROL_STATE_UNAVAILABLE",
+                "cancellation_confirmed": False,
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+
+
 @app.command(name="apply")
 def apply_command(
     ctx: typer.Context,
@@ -1198,7 +1231,13 @@ def apply_command(
         view = asyncio.run(apply_in_worker(settings.state_dir, operation_id))
         output(view.model_dump(mode="json"), as_json=as_json)
         if view.status != "APPLIED":
-            raise typer.Exit(6 if view.status in {"APPLYING", "APPLY_INCOMPLETE"} else 7)
+            raise typer.Exit(
+                130
+                if view.status == "CANCELLED"
+                else 6
+                if view.status in {"APPLYING", "APPLY_INCOMPLETE", "CANCEL_PENDING"}
+                else 7
+            )
     except (ApplyOperationRejected, ApprovalRejected) as exc:
         code = str(exc)
         output({"status": "APPLY_REJECTED", "error_code": code}, as_json=as_json)
@@ -1208,7 +1247,7 @@ def apply_command(
             else 4
             if code.endswith("UNSUPPORTED")
             else 6
-            if code.endswith("ACTIVE")
+            if code.endswith("ACTIVE") or code == "APPLY_CANCELLATION_UNCONFIRMED"
             else 2
             if code in {"APPLY_OPERATION_ID_INVALID", "APPLY_OPERATION_NOT_FOUND"}
             else 7

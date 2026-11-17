@@ -9,7 +9,7 @@
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、观察绑定的放弃决定、工具 ASK、Docker 范围指纹、写审批与 CLI 续接；重新规划/检查点决策待补齐 | 离线恢复/放弃/审批/取消/指纹/续接 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、显式脚本批次和只读汇总；实时模型批次待补齐 | 离线协议/评分/报告/登记/脚本编排 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、确定性证据压缩及来源核对、命令记忆/失效管理及预算内引用；语义模型摘要/其他记忆类型待实现 | 离线视图/证据/记忆/引用 PASS；真实质量/成本影响 NOT_RUN |
-| M5 Windows/apply | PARTIAL：POSIX 审查/方案审批，Linux 原子回写/实际旧版本保留/日志；恢复/回滚/清理及 Windows 适配待实现 | Linux 临时文件/真实进程故障窗口 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
+| M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 原子回写/旧版本/日志及显式取消；恢复/回滚/清理与 Windows 适配待实现 | Linux 文件/真实进程故障与取消 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
 
 ## 已实现
 
@@ -734,3 +734,36 @@ wheel/sdist、仓库外安装和 apply help 通过；确认加载 site-packages 
 导出→审查→审批→冲突拒绝/新方案实际回写用例已扩展，显式选择 **1 failed at preflight**、
 退出 1，尚未创建任务项目/执行回写；主体 NOT_RUN_BLOCKED_PREFLIGHT。真实 Docker 来源
 完整链路、Windows 和付费模型未运行，没有付费调用或 GitHub 推送。详见 [APPLY](APPLY.md)。
+
+## M5：可持久取消回写与一致快照读取
+
+新增 `cancel-apply APPLY_OPERATION_ID --json`：先原子记录停止标志和审计，再尝试操作锁。
+未执行方案可确认取消且不消费审批；活动写入器持锁时返回 CANCEL_PENDING，不丢请求。
+写入器在新派发前及已确认文件边界检查标志，当前文件可能先完成，最终完成事务也尊重较早
+的取消。CANCELLED 只确认不再派发，保留已完成文件和旧 inode，不表示回滚或零副作用。
+
+进程退出且锁空闲后，没有未决 INTENT 才确认停止；未知效果或有消费而无开始证据仍需
+恢复，计数 null。重复取消/执行不复活旧操作，不改写已完成/冲突/未完成证据。取消不读取
+项目、不依赖 native 写入能力；原项目已移动也可撤销未执行方案。确认取消退出 130，待协调
+或需恢复退出 6。schema 6 与旧批准身份保持兼容，来源 run 终态和账本不变。
+
+操作、审批与审计的组合读取复用同一短 SQL 快照，避免并发取消/审批消费混入不同版本，
+误判合法记录损坏或产生错误的消费状态。两个独立连接的确定性交错覆盖上述读取窗口；
+数据库事务不跨越文件操作。
+
+新增 **25 项**取消/并发检查，覆盖撤销、重复批准不能复活、持锁请求、派发/完成事务竞争、
+停止记录失败回滚、标志/审计篡改、已消费但无开始证据、CLI 状态与旧记录兼容。真实可信
+子进程分别停在文件效果前、效果后结果落库前、结果提交后三处，继续/杀进程两种情形
+验证部分已确认数量与未知数量分开处理；不派发后续文件。来源运行仍为合成数据。
+
+完整离线回归 **973 passed / 16 deselected**，Linux 无 skip；Ruff/格式和 mypy（90 个源
+文件）通过。附件原文 SHA-256 保持不变，未将合成来源或环境预检结果计为 Docker 验收。
+
+wheel/sdist 构建和仓库外安装通过，确认从 site-packages 加载后取消 25、执行 42、准备
+20 项共 **87 passed**，安装 CLI 的 apply/cancel-apply help 可用。镜像真实重建并核对
+实际 ID、wheel/requirements hash，更新 [image-build.json](../docker/image-build.json)。
+已安装 doctor 退出 4，镜像 AVAILABLE/protocol=1/fingerprint=1，仍缺内存/PID/CPU 限制。
+真实导出→审批/撤销→冲突/回写用例扩展后显式运行 **1 failed at preflight**，退出 1，
+未创建任务项目/执行回写，主体 NOT_RUN_BLOCKED_PREFLIGHT。真实 Docker 来源全链路、
+Windows 和付费模型继续待验证；没有付费调用或 GitHub 推送。恢复/回滚/保留版本清理仍
+待实现，M5 保持部分实现，操作说明见 [APPLY](APPLY.md)。

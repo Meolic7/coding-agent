@@ -129,7 +129,36 @@ file.intent 未有结果或操作中断时 files_written=null，保留 INTENT/�
 明确的恢复决策与回滚入口仍待后续实现，当前使用 inspect-apply 和保留材料人工核对。
 
 apply 退出 0 代表持久 APPLIED，3 待审批，4 平台不支持，6 为控制者活动/中断/未完成，
-7 为冲突/拒绝，2 为无效操作 ID。Ctrl+C 不声明整个多文件应用已取消或未产生副作用。
+7 为冲突/拒绝，2 为无效操作 ID，130 为持久 CANCELLED。Ctrl+C 不声明整个多文件应用
+已取消或未产生副作用。
+
+## 取消回写
+
+```sh
+harness --state-dir /CONTROL cancel-apply APPLY_OPERATION_ID --json
+```
+
+Agent run 的 cancel 与宿主回写的 cancel-apply 分别使用各自 ID。回写取消先独立保存
+cancel_requested 和审计，再尝试同一操作锁；不等待活动写入器释放锁，不消费新审批，也不
+读取项目或初始化原子写入能力。因此原项目已移动或平台缺少写入能力时仍可撤销未执行方案。
+
+尚未开始的方案可立即确认 CANCELLED，files_written=0，审批未消费。已取消操作的重复
+cancel/apply 只返回历史结果；之后再批准原请求也不能复活该操作，继续须显式准备新方案。
+已完成 APPLIED 不改标取消，返回 ALREADY_FINISHED；已存在的冲突/未完成证据保留。
+
+活动控制者持锁时返回 CANCEL_PENDING、cancellation_confirmed=false，退出 6。控制器在
+开始审批消费、提交新文件意图的事务边界检查停止标志；文件意图已经提交后，当前文件可先
+完成，其结果确认后才停止后续文件。最多继续当前一个文件，不在文件效果与结果落库之间
+伪造安全停点。取消早于最终完成事务时，CANCELLED 优先于 APPLIED。
+
+控制器已退出且锁空闲时，只有没有未决 INTENT 才确认取消，已确认写入计数仍可能大于零。
+存在未决意图或“审批已消费但无开始证据”时返回 RECOVERY_REQUIRED，未确定数量保持 null；
+不把未知副作用说成已确认取消。CANCELLED 明确表示停止后续派发，不表示恢复原文件；
+rollback_performed=false，原文件结果、实际旧版本和日志保留，显式恢复/回滚仍待实现。
+
+确认取消退出 130；待控制者或需恢复退出 6；已终结操作返回 0，参数错误退出 2。数据库
+无法保存停止请求时不确认取消。操作 flag 与唯一请求事件必须一致，损坏/伪造记录拒绝。
+取消扩展沿用 schema 6，旧记录缺省 flag=false，身份/方案/批准 hash 保持兼容。
 
 ## 验证边界
 

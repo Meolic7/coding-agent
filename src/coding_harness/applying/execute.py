@@ -50,8 +50,14 @@ def settle_after_exit(state: Path, operation_id: str) -> None:
         store = SQLiteStore(state / "state.sqlite3")
         try:
             operations = ApplyOperations(store)
-            if operations.record(operation_id).status == "APPLYING":
-                operations.finish(operation_id, "APPLY_INCOMPLETE", "APPLY_CONTROLLER_EXITED")
+            current = operations.record(operation_id)
+            if current.status == "APPLYING":
+                if current.cancel_requested and not any(
+                    f.state == "INTENT" for f in operations.journal(current)
+                ):
+                    operations.finish(operation_id, "CANCELLED", "APPLY_CANCEL_CONFIRMED")
+                else:
+                    operations.finish(operation_id, "APPLY_INCOMPLETE", "APPLY_CONTROLLER_EXITED")
         finally:
             store.close()
 
@@ -79,6 +85,8 @@ def _perform(
     try:
         with EvaluationDirectory(state / "runs" / plan.source_run_id / "changes/blobs") as blobs:
             for index, entry in enumerate(plan.entries):
+                if stop_at_boundary(operations, operation.operation_id):
+                    return
                 with open_parent(root, project, plan.project_identity_hash, entry.path) as parent:
                     metadata = os.fstat(parent.descriptor)
                     initial = observe(parent.descriptor, parent.leaf)
@@ -170,6 +178,8 @@ def _perform(
                     if (current.digest, current.mode) != desired:
                         raise ApplyOperationRejected("APPLY_POSTCONDITION_CHANGED")
                     operations.file_completed(operation.operation_id, "APPLIED")
+        if stop_at_boundary(operations, operation.operation_id):
+            return
         # Recheck every final path together before recording completion.
         for entry in plan.entries:
             with open_parent(root, project, plan.project_identity_hash, entry.path) as parent:
@@ -191,6 +201,13 @@ def _perform(
         slots.close()
 
 
+def stop_at_boundary(operations: ApplyOperations, operation_id: str) -> bool:
+    if not operations.record(operation_id).cancel_requested:
+        return False
+    operations.finish(operation_id, "CANCELLED", "APPLY_CANCEL_CONFIRMED")
+    return True
+
+
 def execute_apply(state: Path, operation_id: str) -> ApplyOperationView:
     state = state.absolute()
     if ".." in state.parts or not (state / "state.sqlite3").is_file():
@@ -200,7 +217,7 @@ def execute_apply(state: Path, operation_id: str) -> ApplyOperationView:
         operations = ApplyOperations(store)
         try:
             operation = operations.record(operation_id)
-            if operation.status == "APPLIED":
+            if operation.status in {"APPLIED", "CANCELLED"}:
                 return operations.view(operation_id)
             if operation.status == "APPLYING":
                 return operations.finish(
@@ -208,6 +225,10 @@ def execute_apply(state: Path, operation_id: str) -> ApplyOperationView:
                 )
             if operation.status != "WAITING_APPROVAL":
                 raise ApplyOperationRejected("APPLY_OPERATION_REQUIRES_NEW_DECISION")
+            if operation.cancel_requested:
+                if operations.approval(operation).consumed_at is not None:
+                    raise ApplyOperationRejected("APPLY_CANCELLATION_UNCONFIRMED")
+                return operations.finish(operation_id, "CANCELLED", "APPLY_CANCEL_CONFIRMED")
             approval = operations.approval(operation)
             store._approval_time(approval, operations.clock())
             if approval.decision != "APPROVED":
@@ -238,7 +259,23 @@ def execute_apply(state: Path, operation_id: str) -> ApplyOperationView:
                         else "APPLY_IO_OR_CONTROL_FAILURE"
                     )
                     if current.status == "APPLYING":
+                        if (
+                            code == "APPLY_CANCEL_REQUESTED"
+                            and current.cancel_requested
+                            and not any(f.state == "INTENT" for f in operations.journal(current))
+                        ):
+                            return operations.finish(
+                                operation_id, "CANCELLED", "APPLY_CANCEL_CONFIRMED"
+                            )
                         operations.finish(operation_id, "APPLY_INCOMPLETE", code)
+                    elif (
+                        current.status == "WAITING_APPROVAL"
+                        and current.cancel_requested
+                        and operations.approval(current).consumed_at is None
+                    ):
+                        return operations.finish(
+                            operation_id, "CANCELLED", "APPLY_CANCEL_CONFIRMED"
+                        )
                     elif current.status == "WAITING_APPROVAL" and not isinstance(
                         exc, ApprovalRejected
                     ):
@@ -287,7 +324,7 @@ async def apply_in_worker(state: Path, operation_id: str) -> ApplyOperationView:
         except Timeout:
             raise ApplyOperationRejected("APPLY_OPERATION_CONTROLLER_ACTIVE") from None
         view = await asyncio.to_thread(_read_view, state, operation_id)
-        if view.operation.status in {"APPLIED", "APPLY_INCOMPLETE", "CONFLICT"}:
+        if view.operation.status in {"APPLIED", "APPLY_INCOMPLETE", "CONFLICT", "CANCELLED"}:
             return view
         try:
             payload = json.loads(result.stdout)

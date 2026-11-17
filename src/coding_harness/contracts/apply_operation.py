@@ -85,6 +85,7 @@ class ApplyOperation(Contract):
     ] = "WAITING_APPROVAL"
     files_written: int | None = Field(default=0, ge=0, le=10000)
     error_code: str | None = None
+    cancel_requested: bool = False
 
     def slot_path(self, index: int) -> str | None:
         entry = self.plan.entries[index]
@@ -151,6 +152,7 @@ class ApplyOperationView(Contract):
         "DENIED_NOT_APPLIED",
         "EXPIRED",
         "CONSUMED_REQUIRES_ATTENTION",
+        "CANCEL_PENDING",
         "APPLYING",
         "APPLIED",
         "CONFLICT",
@@ -160,3 +162,10 @@ class ApplyOperationView(Contract):
     execution_available: bool = False
     files_written: int | None = Field(default=0, ge=0, le=10000)
     file_journal: list[ApplyFileProgress] = Field(default_factory=list, max_length=10000)
+
+
+class ApplyCancellation(Contract):
+    status: Literal["CANCEL_PENDING", "CANCELLED", "RECOVERY_REQUIRED", "ALREADY_FINISHED"]
+    operation: ApplyOperationView
+    cancellation_confirmed: bool
+    rollback_performed: Literal[False] = False
