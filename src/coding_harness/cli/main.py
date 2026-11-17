@@ -61,6 +61,7 @@ from coding_harness.evaluation.candidates import CandidateRejected
 from coding_harness.evaluation.catalog import inspect_suite, load_fixture
 from coding_harness.evaluation.docker_grader import DockerGrader
 from coding_harness.evaluation.files import inspect_candidate
+from coding_harness.evaluation.live_batch import inspect_live_batch, load_live_batch
 from coding_harness.evaluation.registry import prepare_registration
 from coding_harness.evaluation.reporting import load_plan, summarize_plan, summarize_registered_plan
 from coding_harness.evaluation.sources import load_agent_candidate
@@ -442,6 +443,32 @@ def run_scripted_batch_command(
 ) -> None:
     """Run unallocated scripted trials and independent grading; never calls a live model."""
     _scripted_batch_command(ctx, registered_plan, inputs_dir, fixtures, as_json, execute=True)
+
+
+@eval_app.command(name="inspect-live")
+def inspect_live_batch_command(
+    ctx: typer.Context,
+    registered_plan: Annotated[str, typer.Option(help="Immutable local plan ID.")],
+    inputs_dir: Annotated[Path, typer.Option(help="Trusted live inputs.json directory.")],
+    fixtures: Annotated[Path, typer.Option(help="Trusted local10 fixture directory.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Validate public live-batch inputs; never reads credentials, probes Docker or starts runs."""
+    try:
+        definition = load_live_batch(inputs_dir)
+        if definition.plan_id != registered_plan:
+            raise BatchRejected("BATCH_PLAN_SELECTION_MISMATCH")
+        result = inspect_live_batch(definition, fixtures, options(ctx).state_dir)
+        output(result, as_json=as_json)
+    except (BatchRejected, CandidateRejected, RegistryRejected) as exc:
+        output({"status": "INVALID_BATCH_INPUT", "error_code": str(exc)}, as_json=as_json)
+        raise typer.Exit(2) from None
+    except (sqlite3.Error, OSError, ValueError, KeyError):
+        output(
+            {"status": "BATCH_UNAVAILABLE", "error_code": "BATCH_CONTROL_UNAVAILABLE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
 
 
 @eval_app.command(name="trials")

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -144,30 +144,53 @@ def load_batch(directory: Path) -> ScriptedBatch:
 
 def prepare_batch(definition: ScriptedBatch, fixtures: Path, state_dir: Path) -> PreparedBatch:
     definition = ScriptedBatch.model_validate_json(definition.model_dump_json())
+    record, root, bundles = validate_batch_registration(
+        definition.plan_id,
+        definition.registered_plan_hash,
+        {
+            item.trial_id: (
+                item.config,
+                item.task,
+                content_hash(f"scripted:{item.script.digest}:{item.config.revision}"),
+            )
+            for item in definition.inputs
+        },
+        fixtures,
+        state_dir,
+    )
+    return PreparedBatch(definition, record, root, state_dir, bundles)
+
+
+def validate_batch_registration(
+    plan_id: str,
+    registered_plan_hash: str,
+    inputs: Mapping[str, tuple[Config, str, str]],
+    fixtures: Path,
+    state_dir: Path,
+) -> tuple[RegisteredPlan, Path, dict[str, FixtureBundle]]:
+    """Check the entire fixed denominator with read-only control state for either provider."""
     root, control = fixtures.resolve(strict=True), state_dir.resolve()
     if root.is_relative_to(control) or control.is_relative_to(root):
         raise BatchRejected("BATCH_CONTROL_DIRECTORY_OVERLAP")
     store = SQLiteStore.read_only(state_dir / "state.sqlite3")
     try:
         registry = TrialRegistry(store)
-        record = registry.record(definition.plan_id)
-        registry.bindings(definition.plan_id)
-        if definition.registered_plan_hash != record.plan_hash:
+        record = registry.record(plan_id)
+        registry.bindings(plan_id)
+        if registered_plan_hash != record.plan_hash:
             raise BatchRejected("BATCH_REGISTRATION_MISMATCH")
-        inputs = {item.trial_id: item for item in definition.inputs}
         if set(inputs) != {slot.trial_id for slot in record.plan.trials}:
             raise BatchRejected("BATCH_REQUIRES_ALL_REGISTERED_TRIALS")
         for slot in record.plan.trials:
-            item = inputs[slot.trial_id]
-            if item.config.memory is not None:
+            config, task, model_hash = inputs[slot.trial_id]
+            if config.memory is not None:
                 raise BatchRejected("EVALUATION_MEMORY_DISABLED")
             if (
-                item.config.revision != slot.expected_config_revision
-                or content_hash(f"scripted:{item.script.digest}:{item.config.revision}")
-                != slot.expected_model_config_hash
-                or content_hash(item.task) != slot.expected_task_hash
-                or content_hash(item.config.run.model_dump_json()) != slot.expected_budget_hash
-                or item.config.policy_revision != slot.expected_policy_revision
+                config.revision != slot.expected_config_revision
+                or model_hash != slot.expected_model_config_hash
+                or content_hash(task) != slot.expected_task_hash
+                or content_hash(config.run.model_dump_json()) != slot.expected_budget_hash
+                or config.policy_revision != slot.expected_policy_revision
             ):
                 raise BatchRejected("BATCH_TRIAL_CONFIGURATION_MISMATCH")
         bundles = validate_plan_fixtures(record.plan, root)
@@ -175,7 +198,7 @@ def prepare_batch(definition: ScriptedBatch, fixtures: Path, state_dir: Path) ->
             key: b.manifest.baseline_manifest_hash for key, b in bundles.items()
         }:
             raise BatchRejected("BATCH_BASELINE_MISMATCH")
-        return PreparedBatch(definition, record, root, state_dir, bundles)
+        return record, root, bundles
     finally:
         store.close()
 

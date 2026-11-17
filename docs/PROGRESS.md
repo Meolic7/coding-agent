@@ -7,7 +7,7 @@
 | M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，未实测 |
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、观察绑定的放弃决定、工具 ASK、Docker 范围指纹、写审批与 CLI 续接；重新规划/检查点决策待补齐 | 离线恢复/放弃/审批/取消/指纹/续接 PASS；真实验收受环境阻塞 |
-| M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、显式脚本批次和只读汇总；实时模型批次待补齐 | 离线协议/评分/报告/登记/脚本编排 PASS；真实服务/评分与 Windows NOT_RUN |
+| M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、脚本批次、实时批次公开输入核对和只读汇总；实时批次调度待补齐 | 离线协议/评分/报告/登记/脚本编排/实时输入核对 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、确定性证据压缩及来源核对、命令记忆/失效管理及预算内引用；语义模型摘要/其他记忆类型待实现 | 离线视图/证据/记忆/引用 PASS；真实质量/成本影响 NOT_RUN |
 | M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 回写/回滚、取消、完整版本核对与首代受控续写；保留原/被替换版本和日志，多代续写/未决决策/清理与 Windows 适配待实现 | Linux 文件/真实进程故障、取消/版本核对/回滚/首代续写 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
 
@@ -62,10 +62,10 @@ wheel hash 见 [image-build.json](../docker/image-build.json)。
 继续 M2 的未知执行后重新规划/检查点决策及故障窗口验收。M1 在支持 cgroup 内存/CPU/PID
 控制的环境补真实 Docker F01/F04、超时、输出和隔离验收。无需因这一已知阻塞迁移整个开发。
 
-M3 的实时入口预算、独立 grader、十项夹具、来源绑定、本地登记/分配、脚本批次与只读报告已实现，后续补实时模型编排；
+M3 的实时入口预算、独立 grader、十项夹具、来源绑定、本地登记/分配、脚本批次、实时批次公开输入核对与只读报告已实现，后续补实时模型编排；
 未知执行后的重新规划/检查点决策、M4 模型摘要/其他记忆类型及检索策略、M5 回写恢复/清理/Windows 适配仍待实现。
 Windows 离线 CI 仅已配置，完整 Windows/Docker Desktop 保持 NOT_RUN_PLATFORM。
-数据库当前 schema=6，事务升级既有 schema=1/2/3/4/5；未知版本或缺失迁移链拒绝打开。
+数据库当前 schema=7，事务升级既有 schema=1/2/3/4/5/6；未知版本或缺失迁移链拒绝打开。
 
 ## 本轮安装包与入口复核
 
@@ -1002,3 +1002,39 @@ hash 已核对并更新 [image-build.json](../docker/image-build.json)，附件�
 NOT_RUN_BLOCKED_PREFLIGHT。真实 Docker 来源链路、Windows 与付费模型仍待验证；前轮
 local10 固定镜像缺失待处理项保留，未修改夹具镜像 pin。本轮未清理历史镜像、调用付费
 模型或推送 GitHub。命令和边界见 [APPLY](APPLY.md)。
+
+## M3：实时模型批次的公开输入与预算只读核对
+
+新增 `eval inspect-live --registered-plan PLAN_ID --inputs-dir INPUTS --fixtures FIXTURES`。
+live-batch-v1 输入包含每个登记试次的严格 config/task/公开 ModelBudgetProfile，全量核对
+模型 descriptor/hash、容量、输出参数、价格和登记的 config/model/task/budget/policy hash，
+再核对可信夹具版本/hash 与原始基线。全部试次恰好一次，不能缩小固定分母；记忆仍禁用。
+脚本批次保持 scripted，不因输入中有模型配置而读取凭据或切换 provider。
+
+实时入口与本入口共用公开 descriptor、价格日期与逐项保守预留检查，原模型身份序列化和
+预算语义保持。必须显式设置 token 上限；费用上限需匹配且当前有效的价格。上限汇总用
+80 位 Decimal 局部精度，完整保留最大允许金额的小数；任一试次未设费用上限则总费用上限
+为 null 并计数，不当作零费用或预计账单。工具结果预留和容量也须匹配。
+
+输入文件经 8 MiB/no-follow/单链接/重复字段拒绝检查。只读 SQLite 快照不迁移、创建缺失
+状态库或分配身份；不解析模型环境变量、不构造 provider 或探测 Docker。报告显式记录
+endpoint=DECLARED_HASH_ONLY、credentials/Docker=NOT_RUN、execution_authorized=false。
+该核对不是实际服务能力/连通性验证或未来付费调用授权；实时批次调度继续待实现。
+
+新增 **31 项**检查，覆盖无凭据成功核对、固定登记失配、公开 profile 内部漂移、最后一项
+预算不足、价格过期、缺失价格/费用上限、记忆禁用与上下文预留、输入链接/过大/重复 JSON、
+CLI 错选计划和缺失状态库，以及低环境精度下的大额小数汇总。观察前后 SQL dump 相同、
+无 run 分配。价格和 profile 全为合成数据，不执行目标代码或调用真实模型。
+
+最终完整离线回归 **1205 passed / 17 deselected**，Linux 无 skip；Ruff/格式与 mypy（101
+个源文件）通过。wheel/sdist 构建和仓库外安装通过；确认加载 site-packages 后，实时输入
+31、模型预算与脚本批次共 **90 passed**。另用已安装 CLI、实际合成登记、无任何模型环境
+变量运行 inspect-live 成功，SQL dump/试次绑定未变，输出零调用/零分配及未知总费用上限。
+
+执行镜像真实重建，实际 ID 与 wheel/requirements hash 已核对，更新
+[image-build.json](../docker/image-build.json)；附件原文 SHA-256 保持不变。已安装
+`doctor --require-docker` 退出 4，新镜像 AVAILABLE、protocol=1、fingerprint=1，仍缺
+内存/PID/CPU 限制。真实 Docker 来源全链路、Windows、模型服务/能力/费用继续待验证；
+本轮未用新输入发起任何真实模型评测，也未将公开声明核对当作服务预检通过。
+local10 原固定镜像缺失待处理项保留，未修改 fixture pin、清理历史镜像或推送 GitHub。
+实时批次执行器及 M2/M4/M5 的其他待实现项继续保留，输入和命令说明见 [BATCHES](BATCHES.md)。

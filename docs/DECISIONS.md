@@ -575,3 +575,22 @@ rollback-recovery-review-v2，新增祖先版本观察；v1 观察缓存须重�
 
 源 run/原回滚的终态、消息、账本和日志不改写，模型工具与 Docker 边界不变。Windows/
 真实 Docker/真实模型验收保持待验证，未决意图的显式决策与版本清理另行实现。
+
+## 2026-11-17：实时批次先核对公开输入，不以声明 hash 替代服务验证
+
+新增 eval inspect-live、live-batch-v1 与 LiveTrialInput，沿用完整本地登记分母。显式输入
+包括严格 Config、任务和公开 ModelBudgetProfile；核对模型配置 descriptor/hash、容量、
+输出参数、价格，以及登记的 config/task/budget/policy/model hash、fixture 与原始基线。
+全部 trial 必须恰好一次，记忆仍禁用。脚本入口继续只接受 scripted，不隐式选择实时服务。
+
+公开 descriptor 提取成共享纯函数，ResolvedModel.descriptor 的字段和序列化身份不变。
+价格日期和逐项预算检查也提取为共享纯函数，实时预算预留/结算路径使用原有规则。检查不
+解析 endpoint/model/API Key 环境变量、不构造 provider、不探测 Docker 或分配运行；控制
+库按只读快照打开，缺失不创建，不新增 SQL 迁移。声明的 endpoint hash 不等于实际验证。
+
+费用上限只在全部 trial 已设时精确求和，任一未设返回 null 与缺失项数量，不把未知当零，
+也不把声明预算和当作预计收费或已批准批次总额。成功只表示公开输入通过核对，凭据与
+Docker 仍 NOT_RUN、execution_authorized=false，报告不作为未来调用授权。实时批次调度
+仍待实现，后续必须重新解析服务配置并核对实际 profile/价格/预算及严格沙箱预检。
+
+本轮开发和测试不调用付费服务；真实 Docker、Windows、实时模型质量与成本继续分别记录。

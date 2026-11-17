@@ -14,6 +14,18 @@ from coding_harness.contracts.errors import HarnessError
 from coding_harness.contracts.types import ErrorInfo, content_hash
 
 
+def public_model_descriptor(
+    config: OpenAIModelConfig, model: str, endpoint_hash: str
+) -> dict[str, object]:
+    """The public identity can be checked without resolving credentials or endpoint plaintext."""
+    return {
+        "provider": config.provider,
+        "model": model,
+        "endpoint_hash": endpoint_hash,
+        "configuration": config.model_dump(mode="json"),
+    }
+
+
 def invalid(code: str) -> HarnessError:
     return HarnessError(
         ErrorInfo(
@@ -37,12 +49,7 @@ class ResolvedModel:
 
     @property
     def descriptor(self) -> dict[str, object]:
-        return {
-            "provider": self.config.provider,
-            "model": self.model,
-            "endpoint_hash": content_hash(self.base_url),
-            "configuration": self.config.model_dump(mode="json"),
-        }
+        return public_model_descriptor(self.config, self.model, content_hash(self.base_url))
 
     @property
     def identity_hash(self) -> str:
