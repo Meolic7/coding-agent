@@ -19,6 +19,7 @@ from coding_harness.contracts.types import (
     TurnCompleted,
     content_hash,
     new_id,
+    utc_now,
 )
 from coding_harness.core.application import Application
 from coding_harness.core.cancellation import CancellationCoordinator
@@ -29,12 +30,20 @@ from coding_harness.models.openai_compatible import SYSTEM_PROMPT, OpenAICompati
 from coding_harness.models.scripted import ScriptedModel
 from coding_harness.models.scripts import ScriptDefinition
 from coding_harness.policy.workspace import WorkspacePolicy
+from coding_harness.runtime.docker_approvals import DockerApprovalBinder
 from coding_harness.runtime.docker_client import DockerCLI, DockerTransport
-from coding_harness.runtime.docker_plan import create_plan
+from coding_harness.runtime.docker_plan import SandboxUnavailable, create_plan
 from coding_harness.runtime.docker_recovery import DockerReconciler
 from coding_harness.runtime.docker_runner import DockerRunner
 from coding_harness.runtime.docker_workspace import DockerWorkspace
 from coding_harness.runtime.doctor import DockerReport
+from coding_harness.runtime.run_setup import (
+    RunSetup,
+    SetupRejected,
+    load_saved_script,
+    load_setup,
+    save_setup,
+)
 from coding_harness.runtime.workspaces import WorkspaceError
 from coding_harness.state.artifacts import LocalArtifacts
 from coding_harness.state.locks import run_lock
@@ -144,6 +153,33 @@ class ProjectPreparer:
             ) from exc
 
 
+def validate_run_preflight(config: Config, report: DockerReport) -> None:
+    create_plan(config.sandbox, report, new_id("run"), new_id("attempt"), ["true"])
+    if config.policy.profile == "ask_writes" and report.workspace_fingerprint_version != "1":
+        raise SandboxUnavailable("WORKSPACE_FINGERPRINT_REQUIRED")
+
+
+class ContinuationPreparer:
+    def __init__(
+        self, workspace: DockerWorkspace, state_dir: Path, setup: RunSetup, expected_run: Run
+    ) -> None:
+        self.workspace, self.state_dir = workspace, state_dir
+        self.setup, self.expected_run = setup, expected_run
+
+    async def prepare(self, run_id: str) -> None:
+        store = self.workspace.store
+        # Recheck under the controller lock: a different controller may have paused again
+        # after the CLI read its snapshot and constructed a scripted model cursor.
+        if run_id != self.setup.run_id or store.read_run(run_id) != self.expected_run:
+            raise SetupRejected("CONTINUATION_STATE_CHANGED")
+        if load_setup(store, self.state_dir, run_id) != self.setup:
+            raise SetupRejected("CONTINUATION_SETUP_CHANGED")
+        store.validate_approval_wait(run_id, utc_now())
+        if self.setup.provider == "scripted":
+            load_saved_script(self.state_dir, self.setup, self.expected_run.model_turns)
+        await self.workspace.reopen()
+
+
 def build_docker_run(
     state_dir: Path,
     config: Config,
@@ -157,7 +193,7 @@ def build_docker_run(
     client: DockerTransport | None = None,
 ) -> tuple[Application, Run, DockerWorkspace]:
     # A second immutable plan validation protects non-CLI callers from bypassing preflight.
-    create_plan(config.sandbox, report, new_id("run"), new_id("attempt"), ["true"])
+    validate_run_preflight(config, report)
     model = ScriptedModel(script.turns, retain_requests=False)
     run = Application.initialize_run(
         store,
@@ -166,6 +202,7 @@ def build_docker_run(
         content_hash(f"scripted:{script.digest}:{config.revision}"),
         content_hash(str(project.resolve())),
         "docker",
+        policy_revision=config.policy_revision,
     )
     artifacts = LocalArtifacts(state_dir, run.run_id)
     script_path = artifacts.root.parent / "run-script.json"
@@ -176,6 +213,10 @@ def build_docker_run(
         run.run_id,
         "model.configured",
         {"provider": "scripted", "script_hash": script.digest, "config_revision": config.revision},
+    )
+    assert report.image_id is not None
+    save_setup(
+        store, state_dir, run, config, report.image_id, "scripted", script_hash=script.digest
     )
     return _assemble_docker(
         state_dir, config, project, sink, store, report, model, run, artifacts, client=client
@@ -213,7 +254,7 @@ def build_live_run(
     *,
     client: DockerTransport | None = None,
 ) -> tuple[Application, Run, DockerWorkspace]:
-    create_plan(config.sandbox, report, new_id("run"), new_id("attempt"), ["true"])
+    validate_run_preflight(config, report)
     planner = setup.planner
     if config.model != planner.settings.config or config.pricing != planner.profile.price:
         raise ValueError("Live model setup configuration mismatch")
@@ -225,6 +266,7 @@ def build_live_run(
         planner.profile.identity_hash,
         content_hash(str(project.resolve())),
         "docker",
+        policy_revision=config.policy_revision,
     )
     artifacts = LocalArtifacts(state_dir, run.run_id)
     profile_path = artifacts.root.parent / "model-profile.json"
@@ -252,6 +294,16 @@ def build_live_run(
             "config_revision": config.revision,
         },
     )
+    assert report.image_id is not None
+    save_setup(
+        store,
+        state_dir,
+        run,
+        config,
+        report.image_id,
+        "openai_compatible",
+        model_profile=planner.profile,
+    )
     return _assemble_docker(
         state_dir,
         config,
@@ -272,7 +324,7 @@ def build_live_run(
 def _assemble_docker(
     state_dir: Path,
     config: Config,
-    project: Path,
+    project: Path | None,
     sink: TextSink,
     store: SQLiteStore,
     report: DockerReport,
@@ -284,10 +336,19 @@ def _assemble_docker(
     model_budget: ModelBudget | None = None,
     context_window_tokens: int | None = None,
     max_output_tokens: int = 0,
+    continuation: RunSetup | None = None,
 ) -> tuple[Application, Run, DockerWorkspace]:
     runner = DockerRunner(config.sandbox, report, run.run_id, client or DockerCLI(), artifacts)
     workspace = DockerWorkspace(runner, state_dir, store)
-    gateway = Gateway(runner, WorkspacePolicy(), store, guard=workspace)
+    gateway = Gateway(
+        runner,
+        WorkspacePolicy(ask_writes=config.policy.profile == "ask_writes"),
+        store,
+        guard=workspace,
+        approval_binder=DockerApprovalBinder(workspace)
+        if config.policy.profile == "ask_writes" or continuation is not None
+        else None,
+    )
     application = Application(
         model,
         _build_context(
@@ -302,12 +363,65 @@ def _assemble_docker(
         lambda run_id: run_lock(state_dir / "locks", run_id),
         sink,
         finalizer=workspace,
-        preparer=ProjectPreparer(workspace, project),
+        preparer=ProjectPreparer(workspace, project) if project is not None else None,
+        approval_preparer=ContinuationPreparer(workspace, state_dir, continuation, run)
+        if continuation is not None
+        else None,
         stop_handler=workspace,
         canceller=workspace,
         model_budget=model_budget,
     )
     return application, run, workspace
+
+
+def build_approval_continuation(
+    state_dir: Path,
+    setup: RunSetup,
+    expected_run: Run,
+    sink: TextSink,
+    store: SQLiteStore,
+    report: DockerReport,
+    *,
+    client: DockerTransport | None = None,
+) -> tuple[Application, Run, DockerWorkspace]:
+    config = setup.config.model_copy(
+        update={"sandbox": setup.config.sandbox.model_copy(update={"image": setup.image_id})}
+    )
+    validate_run_preflight(config, report)
+    if report.image_id != setup.image_id or report.workspace_fingerprint_version != "1":
+        raise SetupRejected("CONTINUATION_IMAGE_MISMATCH")
+    if expected_run.run_id != setup.run_id:
+        raise SetupRejected("CONTINUATION_RUN_MISMATCH")
+    model: ModelProvider
+    planner: ModelBudgetPlanner | None = None
+    window: int | None = None
+    max_output = 0
+    if setup.provider == "scripted":
+        script = load_saved_script(state_dir, setup, expected_run.model_turns)
+        model = ScriptedModel(script.turns[expected_run.model_turns :], retain_requests=False)
+    else:
+        planner = prepare_live_model(setup.config).planner
+        if planner.profile != setup.model_profile:
+            raise SetupRejected("CONTINUATION_MODEL_CONFIGURATION_CHANGED")
+        model = OpenAICompatibleModel(planner.settings)
+        window = planner.settings.config.context_window_tokens
+        max_output = planner.settings.config.max_output_tokens
+    return _assemble_docker(
+        state_dir,
+        config,
+        None,
+        sink,
+        store,
+        report,
+        model,
+        expected_run,
+        LocalArtifacts(state_dir, expected_run.run_id),
+        client=client,
+        model_budget=planner,
+        context_window_tokens=window,
+        max_output_tokens=max_output,
+        continuation=setup,
+    )
 
 
 def _build_context(

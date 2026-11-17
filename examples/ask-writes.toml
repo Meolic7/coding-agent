@@ -1,0 +1,4 @@
+# Use with run --image sha256:<actual local execution image ID>.
+# The image must pass strict resource preflight and advertise workspace-fingerprint=1.
+[policy]
+profile = "ask_writes"

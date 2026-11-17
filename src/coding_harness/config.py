@@ -51,12 +51,21 @@ class ContextConfig(Contract):
     reserve_tool_result_tokens: int = Field(default=1024, ge=0, le=65536)
 
 
+class PolicyConfig(Contract):
+    profile: Literal["workspace", "ask_writes"] = "workspace"
+
+
 class Config(Contract):
     run: Budget = Field(default_factory=Budget)
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
     model: OpenAIModelConfig | None = None
     pricing: ModelPrice | None = None
     context: ContextConfig | None = None
+    policy: PolicyConfig = Field(default_factory=PolicyConfig)
+
+    @property
+    def policy_revision(self) -> str:
+        return "m2-ask-writes-v1" if self.policy.profile == "ask_writes" else "m0-workspace-v1"
 
     @property
     def revision(self) -> str:

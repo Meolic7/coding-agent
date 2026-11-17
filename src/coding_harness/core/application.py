@@ -45,10 +45,12 @@ class Application:
         stop_handler: RunStopHandler | None = None,
         canceller: RunCanceller | None = None,
         model_budget: ModelBudget | None = None,
+        approval_preparer: RunPreparer | None = None,
     ) -> None:
         self.store, self.lock_factory = store, lock_factory
         self.loop = AgentLoop(model, context, tools, store, sink, finalizer, model_budget)
         self.preparer = preparer
+        self.approval_preparer = approval_preparer
         self.stop_handler = stop_handler
         self.canceller = canceller
         self.cancel_monitor_failed = False
@@ -67,6 +69,7 @@ class Application:
         project_id: str,
         execution_mode: Literal["simulated", "docker"],
         purpose: Literal["agent", "grader"] = "agent",
+        policy_revision: str = "m0-workspace-v1",
     ) -> Run:
         session = Session(session_id=new_id("session"), project_id=project_id)
         store.create_session(session)
@@ -76,6 +79,7 @@ class Application:
             task_text=task,
             execution_mode=execution_mode,
             purpose=purpose,
+            policy_revision=policy_revision,
             model_config_hash=model_hash,
             budget=budget,
         )
@@ -108,6 +112,9 @@ class Application:
                 )
                 return self.summary(run_id)
             if approval_continuation:
+                if self.approval_preparer is not None:
+                    async with asyncio.timeout(30):
+                        await self.approval_preparer.prepare(run_id)
                 self.store.begin_approval_continuation(run_id, utc_now())
             else:
                 self.store.transition(

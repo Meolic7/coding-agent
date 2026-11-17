@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import sqlite3
 import unicodedata
 from dataclasses import dataclass
@@ -16,12 +17,14 @@ from rich.console import Console
 from coding_harness import __version__
 from coding_harness.bootstrap import (
     DemoScenario,
+    build_approval_continuation,
     build_cancellation,
     build_demo,
     build_docker_run,
     build_live_run,
     build_recovery,
     prepare_live_model,
+    validate_run_preflight,
 )
 from coding_harness.config import Config, load_config
 from coding_harness.contracts.errors import (
@@ -31,7 +34,7 @@ from coding_harness.contracts.errors import (
     RecoveryNotAllowed,
 )
 from coding_harness.contracts.evaluation import FixtureValidation
-from coding_harness.contracts.types import Budget, RunStatus, content_hash
+from coding_harness.contracts.types import Budget, RunStatus, content_hash, utc_now
 from coding_harness.evaluation.candidates import CandidateRejected
 from coding_harness.evaluation.catalog import inspect_suite, load_fixture
 from coding_harness.evaluation.docker_grader import DockerGrader
@@ -45,6 +48,7 @@ from coding_harness.models.scripts import load_script
 from coding_harness.policy.approvals import ApprovalService
 from coding_harness.runtime.docker_plan import SandboxUnavailable
 from coding_harness.runtime.doctor import DockerReport, doctor
+from coding_harness.runtime.run_setup import SetupRejected, load_setup
 from coding_harness.state.sqlite import SQLiteStore
 
 app = typer.Typer(no_args_is_help=True, help="Coding Agent Harness — offline demo and Docker runs.")
@@ -740,6 +744,127 @@ def cancel(
             store.close()
 
 
+@app.command(name="continue")
+def continue_run(
+    ctx: typer.Context,
+    run_id: str,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Continue a decided tool approval using the original configuration and existing volume."""
+    settings = options(ctx)
+    database = settings.state_dir / "state.sqlite3"
+    store: SQLiteStore | None = None
+    try:
+        if not re.fullmatch(r"run_[a-f0-9]{32}", run_id):
+            raise SetupRejected("RUN_ID_INVALID")
+        if not database.is_file():
+            raise SetupRejected("RUN_NOT_FOUND")
+        store = SQLiteStore.read_only(database)
+        setup = load_setup(store, settings.state_dir, run_id)
+        expected_run = store.read_run(run_id)
+        grant = store.validate_approval_wait(run_id, utc_now())
+        if settings.config_path is not None and settings.config() != setup.config:
+            raise SetupRejected("CONTINUATION_CONFIGURATION_OVERRIDE")
+        if grant.decision == "PENDING":
+            output(
+                {
+                    "status": "WAITING_APPROVAL",
+                    "run": expected_run.model_dump(mode="json"),
+                    "approval": grant.model_dump(mode="json"),
+                    "operation_executed": False,
+                },
+                as_json=as_json,
+            )
+            raise typer.Exit(8)
+        store.close()
+        store = None
+        sandbox = setup.config.sandbox.model_copy(update={"image": setup.image_id})
+        diagnostics = doctor(sandbox)
+        docker = diagnostics.get("docker")
+        if not isinstance(docker, dict):
+            raise SandboxUnavailable("STRICT_DOCKER_PREFLIGHT_REQUIRED")
+        report = DockerReport.model_validate(docker)
+        effective_config = setup.config.model_copy(update={"sandbox": sandbox})
+        validate_run_preflight(effective_config, report)
+        if report.workspace_fingerprint_version != "1":
+            raise SandboxUnavailable("WORKSPACE_FINGERPRINT_REQUIRED")
+        # No current default config, project import, budget override or new session.
+        store = SQLiteStore(database)
+        sink = (
+            (lambda _: None) if as_json else lambda value: console.print(safe_text(value), end="")
+        )
+        application, _, workspace = build_approval_continuation(
+            settings.state_dir, setup, expected_run, sink, store, report
+        )
+        summary = asyncio.run(application.continue_approval(run_id))
+        artifacts = {}
+        if any(event.kind == "workspace.exported" for event in store.events(run_id)):
+            artifacts = {
+                "changes": str(workspace.root / "changes" / "changes.json"),
+                "patch": str(workspace.root / "changes" / "changes.patch"),
+            }
+        output({**summary.model_dump(mode="json"), "artifacts": artifacts}, as_json=as_json)
+        raise typer.Exit(_EXIT.get(summary.run.status, 6))
+    except KeyboardInterrupt:
+        interrupted_controller(as_json, run_id)
+    except SandboxUnavailable as exc:
+        output(
+            {"status": "BLOCKED_ENVIRONMENT", "run_id": run_id, "error_code": str(exc)},
+            as_json=as_json,
+        )
+        raise typer.Exit(4) from None
+    except (SetupRejected, ApprovalRejected) as exc:
+        waiting = str(exc) == "WAITING_APPROVAL"
+        output(
+            {
+                "status": "WAITING_APPROVAL" if waiting else "INVALID_CONTINUATION",
+                "run_id": run_id,
+                "error_code": str(exc),
+                "operation_executed": False,
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(8 if waiting else 2) from None
+    except HarnessError as exc:
+        cancelled = exc.error.code == "CANCEL_REQUESTED"
+        budget = exc.error.layer == "budget"
+        output(
+            {
+                "status": "CANCEL_PENDING"
+                if cancelled
+                else "BUDGET_EXCEEDED"
+                if budget
+                else "INVALID_CONTINUATION",
+                "run_id": run_id,
+                "error_code": exc.error.code,
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(6 if cancelled else 5 if budget else 2) from None
+    except (
+        sqlite3.Error,
+        OSError,
+        ValueError,
+        KeyError,
+        ExecutionUncertain,
+        Timeout,
+        TimeoutError,
+    ):
+        # Reopening has not activated the run. Do not claim that a durable status changed.
+        output(
+            {
+                "status": "CONTINUATION_BLOCKED",
+                "run_id": run_id,
+                "error_code": "CONTINUATION_CONTROL_UNAVAILABLE",
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    finally:
+        if store is not None:
+            store.close()
+
+
 @app.command()
 def approvals(
     ctx: typer.Context,
@@ -907,8 +1032,12 @@ def run(
         if control.is_relative_to(source) or source.is_relative_to(control):
             raise ValueError("Control directory overlaps selected project")
         report = DockerReport.model_validate(docker)
+        validate_run_preflight(config, report)
         definition = load_script(script) if script is not None else None
         live_setup = prepare_live_model(config) if script is None else None
+    except SandboxUnavailable as exc:
+        output({"status": "BLOCKED_ENVIRONMENT", "error_code": str(exc)}, as_json=as_json)
+        raise typer.Exit(4) from None
     except HarnessError as exc:
         is_budget = exc.error.layer == "budget"
         output(

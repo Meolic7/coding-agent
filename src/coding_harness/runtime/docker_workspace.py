@@ -20,6 +20,7 @@ from coding_harness.contracts.types import (
 from coding_harness.contracts.workspace import WorkspaceFingerprint
 from coding_harness.runtime.docker_plan import create_plan
 from coding_harness.runtime.docker_runner import DockerRunner
+from coding_harness.runtime.run_setup import SetupRejected, validate_snapshot
 from coding_harness.runtime.workspace_jobs import run_job
 from coding_harness.runtime.workspaces import WorkspaceError
 from coding_harness.tools.schema import RunCommand, normalize
@@ -141,6 +142,50 @@ class DockerWorkspace:
         await self.runner.result_committed(identity)
         (self.root / "import.tar").unlink()
 
+    async def reopen(self) -> None:
+        """Attach only to a paused run's existing volume; never create or import anything."""
+        self.cancel_checkpoint()
+        run = self.store.read_run(self.runner.run_id)
+        if (
+            self.ready
+            or run.status != RunStatus.WAITING_APPROVAL
+            or run.purpose != "agent"
+            or run.execution_mode != "docker"
+            or run.approval_checkpoint is None
+        ):
+            raise SetupRejected("WORKSPACE_NOT_PAUSED")
+        create_plan(self.runner.config, self.runner.report, run.run_id, new_id("attempt"), ["true"])
+        if self.runner.report.workspace_fingerprint_version != "1":
+            raise SetupRejected("WORKSPACE_FINGERPRINT_REQUIRED")
+        events = self.store.events(run.run_id)
+        prepared = [event for event in events if event.kind == "workspace.prepared"]
+        if (
+            len(prepared) != 1
+            or prepared[0].payload.get("volume_name") != self.volume_name
+            or prepared[0].payload.get("image_id") != self.runner.report.image_id
+            or any(
+                event.kind in {"workspace.export_intent", "workspace.exported", "workspace.cleaned"}
+                for event in events
+            )
+        ):
+            raise SetupRejected("WORKSPACE_REOPEN_AUDIT_MISMATCH")
+        await asyncio.to_thread(
+            validate_snapshot,
+            self.root / "snapshot",
+            self.store.read_session(run.session_id).project_id,
+            prepared[0].payload.get("snapshot_id"),
+            prepared[0].payload.get("manifest_hash"),
+        )
+        self.cancel_checkpoint()
+        await self._fingerprint_quiescent()
+        self.cancel_checkpoint()
+        self.store.event(
+            run.run_id,
+            "workspace.reopened",
+            {"volume_name": self.volume_name, "image_id": self.runner.report.image_id},
+        )
+        self.volume_created = self.ready = True
+
     def _helper_request(self, command: list[str]) -> ExecutionRequest:
         return ExecutionRequest(
             run_id=self.runner.run_id,
@@ -247,7 +292,9 @@ class DockerWorkspace:
             "run_id": self.runner.run_id,
             "volume_name": self.volume_name,
             "image_id": self.runner.report.image_id,
-            "sandbox": self.runner.config.model_dump(mode="json"),
+            "sandbox": self.runner.config.model_copy(
+                update={"image": self.runner.report.image_id}
+            ).model_dump(mode="json"),
             "tool_volume_readonly": self.runner.readonly,
             "worker_protocol": self.runner.report.worker_protocol,
             "fingerprint_version": self.runner.report.workspace_fingerprint_version,

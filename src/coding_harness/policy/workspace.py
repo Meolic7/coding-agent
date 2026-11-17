@@ -5,13 +5,24 @@ _WRITE = {"edit_file", "run_command"}
 
 
 class WorkspacePolicy:
+    def __init__(self, *, ask_writes: bool = False) -> None:
+        self.ask_writes = ask_writes
+
     def evaluate(self, action: ProposedAction, context: PolicyContext) -> Decision:
         allowed = action.tool_name in _READ or (
             context.profile == "workspace" and action.tool_name in _WRITE
         )
         return Decision(
-            effect="ALLOW" if allowed else "DENY",
-            reason_code="WORKSPACE_AUTHORIZED" if allowed else "CAPABILITY_NOT_ALLOWED",
+            effect="DENY"
+            if not allowed
+            else "ASK"
+            if self.ask_writes and action.tool_name in _WRITE
+            else "ALLOW",
+            reason_code="CAPABILITY_NOT_ALLOWED"
+            if not allowed
+            else "WORKSPACE_WRITE_REVIEW"
+            if self.ask_writes and action.tool_name in _WRITE
+            else "WORKSPACE_AUTHORIZED",
             policy_revision=context.revision,
             action_hash=action.arguments_hash,
         )

@@ -29,7 +29,9 @@ harness --state-dir PATH resume RUN_ID --json
 因此当前入口始终返回 REPLAN_REQUIRED / 退出 6。它不创建/启动容器，不执行命令/模型，
 不自动导出可能漂移的工作区，也不删除容器或任务卷证据。
 
-当前未实现从完整结果补记后继续、检查点新 run、放弃操作或工具批次审批衔接。
+当前未实现从完整结果补记后继续、检查点新 run 或放弃未知操作的决策。
+WAITING_APPROVAL 的工具批次可显式 continue；该入口拒绝 UNKNOWN/RUNNING/RECOVERY_REQUIRED，
+不作为恢复未知副作用的替代路径。配置与重组边界见 APPROVALS。
 独立取消请求/当前控制者监测见 CANCELLATION，通用审批契约与记录命令见 APPROVALS。
 后续需要显式决策，不能用重复调用 resume 代替授权或偷偷重跑 UNKNOWN。
 恢复字段有默认值，保留既有 run/attempt JSON。通用审批表另通过 schema=1 → 2 事务迁移引入。

@@ -11,12 +11,12 @@ Docker、供应商 SDK、Rich、Typer 或文件锁实现。
 | core | 顺序循环、流组装、预算、Application、取消监测、Cancellation/RecoveryCoordinator |
 | context | 完整/近期完整轮次视图、全历史配对检查、输入估算与预算事件；模型摘要/记忆待实现 |
 | tools | 五种工具 schema、路径规范化、统一 Gateway |
-| policy | workspace / readonly ALLOW/DENY；通用 ASK 审批的参数/候选/基线/revision/有效期与一次性绑定 |
+| policy | workspace / readonly ALLOW/DENY、显式 ask_writes；ASK 的参数/候选/基线/revision/有效期与一次性绑定 |
 | state | SQLite schema 4：会话、run、消息、usage、模型预算账本、attempt/执行身份、审批、项目记忆、事件、锁和有界 artifacts |
 | testing | InMemoryRunner；仅测试与显式 simulated 演示使用 |
 | evaluation | 独立基线/候选校验、local10、DockerGrader、JUnit 与原始/参考/空候选验证；真实执行待验证 |
 | runtime | DockerRunner、worker、任务卷、有界传输、快照/归档、监测、finalizer、DockerReconciler |
-| cli | help/version/doctor/demo/status/trace/run/resume/cancel/approvals/approve/eval inspect-candidate |
+| cli | help/version/doctor/demo/status/trace/run/resume/cancel/approvals/approve/continue/eval inspect-candidate |
 
 模型流完整结束后才解析工具参数，不执行残缺调用。每轮最多 64 KiB 可见文本/参数和
 10,000 个事件；JSON 重复字段、非有限数、缺少终止事件、截断/未知终止原因均拒绝。
@@ -35,7 +35,8 @@ AgentLoop 的 RunFinalizer 在 phase=finalizing、状态仍为 RUNNING 时执行
 报告后才提交 COMPLETED。导出失败保留执行事实并记录 FAILED。模拟与 Docker 模式的 summary
 分别标记 SIMULATED_NOT_GRADED / NOT_GRADED，不将 Agent 停止等同于任务评分通过。
 
-工具 ASK 衔接与完整恢复在 M2 后续；M3 实时组装/预算已接入，真实服务与 grader 待验收。
+工具 ASK 已接入显式配置和 CLI continue；未知执行的明确恢复决策仍待实现。
+M3 实时组装/预算已接入，真实服务与 grader 待验收。
 当前没有项目插件自动加载机制。
 
 Application 在 run 锁内执行 RunPreparer，成功后才进入模型循环。CLI 在创建控制状态前校验

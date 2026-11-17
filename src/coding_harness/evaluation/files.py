@@ -38,6 +38,11 @@ def _json(data: bytes) -> object:
         raise CandidateRejected("EVALUATION_JSON_INVALID") from None
 
 
+def parse_control_json(data: bytes) -> object:
+    """Parse already bounded control bytes; reject duplicate/nonfinite JSON fields."""
+    return _json(data)
+
+
 class EvaluationDirectory:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -78,7 +83,7 @@ class EvaluationDirectory:
             raise ValueError("Evaluation directory is not open")
         # Only fixed JSON names or content-addressed blobs, never a target file path.
         if not re.fullmatch(
-            r"(?:manifest\.json|changes\.json|policy\.json|suite\.json|plan\.json|[a-f0-9]{64})",
+            r"(?:manifest\.json|changes\.json|policy\.json|suite\.json|plan\.json|run-setup\.json|run-script\.json|[a-f0-9]{64})",
             name,
         ):
             raise CandidateRejected("EVALUATION_ARTIFACT_NAME_INVALID")

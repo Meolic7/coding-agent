@@ -1029,17 +1029,25 @@ class SQLiteStore:
             raise ApprovalRejected("APPROVAL_OTHER_EXECUTION_UNRESOLVED")
         return attempt, approvals[0]
 
+    def validate_approval_wait(self, run_id: str, at: datetime) -> Approval:
+        """Validate without mutation; also usable on a read-only control-state snapshot."""
+        run = self.read_run(run_id)
+        if run.status != RunStatus.WAITING_APPROVAL:
+            raise ApprovalRejected("RUN_NOT_WAITING_APPROVAL")
+        if run.cancel_requested:
+            raise CancellationRequested()
+        _, approval = self._approval_checkpoint(run)
+        self._approval_time(approval, at)
+        if approval.consumed_at is not None:
+            raise ApprovalRejected("APPROVAL_ALREADY_CONSUMED")
+        if any(request.status == "RESERVED" for request in self.model_requests(run_id)):
+            raise ApprovalRejected("MODEL_RESERVATION_UNSETTLED")
+        return approval
+
     def begin_approval_continuation(self, run_id: str, at: datetime) -> Run:
         with self.transaction():
+            approval = self.validate_approval_wait(run_id, at)
             run = self.read_run(run_id)
-            if run.status != RunStatus.WAITING_APPROVAL:
-                raise ApprovalRejected("RUN_NOT_WAITING_APPROVAL")
-            if run.cancel_requested:
-                raise CancellationRequested()
-            _, approval = self._approval_checkpoint(run)
-            self._approval_time(approval, at)
-            if approval.consumed_at is not None:
-                raise ApprovalRejected("APPROVAL_ALREADY_CONSUMED")
             if approval.decision == "PENDING":
                 raise ApprovalRejected("WAITING_APPROVAL")
             active = run.model_copy(

@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，未实测 |
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
-| M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、工具 ASK API、Docker 范围指纹；CLI 续接与恢复决策待补齐 | 离线恢复/审批/取消/指纹 PASS；真实验收受环境阻塞 |
+| M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、工具 ASK API、Docker 范围指纹、显式写审批与 CLI 续接；未知执行的恢复决策待补齐 | 离线恢复/审批/取消/指纹/续接 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、计划绑定的只读汇总；trial 编排待补齐 | 离线协议/评分/报告 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、视图审计、显式命令记忆及失效管理；模型摘要/记忆检索待实现 | 离线视图/记忆 PASS；真实质量/成本影响 NOT_RUN |
 | M5 Windows/apply | NOT_STARTED | NOT_RUN |
@@ -59,11 +59,11 @@ wheel hash 见 [image-build.json](../docker/image-build.json)。
 
 ## 下一步
 
-继续 M2 的工具 ASK 衔接、恢复后的明确决策及故障窗口验收。M1 在支持 cgroup 内存/CPU/PID
+继续 M2 的未知执行后明确决策及故障窗口验收。M1 在支持 cgroup 内存/CPU/PID
 控制的环境补真实 Docker F01/F04、超时、输出和隔离验收。无需因这一已知阻塞迁移整个开发。
 
 M3 的实时入口预算、独立 grader、十项夹具、来源绑定与只读报告已实现，后续补 trial 编排；
-完整工具 ASK/恢复决策、M4 模型摘要/记忆检索、M5 Windows/apply 仍待实现。
+未知执行的恢复决策、M4 模型摘要/记忆检索、M5 Windows/apply 仍待实现。
 Windows 离线 CI 仅已配置，完整 Windows/Docker Desktop 保持 NOT_RUN_PLATFORM。
 数据库当前 schema=4，事务升级既有 schema=1/2/3；未知版本或缺失迁移链拒绝打开。
 
@@ -431,3 +431,37 @@ required preflight 仍退出 4。仓库外已安装 wheel 以可信字节检查�
 
 生产 ASK 配置、持久化组装信息与 CLI 安全续接仍待接入；真实 Docker/Windows/live 继续
 保持待验证。只读指纹假定可信控制面及 Docker 管理权限，不宣称抵御恶意 daemon/管理员。
+
+## M2：显式写审批配置与生产 CLI 续接
+
+新增可信配置 policy.profile=ask_writes，读取仍 ALLOW，写入/命令先 ASK，readonly DENY
+优先。默认 workspace 策略不变。严格资源预检与 fingerprint 能力检查先于新 run/模型凭据。
+初始 run 保存 0600 run-setup.json，原始字节 hash 以 SQL 事件绑定；只包含公开配置、预算、
+脚本/模型身份、实际镜像和控制器/工具/提示协议，不保存 key 或 endpoint 明文。
+
+harness continue RUN_ID 明确复用原 run。先读取一致性只读快照，待决定时直接退出 8，
+不探测 Docker/凭据；批准或拒绝后预检同一实际镜像，再按保存配置重组。默认不读当前配置，
+显式配置必须相同，不允许更换任务/项目/脚本/镜像或增加预算。实时模型重新解析原环境引用，
+模型/endpoint/参数/价格身份必须一致；API key 可轮换，既有用量与费用账本保留。
+
+在原 run 锁内复核 checkpoint/脚本游标/setup/计数，拒绝其他控制器已经推进的旧实例。
+只重开既有任务卷，验证原始快照全部有界 blobs、准备审计、卷标签、空容器 inventory 和无
+未结模型预留；不访问/解析/重新导入宿主原项目。损坏/缺失卷、已有导出或未知执行保持暂停。
+实际 image ID 统一进入执行范围 hash，避免 digest 别名与续接固定 SHA 产生虚假不匹配。
+网关再验当前卷指纹、原子消费批准并执行未完成后缀，已完成前缀不重放，原预算/失败计数不重置。
+resume 仍只协调 UNKNOWN；CLI 观察失败不凭空声称数据库已进入 RECOVERY_REQUIRED。
+
+新增 **28 项**离线验证；完整 **693 passed / 11 deselected**，Linux 无 skip。Ruff 检查/格式
+与 mypy（69 源文件）通过。覆盖多次暂停、拒绝、不重导入已删除宿主项目、预算保留、模型/
+端点变化、未结账本、配置覆盖、setup/脚本/快照/blob/链接损坏、卷丢失、残留容器、已有导出、
+指纹漂移、过期、锁竞争与旧游标。HTTP 用 httpx.MockTransport 合成回复，无真实 API 请求。
+
+wheel/sdist 构建和执行镜像重建通过。从 /tmp 使用独立安装 wheel 的 Python 执行这 28 项
+契约，全部通过；确认包来自 site-packages，测试仅借用仓库的 fake Docker transport。
+它验证安装后 CLI/重新组装，不构成真实 Docker 或模型服务成绩。新 image ID、wheel/锁定依赖
+hash 已核对并记录在 image-build.json，开发规范原文未改动。
+
+新增真实 CLI Docker 续接验收项，显式选中后 **1 failed at preflight**，退出 1；在创建项目/
+控制状态或调用 worker 前即遇到内存/PID/CPU 限制缺失。已安装 CLI 的实际 doctor 退出 4，
+新镜像 AVAILABLE、worker protocol=1、fingerprint=1。真实 Docker 续接、Windows 和付费模型
+保持 NOT_RUN，未推送 GitHub。详见 [APPROVALS](APPROVALS.md) 和显式配置示例。

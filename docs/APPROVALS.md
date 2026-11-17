@@ -4,6 +4,7 @@
 harness --state-dir PATH approvals RUN_ID --json
 harness --state-dir PATH approve RUN_ID APPROVAL_ID --json
 harness --state-dir PATH approve RUN_ID APPROVAL_ID --deny --json
+harness --state-dir PATH continue RUN_ID --json
 ```
 
 list 展示受控记录中的实际动作/参数、绑定 hash、有效期、决定和消费状态。approve 只写
@@ -31,20 +32,20 @@ SQLite BEGIN IMMEDIATE 使消费和 approval.consumed 事件在同一事务提�
 
 ## 当前范围
 
-通用契约和工具阶段的应用 API 已离线验证，不执行目标代码。默认工作区策略仍为 ALLOW/DENY；
-Docker 工作区指纹与 binder 已实现；生产 ASK 配置、CLI 重新组装尚未接入，真实 Docker 待验收。
+通用契约、工具阶段 API、生产 ASK 配置与 CLI 续接已通过离线替身验证，不执行目标代码。
+默认工作区策略仍为 ALLOW/DENY；Docker 工作区指纹与 binder 已接入，真实 Docker 待验收。
 真正 apply 与宿主基线重验待 M5。
 本模块不读取宿主项目以计算基线；实际操作的可信调用者必须在执行前重新计算当前状态。
 
 审批隶属于 operation，允许关联已完成的来源 run，不把来源 run 改回 WAITING_APPROVAL。
-现有 CLI run 通常没有待审批记录；没有自动发现仓库审批或模型自授权限的路径。
+默认 CLI run 没有待审批记录。启用 ask_writes 后写操作先暂停；没有自动发现仓库审批或模型自授权限的路径。
 
 ## 工具阶段 API 暂停与继续
 
 可信调用者可向 Gateway 注入 ToolApprovalBinder 和返回 ASK 的策略。binder 必须先确认
 执行面静止，以 baseline_hash 绑定当前工作区文件，以 artifact_hash 绑定镜像/沙箱/执行范围，
-返回规范化参数 hash 和当前策略。DockerApprovalBinder 已提供这样的 adapter；生产组装
-尚未自动接入，因此没有开启 ASK 的配置入口。没有 binder 的 ASK 明确拒绝，不当作批准。
+返回规范化参数 hash 和当前策略。DockerApprovalBinder 已在 ask_writes 生产组装中接入；
+没有 binder 的 ASK 明确拒绝，不当作批准。
 
 网关只准备 PREPARED/ASK 意图，不创建待批准工具的执行实体。控制器原子保存 approval、
 最终未决批次的消息/历史 hash、活动时间与连续失败计数，把 run 置为 WAITING_APPROVAL。
@@ -65,9 +66,43 @@ model/tool/token 预算继续使用原持久计数/账本，已预留的待批�
 继续累计，人工等待不计入活动时间，连续失败计数也保留。模拟等待取消会按顺序补齐
 未执行结果；Docker 取消继续遵循已有保守确认规则，不凭等待状态声称资源已经停止。
 
-API 调用者负责恢复同一可信执行面、配置和模型位置；当前没有生产 CLI 的自动恢复入口，
-`harness resume` 仍只做协调、不执行待批动作。重启测试显式重建内存执行器和剩余脚本轮次，
-不将它当成已实现真实 Docker/实时模型恢复。
+直接 API 调用者负责恢复同一可信执行面、配置和模型位置；CLI 按下述保存记录重组。
+`harness resume` 仍只做协调、不执行待批动作。内存执行器或 fake transport 的重建验证
+不等同真实 Docker/实时服务恢复验收。
+
+## 生产 CLI 配置与续接
+
+在显式可信配置中加入：
+
+```toml
+[policy]
+profile = "ask_writes"
+```
+
+读取操作仍可直接执行；edit_file/run_command 要求审批，readonly 的 DENY 优先。
+严格 Docker 预检及镜像 workspace-fingerprint=1 能力检查先于新 run、项目准备和模型凭据。
+等待状态退出 8；approve/--deny 只记录决定。随后显式 continue 使用原 run，不创建新 session。
+
+初始组装将公开的完整配置、原始预算、模型或脚本身份、实际镜像、策略/控制器/工具协议、
+系统提示与工具定义 hash 写入 0600 的 run-setup.json，以 SQL 事件中的原始字节 hash 绑定。
+仅保存模型环境变量名称与 endpoint hash，不保存 API key 或 endpoint 明文。不读取项目配置。
+旧 run 没有可信 setup 时拒绝猜测，配置/协议/包版本不兼容时也不自动迁移续接契约。
+
+continue 先读取 schema 3/4 的一致性只读 SQL 快照和受限控制文件。PENDING 时直接退出 8，
+不探测 Docker 或读模型环境变量。默认不读取当前配置；显式 --config 必须与保存配置相同，
+没有更换项目、镜像、脚本或预算的覆盖参数。批准或拒绝后先预检原实际镜像，再重组执行器。
+实时模型从原变量重新解析，同一模型/endpoint/参数/价格身份必须一致；密钥可轮换，账本不重置。
+
+持 run 锁再次核对原 checkpoint/轮次/计数、setup 和脚本，防止另一个控制器已推进后使用旧游标。
+只恢复原卷，核对准备审计、原始快照清单及全部有界 hash blob，验证卷归属、空容器 inventory
+与无未结模型预留。不会访问、解析或重新导入宿主原项目，原项目移走也可续接。发现已有导出、
+清理、残留执行、卷丢失或损坏控制文件时保持暂停，不自动新建卷或停止未知资源。
+
+重新捕获当前卷与执行范围指纹后，原网关消费一次性批准并执行未完成后缀。镜像引用在范围
+hash 中规范化为实际 image ID，原 digest 别名与续接固定 SHA 不会造成虚假变化。
+文件或元信息变化仍使原批准失效，返回等待；不要编辑审批记录绕过，应取消并新建任务。
+过期/消费/状态或配置无效退出 2，环境阻塞 4，预算停止 5，控制器锁/执行面不确定 6。
+CONTINUATION_BLOCKED 是 CLI 观察结果，不宣称数据库已被改成 RECOVERY_REQUIRED。
 
 ## Docker 审批范围指纹
 
@@ -91,7 +126,7 @@ helper 意图和身份先保存，完整/失败结果及 artifact 引用落库�
 
 旧 worker protocol=1 镜像仍可用于普通运行/评分；只有声明 workspace-fingerprint=1 的
 镜像才能进入此 binder。协议与离线测试不证明真实隔离，也不抵御有 Docker 管理权限的恶意
-操作者；当前云端仍未通过资源预检，生产 CLI 续接和真实恢复验收待后续。
+操作者；当前云端仍未通过资源预检，真实 CLI 续接和恢复验收待后续。
 
 ## 存储与验证
 

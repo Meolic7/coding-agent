@@ -96,7 +96,7 @@ uv run harness --state-dir PATH resume RUN_ID --json
 已有结果保持不变；保留容器与任务卷以便检查。归属不匹配的资源不被操作。
 
 该版本协调后保持 RECOVERY_REQUIRED（退出 6），不重放工具、不请求模型、不导出不确定
-工作区。恢复后继续规划及工具批次审批衔接仍待 M2 后续实现。资源能力不足不阻止查询和停止已有容器，
+工作区。未知执行后的明确恢复决策仍待 M2 后续实现；工具审批等待可显式 continue。资源能力不足不阻止查询和停止已有容器，
 但继续创建任务仍受严格预检约束。行为和限制见 [RECOVERY](docs/RECOVERY.md)。
 
 ## 请求取消
@@ -120,14 +120,17 @@ uv run harness --state-dir PATH status RUN_ID --json
 uv run harness --state-dir PATH approvals RUN_ID --json
 uv run harness --state-dir PATH approve RUN_ID APPROVAL_ID --json
 uv run harness --state-dir PATH approve RUN_ID APPROVAL_ID --deny --json
+uv run harness --state-dir PATH continue RUN_ID --json
 ```
 
 查询显示具体动作、参数、候选 hash、基线、策略版本、有效期及消费状态。approve 仅记录
 决定，不执行操作；实际消费时重新核对完整绑定与有效期，一次批准只能消费一次。
 旧操作不能换参数复用，也不会通过重复请求延长有效期。
 
-当前默认工作区策略为 ALLOW/DENY，不逐次弹审批。工具 ASK 的 API 与 Docker 指纹已离线验证；
-生产 CLI 续接与真实 apply 尚未接入，真实 Docker 仍待验收。现有 schema 1 状态会事务升级到
+默认策略为 ALLOW/DENY。显式配置 `[policy] profile = "ask_writes"` 后，edit_file/run_command
+先暂停审批；可使用 [示例配置](examples/ask-writes.toml)，配合 run 的实际 `--image`。
+approve 只记录决定，continue 才重验指纹并续接原任务卷、模型配置及预算，不重新导入原项目。
+该生产入口已通过离线替身验证，真实 Docker 续接和真实 apply 仍待验收。现有 schema 1 状态会事务升级到
 schema 4，包含审批表、模型预算账本及项目记忆。详见 [APPROVALS](docs/APPROVALS.md)。
 
 ## 开发验证
