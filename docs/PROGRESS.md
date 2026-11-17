@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，未实测 |
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
-| M2 恢复与审批 | PARTIAL：UNKNOWN、reconcile/resume、通用审批、独立取消请求与当前控制者协调；工具 ASK/恢复决策待补齐 | 离线恢复/审批/取消 PASS；真实 REC01/CAN01 受环境阻塞 |
+| M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、通用审批与工具 ASK API 暂停/继续；Docker/CLI 续接与恢复决策待补齐 | 离线恢复/审批/取消 PASS；真实 REC01/CAN01 受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、计划绑定的只读汇总；trial 编排待补齐 | 离线协议/评分/报告 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、视图审计、显式命令记忆及失效管理；模型摘要/记忆检索待实现 | 离线视图/记忆 PASS；真实质量/成本影响 NOT_RUN |
 | M5 Windows/apply | NOT_STARTED | NOT_RUN |
@@ -370,3 +370,32 @@ wheel/sdist 与执行镜像重建通过。仓库外的已安装 CLI 汇总两项
 SYNTHETIC_EVIDENCE_NOT_MODEL_OR_DOCKER_SCORE，不能当成真实模型或 Docker 成绩。
 实际 daemon 预检仍退出 4，内存/PID/CPU 限制缺失；新 image ID/wheel hash 已记录，
 未执行真实 Docker/Windows/付费模型。详见 [REPORTING](REPORTING.md) 与未绑定的示例计划。
+
+## M2：工具 ASK 的持久化暂停与显式应用 API 继续
+
+新增 WAITING_APPROVAL、版本化工具 checkpoint、可信 ToolApprovalBinder 契约与
+Application.continue_approval。ASK 仅准备未启动意图，控制器将批准记录、历史/批次 hash、
+活动时间和失败计数与等待状态原子保存，余下调用保持未执行，不给模型伪造等待结果。
+继续时持原 run 锁，验证完整前缀和最后未决后缀，重判策略并重验文件/执行范围；拒绝、
+过期、跨范围或已消费记录不能执行。授权消费与 attempt 的 ALLOW 意图原子提交，随后才
+按原网关准备、STARTED、执行和提交结果。消费后中断保留恢复路径，不自动重试旧意图。
+
+已完成工具不重放，未决批次完成配对后才进入下一模型轮次。原模型/工具/token 预算和
+连续失败计数不重置，预留的待批工具不重复计数；人工等待不计入累计的单调活动时间。
+模拟等待/复核中取消按原顺序保存未执行结果。JSON 新字段兼容旧记录，SQL 仍为 schema 4；
+生产默认策略仍为 ALLOW/DENY，未自动启用审批。
+
+新增 28 项离线验证，完整 **612 passed / 8 deselected**；Ruff、格式和 mypy（66 源文件）
+通过，Linux 无 skip。覆盖跨控制器重建、已完成前缀不重放、多次 ASK、当前策略/参数/历史/
+文件/沙箱变化、拒绝/过期、预算和失败计数保留、取消顺序、两连接竞争、审计回滚、批准消费
+后准备不确定与执行后结果提交失败。既有审批/上下文/取消回归也通过。
+
+wheel/sdist 与执行镜像重建通过。独立安装 wheel，在仓库外验证：内存工具暂停，CLI approve
+只记录决定，关闭原控制状态连接后显式重建执行器/剩余脚本，通过应用 API 完成原批次；
+脚本轮次总计 2、内存工具执行 3 次，已完成前缀未重放，真实模型请求/目标代码执行均为 0。
+结果明确为 SIMULATED_NOT_DOCKER_OR_LIVE_RECOVERY。记忆和评测报告的仓库外安装验证
+继续通过，新 image ID/wheel hash 已记录；真实 Docker 预检仍退出 4，三个资源 blocker 不变。
+
+本阶段不提供生产工具 ASK 配置或 CLI 自动继续：真实卷静止确认、内容/执行范围指纹与可信
+Docker/模型重组待后续接入，真实 Docker/Windows/live 恢复均 NOT_RUN。现有 harness resume
+仍只协调、不执行动作；API 重建测试不替代这些未实现或未运行项。详见 [APPROVALS](APPROVALS.md)。

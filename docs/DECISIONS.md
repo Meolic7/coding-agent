@@ -222,3 +222,21 @@ EXTERNAL_DECLARATION_NOT_ATTESTED；后续 trial registry/调度再补不可变�
 报告保留失败 usage 与精确配置价格部分，不把缓存 token 加两次、不拿旧浮点补价、
 不把预算预留当消费额。启动事件/账本覆盖尚未结算的请求，费用或用量不完整时 total=null。
 source 完整轮次计数与已启动请求数分列，事件时长只能作为 wall clock 估算。
+
+## 2026-11-17：工具 ASK 先交付显式应用 API，批准只授权原未执行后缀
+
+把完整历史校验放入无外部依赖的共享契约，完整上下文仍拒绝未决工具；只有明确审批
+继续入口可以读取最终未决后缀。checkpoint 绑定历史/批次/attempt，批准记录与等待状态
+原子提交，不向模型伪造等待结果或发送半批工具消息，也不自动重放已完成的前缀。
+
+当前策略、参数、文件与执行范围重新绑定后，把一次性消费与 PREPARED 意图的 ALLOW
+授权原子提交，再创建执行实体并保存 STARTED 身份。批准消费与外部副作用仍不是跨系统
+exactly-once；中断/结果提交失败保留 RUNNING/RECOVERY_REQUIRED，不把旧意图自动重试。
+等待期间保留既有模型/工具/财务账本与失败计数，单调活动时间按执行段累计，不把等待
+当作新预算。模拟取消按原顺序补齐未执行结果，Docker 仍沿用保守停止确认。
+
+本阶段只提供 trusted ToolApprovalBinder 契约和 Application.continue_approval API，
+生产 bootstrap 不自动启用 ASK，不提供未完成的 Docker/CLI 恢复入口。真实卷的静止确认、
+内容/沙箱指纹与安全重组仍须在后续模块实现；内存执行器重建只证明状态和调度协议。
+Run/attempt 新增可选 JSON 字段与 checkpoint schema=1，SQL 结构继续 schema 4，旧 JSON
+按默认值读取，不以字段兼容性冒充真实 Docker 或 live 模型恢复通过。

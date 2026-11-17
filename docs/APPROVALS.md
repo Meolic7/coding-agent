@@ -31,12 +31,42 @@ SQLite BEGIN IMMEDIATE 使消费和 approval.consumed 事件在同一事务提�
 
 ## 当前范围
 
-通用契约使用合成 ProposedAction 验证，不执行目标代码。默认工作区策略仍为 ALLOW/DENY；
-生产 run 的 ASK 批次挂起/恢复、等待退出码、真正的 apply 与文件基线重验尚未接入。
+通用契约和工具阶段的应用 API 已离线验证，不执行目标代码。默认工作区策略仍为 ALLOW/DENY；
+生产 Docker/CLI 的 ASK 配置、工作区指纹与重新组装尚未接入，真正 apply 与宿主基线重验待 M5。
 本模块不读取宿主项目以计算基线；实际操作的可信调用者必须在执行前重新计算当前状态。
 
 审批隶属于 operation，允许关联已完成的来源 run，不把来源 run 改回 WAITING_APPROVAL。
 现有 CLI run 通常没有待审批记录；没有自动发现仓库审批或模型自授权限的路径。
+
+## 工具阶段 API 暂停与继续
+
+可信调用者可向 Gateway 注入 ToolApprovalBinder 和返回 ASK 的策略。binder 必须先确认
+执行面静止，以 baseline_hash 绑定当前工作区文件，以 artifact_hash 绑定镜像/沙箱/执行范围，
+返回规范化参数 hash 和当前策略。生产组装暂未提供这样的 Docker adapter，因此没有自动
+开启 ASK 的配置入口；没有 binder 的 ASK 明确拒绝，不假装已获得批准。
+
+网关只准备 PREPARED/ASK 意图，不创建待批准工具的执行实体。控制器原子保存 approval、
+最终未决批次的消息/历史 hash、活动时间与连续失败计数，把 run 置为 WAITING_APPROVAL。
+不为未执行动作伪造 tool result，不处理余下调用，也不向模型发送半个工具批次。
+CLI 的状态退出映射为 8；approve 仍仅记录决定，不能调用模型替用户批准。
+
+显式 `await application.continue_approval(run_id)` 才进入继续路径：持原 run 锁验证 checkpoint、
+完整历史和未决顺序，拒绝 pending/过期/已消费批准及其他未确认执行。重新判定策略和范围，
+当前 DENY 或用户拒绝只产生 denied 结果；参数/文件/镜像/策略变化使旧批准不能执行，
+返回等待状态与 APPROVAL_RECHECK_REQUIRED，不延长批准期限。
+
+批准消费、attempt 的 ALLOW 授权及审计在一个事务内提交，随后才准备执行实体，保存身份、
+STARTED、执行和结果仍走统一网关。消费后发生中断不能把旧 attempt 自动重试；RUNNING/
+RECOVERY_REQUIRED 仍须走协调与明确选择。结果提交前后失败都有一次性消费和原始意图证据。
+
+只继续原批次未执行的后缀，之前已提交工具不重放，完成配对后才请求下一模型轮次。
+model/tool/token 预算继续使用原持久计数/账本，已预留的待批工具不重复计数；活动时间跨
+继续累计，人工等待不计入活动时间，连续失败计数也保留。模拟等待取消会按顺序补齐
+未执行结果；Docker 取消继续遵循已有保守确认规则，不凭等待状态声称资源已经停止。
+
+API 调用者负责恢复同一可信执行面、配置和模型位置；当前没有生产 CLI 的自动恢复入口，
+`harness resume` 仍只做协调、不执行待批动作。重启测试显式重建内存执行器和剩余脚本轮次，
+不将它当成已实现真实 Docker/实时模型恢复。
 
 ## 存储与验证
 

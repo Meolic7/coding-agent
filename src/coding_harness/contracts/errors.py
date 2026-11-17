@@ -1,4 +1,4 @@
-from coding_harness.contracts.types import ErrorInfo, Usage
+from coding_harness.contracts.types import Approval, ErrorInfo, Usage
 
 
 class HarnessError(Exception):
@@ -34,6 +34,14 @@ class CancellationRequested(HarnessError):
 
 class ExecutionUncertain(Exception):
     """An execution may have happened; do not retry automatically."""
+
+
+class ToolApprovalRequired(Exception):
+    """The gateway prepared an unstarted ASK intent; the controller must checkpoint it."""
+
+    def __init__(self, attempt_id: str, approval: Approval) -> None:
+        super().__init__("WAITING_APPROVAL")
+        self.attempt_id, self.approval = attempt_id, approval
 
 
 class RecoveryNotAllowed(ValueError):

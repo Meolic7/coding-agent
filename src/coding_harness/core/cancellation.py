@@ -18,6 +18,7 @@ class CancellationCoordinator:
             RunStatus.CREATED,
             RunStatus.RUNNING,
             RunStatus.RECOVERY_REQUIRED,
+            RunStatus.WAITING_APPROVAL,
         }:
             return requested
         with self.lock_factory(run_id):
@@ -26,6 +27,7 @@ class CancellationCoordinator:
                 RunStatus.CREATED,
                 RunStatus.RUNNING,
                 RunStatus.RECOVERY_REQUIRED,
+                RunStatus.WAITING_APPROVAL,
             }:
                 return run
             resource_records = bool(self.store.attempts(run_id)) or any(
@@ -48,7 +50,11 @@ class CancellationCoordinator:
                         cleanup_status="NOT_REQUIRED",
                     )
                 )
-            if run.status in {RunStatus.RUNNING, RunStatus.RECOVERY_REQUIRED}:
+            if run.status in {
+                RunStatus.RUNNING,
+                RunStatus.RECOVERY_REQUIRED,
+                RunStatus.WAITING_APPROVAL,
+            }:
                 try:
                     async with asyncio.timeout(60):
                         report = await self.backend.reconcile(

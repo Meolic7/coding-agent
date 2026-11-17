@@ -9,24 +9,31 @@ from decimal import Decimal, localcontext
 from pathlib import Path
 
 from coding_harness.contracts.errors import ApprovalRejected, CancellationRequested, HarnessError
+from coding_harness.contracts.history import history_hash, pending_tool_calls
 from coding_harness.contracts.memory import ProjectMemory
 from coding_harness.contracts.types import (
     Approval,
     ApprovalBinding,
+    Decision,
     ErrorInfo,
     Event,
     ExecutionIdentity,
     Message,
     ModelRequestRecord,
     ModelReservation,
+    ProposedAction,
     RecoveryReport,
     Run,
     RunCancellation,
     RunStatus,
     Session,
+    ToolApprovalCheckpoint,
     ToolAttempt,
     ToolResult,
     Usage,
+    action_hash,
+    new_id,
+    tool_operation_id,
     utc_now,
 )
 from coding_harness.state.accounting import maximum_cost, settle
@@ -363,7 +370,13 @@ class SQLiteStore:
                 or old.status == RunStatus.RUNNING
                 and status in _TERMINAL
             )
-            if not valid or set(updates) - {"phase", "error", "final_output"}:
+            if not valid or set(updates) - {
+                "phase",
+                "error",
+                "final_output",
+                "active_seconds_elapsed",
+                "repeated_tool_failures",
+            }:
                 raise ValueError("Illegal run transition")
             if status == RunStatus.COMPLETED and old.cancel_requested:
                 raise CancellationRequested()
@@ -640,8 +653,11 @@ class SQLiteStore:
     def start_attempt(self, attempt_id: str, identity: ExecutionIdentity | None = None) -> None:
         with self.transaction():
             attempt = self._attempt(attempt_id)
-            if self.read_run(attempt.run_id).cancel_requested:
+            run = self.read_run(attempt.run_id)
+            if run.cancel_requested:
                 raise CancellationRequested()
+            if run.status != RunStatus.RUNNING:
+                raise ValueError("Inactive tool controller")
             if attempt.status != "PREPARED" or attempt.decision.effect != "ALLOW":
                 raise ValueError("Attempt is not permitted to start")
             if identity and (
@@ -667,37 +683,40 @@ class SQLiteStore:
 
     def finish_attempt(self, attempt_id: str, result: ToolResult) -> None:
         with self.transaction():
-            attempt = self._attempt(attempt_id)
-            if attempt.result is not None or result.tool_call_id != attempt.tool_call_id:
-                raise ValueError("Duplicate or mismatched tool result")
-            if attempt.status == "UNKNOWN":
-                raise ValueError("Unknown execution requires an explicit recovery decision")
-            if (
-                result.status in {"succeeded", "failed", "cancelled"}
-                and attempt.status != "STARTED"
-            ):
-                raise ValueError("Execution result without started attempt")
-            self._save_attempt(
-                attempt.model_copy(
-                    update={
-                        "status": result.status.upper(),
-                        "result": result,
-                    }
-                )
+            return self._finish_attempt(attempt_id, result)
+
+    def _finish_attempt(self, attempt_id: str, result: ToolResult) -> None:
+        attempt = self._attempt(attempt_id)
+        if attempt.result is not None or result.tool_call_id != attempt.tool_call_id:
+            raise ValueError("Duplicate or mismatched tool result")
+        if attempt.status == "UNKNOWN":
+            raise ValueError("Unknown execution requires an explicit recovery decision")
+        if result.status in {"succeeded", "failed", "cancelled"} and attempt.status != "STARTED":
+            raise ValueError("Execution result without started attempt")
+        self._save_attempt(
+            attempt.model_copy(
+                update={
+                    "status": result.status.upper(),
+                    "result": result,
+                }
             )
-            self._message(Message(run_id=attempt.run_id, role="tool", tool_result=result))
-            self._event(
-                attempt.run_id,
-                "tool.completed" if result.status == "succeeded" else f"tool.{result.status}",
-                {
-                    "attempt_id": attempt_id,
-                    "tool_call_id": result.tool_call_id,
-                    "status": result.status,
-                    "exit_code": result.exit_code,
-                    "truncated": result.truncated,
-                    "error_code": result.error.code if result.error else None,
-                },
-            )
+        )
+        self._message(Message(run_id=attempt.run_id, role="tool", tool_result=result))
+        run = self.read_run(attempt.run_id)
+        if run.approval_checkpoint is not None and run.approval_checkpoint.attempt_id == attempt_id:
+            self._save_run(run.model_copy(update={"approval_checkpoint": None}))
+        self._event(
+            attempt.run_id,
+            "tool.completed" if result.status == "succeeded" else f"tool.{result.status}",
+            {
+                "attempt_id": attempt_id,
+                "tool_call_id": result.tool_call_id,
+                "status": result.status,
+                "exit_code": result.exit_code,
+                "truncated": result.truncated,
+                "error_code": result.error.code if result.error else None,
+            },
+        )
 
     def attempts(self, run_id: str) -> list[ToolAttempt]:
         return [
@@ -711,7 +730,11 @@ class SQLiteStore:
         """Commit observations and uncertainty together; never synthesize a tool result."""
         with self.transaction():
             run = self.read_run(report.run_id)
-            if run.status not in {RunStatus.RUNNING, RunStatus.RECOVERY_REQUIRED}:
+            if run.status not in {
+                RunStatus.RUNNING,
+                RunStatus.RECOVERY_REQUIRED,
+                RunStatus.WAITING_APPROVAL,
+            }:
                 raise ValueError("Run is not recoverable")
             known = {attempt.attempt_id: attempt for attempt in self.attempts(run.run_id)}
             identities: dict[str, ExecutionIdentity] = {}
@@ -787,40 +810,43 @@ class SQLiteStore:
         )
 
     def create_approval(self, approval: Approval) -> Approval:
+        with self.transaction():
+            return self._create_approval(approval)
+
+    def _create_approval(self, approval: Approval) -> Approval:
         # Revalidate nested mutable dictionaries before making a durable authority record.
         approval = Approval.model_validate_json(approval.model_dump_json())
         if approval.decision != "PENDING" or approval.consumed_at or approval.decided_at:
             raise ApprovalRejected("APPROVAL_MUST_START_PENDING")
-        with self.transaction():
-            self.read_run(approval.run_id)  # The source run can already be terminal (M5 apply).
-            existing = self.db.execute(
-                "SELECT data FROM approvals WHERE run_id=? AND operation_id=?",
-                (approval.run_id, approval.operation_id),
-            ).fetchone()
-            if existing:
-                current = Approval.model_validate_json(existing[0])
-                if current.binding != approval.binding or current.action != approval.action:
-                    raise ApprovalRejected("APPROVAL_OPERATION_REUSED")
-                return current
-            self.db.execute(
-                "INSERT INTO approvals(approval_id, run_id, operation_id, data) VALUES(?, ?, ?, ?)",
-                (
-                    approval.approval_id,
-                    approval.run_id,
-                    approval.operation_id,
-                    approval.model_dump_json(),
-                ),
-            )
-            self._event(
+        self.read_run(approval.run_id)  # The source run can already be terminal (M5 apply).
+        existing = self.db.execute(
+            "SELECT data FROM approvals WHERE run_id=? AND operation_id=?",
+            (approval.run_id, approval.operation_id),
+        ).fetchone()
+        if existing:
+            current = Approval.model_validate_json(existing[0])
+            if current.binding != approval.binding or current.action != approval.action:
+                raise ApprovalRejected("APPROVAL_OPERATION_REUSED")
+            return current
+        self.db.execute(
+            "INSERT INTO approvals(approval_id, run_id, operation_id, data) VALUES(?, ?, ?, ?)",
+            (
+                approval.approval_id,
                 approval.run_id,
-                "approval.required",
-                {
-                    "approval_id": approval.approval_id,
-                    **approval.binding.model_dump(),
-                    "expires_at": approval.expires_at.isoformat(),
-                },
-            )
-            return approval
+                approval.operation_id,
+                approval.model_dump_json(),
+            ),
+        )
+        self._event(
+            approval.run_id,
+            "approval.required",
+            {
+                "approval_id": approval.approval_id,
+                **approval.binding.model_dump(),
+                "expires_at": approval.expires_at.isoformat(),
+            },
+        )
+        return approval
 
     @staticmethod
     def _approval_time(approval: Approval, at: datetime) -> None:
@@ -874,31 +900,230 @@ class SQLiteStore:
 
     def consume_approval(self, binding: ApprovalBinding, at: datetime) -> Approval:
         with self.transaction():
-            row = self.db.execute(
-                "SELECT data FROM approvals WHERE run_id=? AND operation_id=?",
-                (binding.run_id, binding.operation_id),
-            ).fetchone()
-            if row is None:
-                raise ApprovalRejected("APPROVAL_NOT_FOUND")
-            approval = Approval.model_validate_json(row[0])
-            if approval.binding != binding:
-                raise ApprovalRejected("APPROVAL_BINDING_MISMATCH")
+            return self._consume_approval(binding, at)
+
+    def _consume_approval(self, binding: ApprovalBinding, at: datetime) -> Approval:
+        row = self.db.execute(
+            "SELECT data FROM approvals WHERE run_id=? AND operation_id=?",
+            (binding.run_id, binding.operation_id),
+        ).fetchone()
+        if row is None:
+            raise ApprovalRejected("APPROVAL_NOT_FOUND")
+        approval = Approval.model_validate_json(row[0])
+        if approval.binding != binding:
+            raise ApprovalRejected("APPROVAL_BINDING_MISMATCH")
+        if approval.consumed_at is not None:
+            raise ApprovalRejected("APPROVAL_ALREADY_CONSUMED")
+        self._approval_time(approval, at)
+        if approval.decision != "APPROVED":
+            raise ApprovalRejected(
+                "WAITING_APPROVAL" if approval.decision == "PENDING" else "APPROVAL_DENIED"
+            )
+        consumed = Approval.model_validate({**approval.model_dump(), "consumed_at": at})
+        self._save_approval(consumed)
+        self._event(
+            binding.run_id,
+            "approval.consumed",
+            {
+                "approval_id": approval.approval_id,
+                "operation_id": binding.operation_id,
+                "arguments_hash": binding.arguments_hash,
+            },
+        )
+        return consumed
+
+    def pause_tool_approval(
+        self,
+        run_id: str,
+        attempt_id: str,
+        approval: Approval,
+        active_seconds_elapsed: float,
+        repeated_failures: int,
+    ) -> Run:
+        with self.transaction():
+            run = self.read_run(run_id)
+            attempt = self._attempt(attempt_id)
+            batch_id, pending = pending_tool_calls(self.messages(run_id), run_id)
+            if (
+                run.status != RunStatus.RUNNING
+                or run.approval_checkpoint is not None
+                or attempt.run_id != run_id
+                or attempt.status != "PREPARED"
+                or attempt.execution_identity is not None
+                or attempt.result is not None
+                or attempt.decision.effect != "ASK"
+                or approval.action != attempt.action
+                or approval.run_id != run_id
+                or approval.arguments_hash != attempt.action.arguments_hash
+                or approval.policy_revision != run.policy_revision
+                or approval.operation_id != tool_operation_id(run_id, attempt.tool_call_id)
+                or approval.operation != f"tool.{attempt.action.tool_name}"
+                or pending[0].tool_call_id != attempt.tool_call_id
+                or active_seconds_elapsed < run.active_seconds_elapsed
+            ):
+                raise ApprovalRejected("APPROVAL_CHECKPOINT_MISMATCH")
+            if any(
+                other.attempt_id != attempt_id and other.result is None
+                for other in self.attempts(run_id)
+            ):
+                raise ApprovalRejected("APPROVAL_OTHER_EXECUTION_UNRESOLVED")
+            if run.cancel_requested:
+                raise CancellationRequested()
+            saved = self._create_approval(approval)
+            checkpoint = ToolApprovalCheckpoint(
+                approval_id=saved.approval_id,
+                attempt_id=attempt_id,
+                tool_call_id=attempt.tool_call_id,
+                batch_message_id=batch_id,
+                history_hash=history_hash(self.messages(run_id)),
+            )
+            waiting = Run.model_validate(
+                {
+                    **run.model_dump(),
+                    "status": RunStatus.WAITING_APPROVAL,
+                    "phase": "waiting_approval",
+                    "approval_checkpoint": checkpoint.model_dump(),
+                    "active_seconds_elapsed": active_seconds_elapsed,
+                    "repeated_tool_failures": repeated_failures,
+                }
+            )
+            self._save_run(waiting)
+            self._event(run_id, "run.waiting_approval", checkpoint.model_dump())
+            return waiting
+
+    def _approval_checkpoint(self, run: Run) -> tuple[ToolAttempt, Approval]:
+        checkpoint = run.approval_checkpoint
+        if checkpoint is None:
+            raise ApprovalRejected("APPROVAL_CHECKPOINT_MISSING")
+        messages = self.messages(run.run_id)
+        batch_id, pending = pending_tool_calls(messages, run.run_id)
+        attempt = self._attempt(checkpoint.attempt_id)
+        approvals = [
+            approval
+            for approval in self.approvals(run.run_id)
+            if approval.approval_id == checkpoint.approval_id
+        ]
+        if (
+            history_hash(messages) != checkpoint.history_hash
+            or batch_id != checkpoint.batch_message_id
+            or pending[0].tool_call_id != checkpoint.tool_call_id
+            or attempt.run_id != run.run_id
+            or attempt.tool_call_id != checkpoint.tool_call_id
+            or attempt.status != "PREPARED"
+            or attempt.execution_identity is not None
+            or attempt.result is not None
+            or attempt.decision.effect != "ASK"
+            or attempt.approval_id is not None
+            or len(approvals) != 1
+            or approvals[0].action != attempt.action
+            or approvals[0].run_id != run.run_id
+            or approvals[0].operation_id != tool_operation_id(run.run_id, attempt.tool_call_id)
+            or approvals[0].arguments_hash != attempt.action.arguments_hash
+            or approvals[0].policy_revision != run.policy_revision
+        ):
+            raise ApprovalRejected("APPROVAL_CHECKPOINT_MISMATCH")
+        if any(
+            other.attempt_id != attempt.attempt_id and other.result is None
+            for other in self.attempts(run.run_id)
+        ):
+            raise ApprovalRejected("APPROVAL_OTHER_EXECUTION_UNRESOLVED")
+        return attempt, approvals[0]
+
+    def begin_approval_continuation(self, run_id: str, at: datetime) -> Run:
+        with self.transaction():
+            run = self.read_run(run_id)
+            if run.status != RunStatus.WAITING_APPROVAL:
+                raise ApprovalRejected("RUN_NOT_WAITING_APPROVAL")
+            if run.cancel_requested:
+                raise CancellationRequested()
+            _, approval = self._approval_checkpoint(run)
+            self._approval_time(approval, at)
             if approval.consumed_at is not None:
                 raise ApprovalRejected("APPROVAL_ALREADY_CONSUMED")
-            self._approval_time(approval, at)
-            if approval.decision != "APPROVED":
-                raise ApprovalRejected(
-                    "WAITING_APPROVAL" if approval.decision == "PENDING" else "APPROVAL_DENIED"
-                )
-            consumed = Approval.model_validate({**approval.model_dump(), "consumed_at": at})
-            self._save_approval(consumed)
-            self._event(
-                binding.run_id,
-                "approval.consumed",
+            if approval.decision == "PENDING":
+                raise ApprovalRejected("WAITING_APPROVAL")
+            active = run.model_copy(
+                update={"status": RunStatus.RUNNING, "phase": "approval", "error": None}
+            )
+            self._save_run(active)
+            self._event(run_id, "run.approval_continuing", {"approval_id": approval.approval_id})
+            return active
+
+    def return_to_approval_wait(self, run_id: str, active_seconds_elapsed: float) -> Run:
+        with self.transaction():
+            run = self.read_run(run_id)
+            if run.status != RunStatus.RUNNING or run.approval_checkpoint is None:
+                raise ApprovalRejected("APPROVAL_CHECKPOINT_MISSING")
+            if active_seconds_elapsed < run.active_seconds_elapsed:
+                raise ApprovalRejected("APPROVAL_CLOCK_REWIND")
+            attempt = self._attempt(run.approval_checkpoint.attempt_id)
+            if (
+                attempt.status != "PREPARED"
+                or attempt.execution_identity is not None
+                or attempt.approval_id is not None
+            ):
+                raise ApprovalRejected("APPROVAL_EXECUTION_ALREADY_AUTHORIZED")
+            waiting = Run.model_validate(
                 {
-                    "approval_id": approval.approval_id,
-                    "operation_id": binding.operation_id,
-                    "arguments_hash": binding.arguments_hash,
+                    **run.model_dump(),
+                    "status": RunStatus.WAITING_APPROVAL,
+                    "phase": "waiting_approval",
+                    "active_seconds_elapsed": active_seconds_elapsed,
+                    "error": ErrorInfo(
+                        code="APPROVAL_RECHECK_REQUIRED",
+                        layer="policy",
+                        message="Review the pending action and current execution scope",
+                    ),
+                }
+            )
+            self._save_run(waiting)
+            self._event(run_id, "run.waiting_approval", {"reason": "APPROVAL_RECHECK_REQUIRED"})
+            return waiting
+
+    def authorize_tool_approval(
+        self,
+        run_id: str,
+        attempt_id: str,
+        binding: ApprovalBinding,
+        decision: Decision,
+        at: datetime,
+    ) -> Approval:
+        with self.transaction():
+            run = self.read_run(run_id)
+            if run.status != RunStatus.RUNNING:
+                raise ApprovalRejected("RUN_NOT_ACTIVE")
+            if run.cancel_requested:
+                raise CancellationRequested()
+            attempt, approval = self._approval_checkpoint(run)
+            if (
+                attempt.attempt_id != attempt_id
+                or approval.binding != binding
+                or decision.effect not in {"ALLOW", "ASK"}
+                or decision.policy_revision != run.policy_revision
+                or decision.action_hash != attempt.action.arguments_hash
+                or action_hash(attempt.action.tool_name, attempt.action.arguments)
+                != attempt.action.arguments_hash
+            ):
+                raise ApprovalRejected("APPROVAL_BINDING_MISMATCH")
+            consumed = self._consume_approval(binding, at)
+            allowed = Decision(
+                effect="ALLOW",
+                reason_code="EXPLICIT_APPROVAL_AUTHORIZED",
+                policy_revision=decision.policy_revision,
+                action_hash=decision.action_hash,
+            )
+            self._save_attempt(
+                attempt.model_copy(
+                    update={"decision": allowed, "approval_id": consumed.approval_id}
+                )
+            )
+            self._event(
+                run_id,
+                "tool.approval_authorized",
+                {
+                    "attempt_id": attempt_id,
+                    "approval_id": consumed.approval_id,
+                    "current_decision": decision.model_dump(),
                 },
             )
             return consumed
@@ -910,12 +1135,78 @@ class SQLiteStore:
                 RunStatus.CREATED,
                 RunStatus.RUNNING,
                 RunStatus.RECOVERY_REQUIRED,
+                RunStatus.WAITING_APPROVAL,
             }:
                 return run
             requested = run.model_copy(update={"cancel_requested": True})
             self._save_run(requested)
             self._event(run_id, "run.cancel_requested")
             return requested
+
+    def _cancel_approval_tail(self, run: Run) -> None:
+        checkpoint = run.approval_checkpoint
+        if checkpoint is None or history_hash(self.messages(run.run_id)) != checkpoint.history_hash:
+            return
+        attempt = self._attempt(checkpoint.attempt_id)
+        if (
+            attempt.status != "PREPARED"
+            or attempt.decision.effect != "ASK"
+            or attempt.execution_identity is not None
+            or attempt.approval_id is not None
+        ):
+            return
+        _, pending = pending_tool_calls(self.messages(run.run_id), run.run_id)
+        if pending[0].tool_call_id != attempt.tool_call_id:
+            raise ApprovalRejected("APPROVAL_CHECKPOINT_MISMATCH")
+        for index, call in enumerate(pending):
+            current = attempt
+            if index:
+                action = ProposedAction(
+                    tool_name=call.tool_name,
+                    arguments=call.arguments,
+                    arguments_hash=action_hash(call.tool_name, call.arguments),
+                )
+                current = ToolAttempt(
+                    attempt_id=new_id("attempt"),
+                    run_id=run.run_id,
+                    tool_call_id=call.tool_call_id,
+                    action=action,
+                    status="NOT_EXECUTED",
+                    decision=Decision(
+                        effect="DENY",
+                        reason_code="CANCEL_REQUESTED",
+                        policy_revision=run.policy_revision,
+                        action_hash=action.arguments_hash,
+                    ),
+                )
+                self.db.execute(
+                    "INSERT INTO tool_attempts(attempt_id, run_id, tool_call_id, data) "
+                    "VALUES(?,?,?,?)",
+                    (current.attempt_id, run.run_id, call.tool_call_id, current.model_dump_json()),
+                )
+                self._event(
+                    run.run_id,
+                    "tool.proposed",
+                    {
+                        "attempt_id": current.attempt_id,
+                        "tool_call_id": call.tool_call_id,
+                        "tool_name": action.tool_name,
+                        "arguments_hash": action.arguments_hash,
+                    },
+                )
+                self._event(run.run_id, "policy.decided", current.decision.model_dump())
+            self._finish_attempt(
+                current.attempt_id,
+                ToolResult(
+                    tool_call_id=call.tool_call_id,
+                    status="not_executed",
+                    error=ErrorInfo(
+                        code="CANCEL_REQUESTED",
+                        layer="state",
+                        message="Approval batch cancelled before execution",
+                    ),
+                ),
+            )
 
     def record_cancel(self, report: RunCancellation) -> Run:
         with self.transaction():
@@ -930,8 +1221,10 @@ class SQLiteStore:
                 RunStatus.CREATED,
                 RunStatus.RUNNING,
                 RunStatus.RECOVERY_REQUIRED,
+                RunStatus.WAITING_APPROVAL,
             }:
                 return run
+            self._cancel_approval_tail(run)
             for attempt in self.attempts(run.run_id):
                 if attempt.result is None and attempt.status != "UNKNOWN":
                     self._save_attempt(
@@ -956,6 +1249,7 @@ class SQLiteStore:
                     "status": status,
                     "phase": "cancelled" if report.stopped else "cancel_pending",
                     "cleanup_status": report.cleanup_status,
+                    "approval_checkpoint": None,
                     "error": ErrorInfo(
                         code="CANCEL_CONFIRMED" if report.stopped else "CANCEL_UNCONFIRMED",
                         layer="state",

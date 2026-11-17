@@ -26,6 +26,10 @@ def action_hash(tool_name: str, arguments: dict[str, JsonValue]) -> str:
     return content_hash(json.dumps([tool_name, arguments], sort_keys=True, ensure_ascii=True))
 
 
+def tool_operation_id(run_id: str, tool_call_id: str) -> str:
+    return content_hash(json.dumps([run_id, tool_call_id]))
+
+
 class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
@@ -33,6 +37,7 @@ class Contract(BaseModel):
 class RunStatus(StrEnum):
     CREATED = "CREATED"
     RUNNING = "RUNNING"
+    WAITING_APPROVAL = "WAITING_APPROVAL"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
     BUDGET_EXCEEDED = "BUDGET_EXCEEDED"
@@ -172,6 +177,9 @@ class Run(Contract):
     tool_calls: int = 0
     error: ErrorInfo | None = None
     final_output: str | None = None
+    approval_checkpoint: ToolApprovalCheckpoint | None = None
+    active_seconds_elapsed: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    repeated_tool_failures: int = Field(default=0, ge=0)
 
 
 class ToolCall(Contract):
@@ -282,6 +290,15 @@ class ApprovalGate(Contract):
     approval: Approval
 
 
+class ToolApprovalCheckpoint(Contract):
+    schema_version: Literal[1] = 1
+    approval_id: str
+    attempt_id: str
+    tool_call_id: str
+    batch_message_id: str
+    history_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class ToolAttempt(Contract):
     attempt_id: str
     run_id: str
@@ -301,6 +318,7 @@ class ToolAttempt(Contract):
     result: ToolResult | None = None
     execution_identity: ExecutionIdentity | None = None
     recovery_reason: str | None = None
+    approval_id: str | None = None
 
 
 class RecoveryObservation(Contract):
@@ -403,6 +421,7 @@ class RunCancellation(Contract):
 
 
 ToolAttempt.model_rebuild()
+Run.model_rebuild()
 
 
 class RunSummary(Contract):

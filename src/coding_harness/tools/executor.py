@@ -1,7 +1,19 @@
 from pydantic import ValidationError
 
-from coding_harness.contracts.errors import CancellationRequested, ExecutionUncertain, HarnessError
-from coding_harness.contracts.interfaces import PolicyEngine, Runner, StateStore, WorkspaceGuard
+from coding_harness.contracts.errors import (
+    ApprovalRejected,
+    CancellationRequested,
+    ExecutionUncertain,
+    HarnessError,
+    ToolApprovalRequired,
+)
+from coding_harness.contracts.interfaces import (
+    PolicyEngine,
+    Runner,
+    StateStore,
+    ToolApprovalBinder,
+    WorkspaceGuard,
+)
 from coding_harness.contracts.types import (
     Decision,
     ErrorInfo,
@@ -14,7 +26,9 @@ from coding_harness.contracts.types import (
     ToolResult,
     action_hash,
     new_id,
+    tool_operation_id,
 )
+from coding_harness.policy.approvals import ApprovalService
 from coding_harness.tools.schema import definitions, normalize
 
 
@@ -25,6 +39,8 @@ class Gateway:
         policy: PolicyEngine,
         store: StateStore,
         guard: WorkspaceGuard | None = None,
+        approval_binder: ToolApprovalBinder | None = None,
+        approval_service: ApprovalService | None = None,
     ) -> None:
         if runner.workspace_guard_required and guard is None:
             raise ValueError("Docker execution requires a workspace guard")
@@ -32,6 +48,10 @@ class Gateway:
         self.policy = policy
         self.store = store
         self.guard = guard
+        self.approval_binder = approval_binder
+        self.approvals = approval_service or ApprovalService(store)
+        if self.approvals.store is not store:
+            raise ValueError("Approval state must use the gateway store")
 
     def definitions(self) -> list[ToolDefinition]:
         return definitions()
@@ -81,79 +101,189 @@ class Gateway:
                 status="PREPARED",
             )
         )
+        if decision.effect == "ASK" and self.approval_binder is not None:
+            operation_id = tool_operation_id(context.run_id, call.tool_call_id)
+            try:
+                binding = await self.approval_binder.bind(context.run_id, operation_id, action)
+                if (
+                    binding.run_id != context.run_id
+                    or binding.operation_id != operation_id
+                    or binding.operation != f"tool.{action.tool_name}"
+                ):
+                    raise ApprovalRejected("APPROVAL_BINDING_MISMATCH")
+                approval = self.approvals.new_request(action, decision, binding)
+            except (ApprovalRejected, ValueError):
+                result = ToolResult(
+                    tool_call_id=call.tool_call_id,
+                    status="denied",
+                    error=ErrorInfo(
+                        code="APPROVAL_BINDING_REJECTED",
+                        layer="policy",
+                        message="Approval scope could not be bound",
+                    ),
+                )
+                self.store.finish_attempt(attempt_id, result)
+                return result
+            raise ToolApprovalRequired(attempt_id, approval)
         if decision.effect != "ALLOW":
             result = ToolResult(
                 tool_call_id=call.tool_call_id,
                 status="denied",
                 error=error
                 or ErrorInfo(
-                    code=decision.reason_code,
+                    code="APPROVAL_CONTEXT_REQUIRED"
+                    if decision.effect == "ASK"
+                    else decision.reason_code,
                     message="Policy did not authorize the action",
                     layer="policy",
                 ),
             )
-        else:
-            request = ExecutionRequest(
-                run_id=context.run_id,
-                attempt_id=attempt_id,
+            self.store.finish_attempt(attempt_id, result)
+            return result
+        return await self._execute_allowed(attempt_id, action, call, context)
+
+    async def continue_approval(self, call: ToolCall, context: PolicyContext) -> ToolResult:
+        run = self.store.read_run(context.run_id)
+        checkpoint = run.approval_checkpoint
+        if (
+            checkpoint is None
+            or checkpoint.tool_call_id != call.tool_call_id
+            or run.status.value != "RUNNING"
+        ):
+            raise ApprovalRejected("APPROVAL_CHECKPOINT_MISMATCH")
+        attempts = [
+            attempt
+            for attempt in self.store.attempts(context.run_id)
+            if attempt.attempt_id == checkpoint.attempt_id
+        ]
+        grants = [
+            grant
+            for grant in self.store.approvals(context.run_id)
+            if grant.approval_id == checkpoint.approval_id
+        ]
+        if len(attempts) != 1 or len(grants) != 1:
+            raise ApprovalRejected("APPROVAL_CHECKPOINT_MISSING")
+        action = normalize(call.tool_name, call.arguments)
+        attempt, grant = attempts[0], grants[0]
+        if (
+            action != attempt.action
+            or attempt.status != "PREPARED"
+            or attempt.execution_identity is not None
+            or attempt.approval_id is not None
+        ):
+            raise ApprovalRejected("APPROVAL_BINDING_MISMATCH")
+        decision = self.policy.evaluate(action, context)
+        if (
+            decision.action_hash != action.arguments_hash
+            or decision.policy_revision != context.revision
+        ):
+            raise ApprovalRejected("APPROVAL_BINDING_MISMATCH")
+        self.store.event(context.run_id, "policy.revalidated", decision.model_dump())
+        if grant.decision == "DENIED" or decision.effect == "DENY":
+            result = ToolResult(
                 tool_call_id=call.tool_call_id,
-                action=action,
+                status="denied",
+                error=ErrorInfo(
+                    code="APPROVAL_DENIED" if grant.decision == "DENIED" else "POLICY_DENIED",
+                    layer="policy",
+                    message="The pending action was not authorized",
+                ),
             )
-            try:
-                if action.tool_name == "run_command" and self.guard is not None:
-                    await self.guard.check(context.run_id, attempt_id, "before")
-                identity = await self.runner.prepare_execution(request)
-            except HarnessError as exc:
-                result = ToolResult(
-                    tool_call_id=call.tool_call_id, status="not_executed", error=exc.error
-                )
-                self.store.finish_attempt(attempt_id, result)
-                if exc.error.layer == "budget":
-                    raise
-                return result
-            if action_hash(action.tool_name, action.arguments) != action.arguments_hash:
-                raise ExecutionUncertain("Tool arguments changed after policy evaluation")
-            try:
-                self.store.start_attempt(attempt_id, identity)
-            except CancellationRequested as exc:
-                result = ToolResult(
-                    tool_call_id=call.tool_call_id,
-                    status="not_executed",
-                    error=exc.error,
-                )
-                self.store.finish_attempt(attempt_id, result)
-                raise
-            try:
-                result = await self.runner.execute(request)
-            except CancellationRequested as exc:
-                result = ToolResult(
-                    tool_call_id=call.tool_call_id,
-                    status="not_executed",
-                    error=exc.error,
-                )
-            except HarnessError as exc:
-                result = ToolResult(
-                    tool_call_id=call.tool_call_id, status="failed", error=exc.error
-                )
-            except Exception as exc:
-                raise ExecutionUncertain("Runner failed after execution intent") from exc
-            if result.tool_call_id != call.tool_call_id:
-                raise ExecutionUncertain("Runner returned a mismatched tool result")
-        # If this fails, the prepared/started intent survives. Never replay automatically.
-        self.store.finish_attempt(attempt_id, result)
-        if decision.effect == "ALLOW":
-            try:
-                await self.runner.result_committed(identity)
-            except Exception:
-                # A stopped resource can remain for cleanup; the result is already authoritative.
-                self.store.event(context.run_id, "cleanup.failed", {"attempt_id": attempt_id})
-            if result.error is not None and result.error.layer == "budget":
-                raise HarnessError(result.error)
+            self.store.finish_attempt(attempt.attempt_id, result)
+            return result
+        if self.approval_binder is None:
+            raise ApprovalRejected("APPROVAL_CONTEXT_REQUIRED")
+        binding = await self.approval_binder.bind(context.run_id, grant.operation_id, action)
+        if action_hash(action.tool_name, action.arguments) != action.arguments_hash:
+            raise ApprovalRejected("APPROVAL_BINDING_MISMATCH")
+        self.store.authorize_tool_approval(
+            context.run_id, attempt.attempt_id, binding, decision, self.approvals.clock()
+        )
+        return await self._execute_allowed(attempt.attempt_id, action, call, context)
+
+    async def _execute_allowed(
+        self, attempt_id: str, action: ProposedAction, call: ToolCall, context: PolicyContext
+    ) -> ToolResult:
+        request = ExecutionRequest(
+            run_id=context.run_id,
+            attempt_id=attempt_id,
+            tool_call_id=call.tool_call_id,
+            action=action,
+        )
+        try:
             if action.tool_name == "run_command" and self.guard is not None:
-                await self.guard.check(context.run_id, attempt_id, "after")
+                await self.guard.check(context.run_id, attempt_id, "before")
+            identity = await self.runner.prepare_execution(request)
+        except HarnessError as exc:
+            result = ToolResult(
+                tool_call_id=call.tool_call_id, status="not_executed", error=exc.error
+            )
+            self.store.finish_attempt(attempt_id, result)
+            if exc.error.layer == "budget":
+                raise
+            return result
+        if action_hash(action.tool_name, action.arguments) != action.arguments_hash:
+            raise ExecutionUncertain("Tool arguments changed after policy evaluation")
+        try:
+            self.store.start_attempt(attempt_id, identity)
+        except CancellationRequested as exc:
+            result = ToolResult(
+                tool_call_id=call.tool_call_id, status="not_executed", error=exc.error
+            )
+            self.store.finish_attempt(attempt_id, result)
+            raise
+        try:
+            result = await self.runner.execute(request)
+        except CancellationRequested as exc:
+            result = ToolResult(
+                tool_call_id=call.tool_call_id, status="not_executed", error=exc.error
+            )
+        except HarnessError as exc:
+            result = ToolResult(tool_call_id=call.tool_call_id, status="failed", error=exc.error)
+        except Exception as exc:
+            raise ExecutionUncertain("Runner failed after execution intent") from exc
+        if result.tool_call_id != call.tool_call_id:
+            raise ExecutionUncertain("Runner returned a mismatched tool result")
+        self.store.finish_attempt(attempt_id, result)
+        try:
+            await self.runner.result_committed(identity)
+        except Exception:
+            self.store.event(context.run_id, "cleanup.failed", {"attempt_id": attempt_id})
+        if result.error is not None and result.error.layer == "budget":
+            raise HarnessError(result.error)
+        if action.tool_name == "run_command" and self.guard is not None:
+            await self.guard.check(context.run_id, attempt_id, "after")
         return result
 
     def not_executed(self, call: ToolCall, context: PolicyContext, reason: str) -> None:
+        existing = [
+            attempt
+            for attempt in self.store.attempts(context.run_id)
+            if attempt.tool_call_id == call.tool_call_id
+        ]
+        if existing:
+            attempt = existing[0]
+            if (
+                attempt.status != "PREPARED"
+                or attempt.decision.effect != "ASK"
+                or attempt.execution_identity is not None
+                or attempt.result is not None
+                or attempt.approval_id is not None
+            ):
+                raise ExecutionUncertain("Cannot replace a possibly executed tool result")
+            self.store.finish_attempt(
+                attempt.attempt_id,
+                ToolResult(
+                    tool_call_id=call.tool_call_id,
+                    status="not_executed",
+                    error=ErrorInfo(
+                        code=reason,
+                        message="Pending approval action was not scheduled",
+                        layer="state" if reason == "CANCEL_REQUESTED" else "budget",
+                    ),
+                ),
+            )
+            return
         action = self._raw_action(call)
         attempt_id = new_id("attempt")
         self.store.prepare_attempt(

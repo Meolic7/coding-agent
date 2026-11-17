@@ -26,6 +26,7 @@ from coding_harness.contracts.types import (
     Session,
     content_hash,
     new_id,
+    utc_now,
 )
 from coding_harness.core.loop import AgentLoop
 
@@ -83,6 +84,13 @@ class Application:
         return run
 
     async def execute(self, run_id: str) -> RunSummary:
+        return await self._execute(run_id, approval_continuation=False)
+
+    async def continue_approval(self, run_id: str) -> RunSummary:
+        """Explicitly continue a checked pending tool batch with the caller's trusted adapters."""
+        return await self._execute(run_id, approval_continuation=True)
+
+    async def _execute(self, run_id: str, *, approval_continuation: bool) -> RunSummary:
         with self.lock_factory(run_id):
             initial = self.store.read_run(run_id)
             if initial.status == RunStatus.CREATED and initial.cancel_requested:
@@ -99,13 +107,18 @@ class Application:
                     )
                 )
                 return self.summary(run_id)
-            self.store.transition(
-                run_id,
-                RunStatus.RUNNING,
-                phase="preparing" if self.preparer is not None else "model",
-            )
+            if approval_continuation:
+                self.store.begin_approval_continuation(run_id, utc_now())
+            else:
+                self.store.transition(
+                    run_id,
+                    RunStatus.RUNNING,
+                    phase="preparing" if self.preparer is not None else "model",
+                )
             self.cancel_monitor_failed = False
-            controller = asyncio.create_task(self._execute_steps(run_id))
+            controller = asyncio.create_task(
+                self._execute_steps(run_id, approval_continuation=approval_continuation)
+            )
             monitor = asyncio.create_task(self._watch_cancel(run_id, controller))
             try:
                 await controller
@@ -136,6 +149,7 @@ class Application:
                 RunStatus.COMPLETED,
                 RunStatus.RECOVERY_REQUIRED,
                 RunStatus.CANCELLED,
+                RunStatus.WAITING_APPROVAL,
             }:
                 try:
                     await self.stop_handler.stopped(run_id, stopped.status, stopped.error)
@@ -145,8 +159,8 @@ class Application:
                     )
         return self.summary(run_id)
 
-    async def _execute_steps(self, run_id: str) -> None:
-        if self.preparer is not None:
+    async def _execute_steps(self, run_id: str, *, approval_continuation: bool = False) -> None:
+        if self.preparer is not None and not approval_continuation:
             try:
                 async with asyncio.timeout(120):
                     await self.preparer.prepare(run_id)
@@ -175,7 +189,7 @@ class Application:
                     ),
                 )
                 return
-        await self.loop.execute(run_id)
+        await self.loop.execute(run_id, approval_continuation=approval_continuation)
 
     async def _watch_cancel(self, run_id: str, controller: asyncio.Task[None]) -> None:
         try:

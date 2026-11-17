@@ -42,19 +42,28 @@ class ApprovalService:
         *,
         ttl_seconds: int = 900,
     ) -> ApprovalGate:
+        approval = self.new_request(action, decision, binding, ttl_seconds=ttl_seconds)
+        return self._gate(self.store.create_approval(approval), approval.created_at)
+
+    def new_request(
+        self,
+        action: ProposedAction,
+        decision: Decision,
+        binding: ApprovalBinding,
+        *,
+        ttl_seconds: int = 900,
+    ) -> Approval:
+        """Construct a request for the controller to checkpoint atomically with its run."""
         self.validate(action, decision, binding)
         if type(ttl_seconds) is not int or not 1 <= ttl_seconds <= 86400:
             raise ValueError("Approval TTL must be between 1 second and 1 day")
         now = self.clock()
-        approval = self.store.create_approval(
-            Approval(
-                **binding.model_dump(),
-                action=action,
-                created_at=now,
-                expires_at=now + timedelta(seconds=ttl_seconds),
-            )
+        return Approval(
+            **binding.model_dump(),
+            action=action,
+            created_at=now,
+            expires_at=now + timedelta(seconds=ttl_seconds),
         )
-        return self._gate(approval, now)
 
     @staticmethod
     def _gate(approval: Approval, now: datetime) -> ApprovalGate:

@@ -126,8 +126,8 @@ uv run harness --state-dir PATH approve RUN_ID APPROVAL_ID --deny --json
 决定，不执行操作；实际消费时重新核对完整绑定与有效期，一次批准只能消费一次。
 旧操作不能换参数复用，也不会通过重复请求延长有效期。
 
-当前默认工作区策略为 ALLOW/DENY，不逐次弹审批。通用 ASK 契约已用合成操作验证，
-生产工具批次的挂起/恢复和真实 apply 尚未接入。现有 schema 1 状态会事务升级到
+当前默认工作区策略为 ALLOW/DENY，不逐次弹审批。工具 ASK 的 API 暂停/继续已离线验证；
+生产 Docker/CLI 续接与真实 apply 尚未接入。现有 schema 1 状态会事务升级到
 schema 4，包含审批表、模型预算账本及项目记忆。详见 [APPROVALS](docs/APPROVALS.md)。
 
 ## 开发验证

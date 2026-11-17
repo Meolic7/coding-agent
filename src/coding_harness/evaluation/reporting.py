@@ -128,7 +128,12 @@ def _stopped(run: Run) -> tuple[TrialOutcome, str]:
         return "BUDGET_EXCEEDED", code
     if run.status == RunStatus.CANCELLED:
         return "CANCELLED", code
-    if run.status in {RunStatus.CREATED, RunStatus.RUNNING, RunStatus.RECOVERY_REQUIRED}:
+    if run.status in {
+        RunStatus.CREATED,
+        RunStatus.RUNNING,
+        RunStatus.RECOVERY_REQUIRED,
+        RunStatus.WAITING_APPROVAL,
+    }:
         return "INCOMPLETE", code
     if run.status == RunStatus.FAILED:
         if code.endswith("_TIMEOUT"):

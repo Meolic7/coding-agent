@@ -61,6 +61,7 @@ _EXIT = {
     RunStatus.RECOVERY_REQUIRED: 6,
     RunStatus.FAILED: 7,
     RunStatus.CANCELLED: 130,
+    RunStatus.WAITING_APPROVAL: 8,
 }
 
 

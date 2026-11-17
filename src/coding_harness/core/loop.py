@@ -1,11 +1,15 @@
 import asyncio
+import time
 
 from coding_harness.contracts.errors import (
+    ApprovalRejected,
     CancellationRequested,
     ExecutionUncertain,
     HarnessError,
+    ToolApprovalRequired,
     model_failure_usage,
 )
+from coding_harness.contracts.history import pending_tool_calls
 from coding_harness.contracts.interfaces import (
     ContextManager,
     ModelBudget,
@@ -44,80 +48,108 @@ class AgentLoop:
         self.finalizer = finalizer
         self.model_budget = model_budget
 
-    async def execute(self, run_id: str) -> Run:
+    async def execute(self, run_id: str, *, approval_continuation: bool = False) -> Run:
         run = self.store.read_run(run_id)
         if run.status != RunStatus.RUNNING:
             raise ValueError("AgentLoop requires an active run controller")
         policy = PolicyContext(run_id=run_id, revision=run.policy_revision)
         pending: list[ToolCall] = []
-        failures = 0
+        failures = run.repeated_tool_failures
+        base_elapsed = run.active_seconds_elapsed
+        started = time.monotonic()
+        waiting_call_id = run.approval_checkpoint.tool_call_id if run.approval_checkpoint else None
+
+        def elapsed() -> float:
+            return base_elapsed + time.monotonic() - started
+
         active_tool = False
         active_model: str | None = None
         active_call: ToolCall | None = None
         try:
-            async with asyncio.timeout(run.budget.max_active_seconds):
+            if approval_continuation:
+                _, pending = pending_tool_calls(self.store.messages(run_id), run_id)
+            remaining = run.budget.max_active_seconds - base_elapsed
+            if remaining <= 0:
+                raise self._budget("ACTIVE_TIME_BUDGET")
+            async with asyncio.timeout(remaining):
                 while True:
                     run = self.store.read_run(run_id)
                     if run.cancel_requested:
                         raise CancellationRequested()
-                    if run.model_turns >= run.budget.max_model_turns:
-                        raise self._budget("MODEL_TURN_BUDGET")
-                    self.store.set_phase(run_id, "model")
-                    messages = await self.context.build(run_id)
-                    request = ModelRequest(
-                        run_id=run_id,
-                        model_turn_id=new_id("turn"),
-                        messages=messages,
-                        tools=self.tools.definitions(),
-                    )
-                    if self.model_budget is None:
-                        self.store.start_model(run_id, request.model_turn_id)
-                    else:
-                        reservation = self.model_budget.prepare(request)
-                        self.store.start_model(run_id, request.model_turn_id, reservation)
-                    try:
-                        active_model = request.model_turn_id
-                        message, usage, reason = await collect_turn(self.model, request, self.sink)
-                    except HarnessError as exc:
-                        self.store.record_model_failure(
-                            run_id, request.model_turn_id, exc.error.code, exc.usage
+                    if not pending:
+                        if run.model_turns >= run.budget.max_model_turns:
+                            raise self._budget("MODEL_TURN_BUDGET")
+                        self.store.set_phase(run_id, "model")
+                        messages = await self.context.build(run_id)
+                        request = ModelRequest(
+                            run_id=run_id,
+                            model_turn_id=new_id("turn"),
+                            messages=messages,
+                            tools=self.tools.definitions(),
                         )
-                        active_model = None
-                        raise
-                    active_model = None
-                    self.store.record_turn(message, usage)
-                    pending = list(message.tool_calls)
-                    self.store.check_model_budget(run_id)
-                    if self.store.read_run(run_id).cancel_requested:
-                        raise CancellationRequested()
-                    if reason == StopReason.END:
-                        self.store.set_phase(run_id, "finalizing")
-                        if self.finalizer is not None:
-                            await self.finalizer.finalize(run_id, message.content)
-                        elif run.execution_mode == "docker":
-                            raise HarnessError(
-                                ErrorInfo(
-                                    code="FINALIZER_REQUIRED",
-                                    layer="environment",
-                                    message="Docker runs require change export",
-                                )
+                        if self.model_budget is None:
+                            self.store.start_model(run_id, request.model_turn_id)
+                        else:
+                            reservation = self.model_budget.prepare(request)
+                            self.store.start_model(run_id, request.model_turn_id, reservation)
+                        try:
+                            active_model = request.model_turn_id
+                            message, usage, reason = await collect_turn(
+                                self.model, request, self.sink
                             )
+                        except HarnessError as exc:
+                            self.store.record_model_failure(
+                                run_id, request.model_turn_id, exc.error.code, exc.usage
+                            )
+                            active_model = None
+                            raise
+                        active_model = None
+                        self.store.record_turn(message, usage)
+                        pending = list(message.tool_calls)
+                        self.store.check_model_budget(run_id)
                         if self.store.read_run(run_id).cancel_requested:
                             raise CancellationRequested()
-                        return self.store.transition(
-                            run_id, RunStatus.COMPLETED, phase="done", final_output=message.content
-                        )
+                        if reason == StopReason.END:
+                            self.store.set_phase(run_id, "finalizing")
+                            if self.finalizer is not None:
+                                await self.finalizer.finalize(run_id, message.content)
+                            elif run.execution_mode == "docker":
+                                raise HarnessError(
+                                    ErrorInfo(
+                                        code="FINALIZER_REQUIRED",
+                                        layer="environment",
+                                        message="Docker runs require change export",
+                                    )
+                                )
+                            if self.store.read_run(run_id).cancel_requested:
+                                raise CancellationRequested()
+                            return self.store.transition(
+                                run_id,
+                                RunStatus.COMPLETED,
+                                phase="done",
+                                final_output=message.content,
+                                active_seconds_elapsed=elapsed(),
+                                repeated_tool_failures=failures,
+                            )
                     self.store.set_phase(run_id, "tools")
                     while pending:
                         if self.store.read_run(run_id).cancel_requested:
                             raise CancellationRequested()
-                        if self.store.read_run(run_id).tool_calls >= run.budget.max_tool_calls:
+                        resuming_call = pending[0].tool_call_id == waiting_call_id
+                        if (
+                            not resuming_call
+                            and self.store.read_run(run_id).tool_calls >= run.budget.max_tool_calls
+                        ):
                             raise self._budget("TOOL_CALL_BUDGET")
                         # Remove the active call before awaiting: failures must never replay it.
                         call = pending.pop(0)
                         active_call = call
                         active_tool = True
-                        result = await self.tools.execute(call, policy)
+                        if resuming_call:
+                            result = await self.tools.continue_approval(call, policy)
+                            waiting_call_id = None
+                        else:
+                            result = await self.tools.execute(call, policy)
                         active_tool = False
                         active_call = None
                         if self.store.read_run(run_id).cancel_requested:
@@ -131,6 +163,26 @@ class AgentLoop:
                                     message="Repeated failures exceeded limit",
                                 )
                             )
+        except ToolApprovalRequired as exc:
+            try:
+                return self.store.pause_tool_approval(
+                    run_id, exc.attempt_id, exc.approval, elapsed(), failures
+                )
+            except CancellationRequested as cancelled:
+                if active_call is not None:
+                    self.tools.not_executed(active_call, policy, cancelled.error.code)
+                return self._stop(
+                    run_id,
+                    policy,
+                    pending,
+                    cancelled.error,
+                    RunStatus.RECOVERY_REQUIRED,
+                    elapsed(),
+                    failures,
+                )
+        except ApprovalRejected as exc:
+            self.store.event(run_id, "approval.continuation_refused", {"error_code": exc.code})
+            return self.store.return_to_approval_wait(run_id, elapsed())
         except TimeoutError as exc:
             if active_model is not None:
                 self.store.record_model_failure(
@@ -148,14 +200,26 @@ class AgentLoop:
                 if active_tool
                 else self._budget("ACTIVE_TIME_BUDGET").error,
                 RunStatus.RECOVERY_REQUIRED if active_tool else RunStatus.BUDGET_EXCEEDED,
+                elapsed(),
+                failures,
             )
         except CancellationRequested as exc:
-            if active_call is not None and not any(
-                attempt.tool_call_id == active_call.tool_call_id
-                for attempt in self.store.attempts(run_id)
-            ):
-                self.tools.not_executed(active_call, policy, exc.error.code)
-            return self._stop(run_id, policy, pending, exc.error, RunStatus.RECOVERY_REQUIRED)
+            if active_call is not None:
+                matches = [
+                    attempt
+                    for attempt in self.store.attempts(run_id)
+                    if attempt.tool_call_id == active_call.tool_call_id
+                ]
+                if not matches or (
+                    matches[0].status == "PREPARED"
+                    and matches[0].decision.effect == "ASK"
+                    and matches[0].execution_identity is None
+                    and matches[0].approval_id is None
+                ):
+                    self.tools.not_executed(active_call, policy, exc.error.code)
+            return self._stop(
+                run_id, policy, pending, exc.error, RunStatus.RECOVERY_REQUIRED, elapsed(), failures
+            )
         except HarnessError as exc:
             return self._stop(
                 run_id,
@@ -163,6 +227,8 @@ class AgentLoop:
                 pending,
                 exc.error,
                 RunStatus.BUDGET_EXCEEDED if exc.error.layer == "budget" else RunStatus.FAILED,
+                elapsed(),
+                failures,
             )
         except (ExecutionUncertain, asyncio.CancelledError) as exc:
             if active_model is not None:
@@ -182,6 +248,8 @@ class AgentLoop:
                     message="Controller interrupted; reconcile execution before continuing",
                 ),
                 RunStatus.RECOVERY_REQUIRED,
+                elapsed(),
+                failures,
             )
 
     def _stop(
@@ -191,10 +259,19 @@ class AgentLoop:
         pending: list[ToolCall],
         error: ErrorInfo,
         status: RunStatus,
+        active_seconds_elapsed: float,
+        repeated_failures: int,
     ) -> Run:
         for call in pending:
             self.tools.not_executed(call, policy, error.code)
-        return self.store.transition(run_id, status, phase="stopped", error=error)
+        return self.store.transition(
+            run_id,
+            status,
+            phase="stopped",
+            error=error,
+            active_seconds_elapsed=active_seconds_elapsed,
+            repeated_tool_failures=repeated_failures,
+        )
 
     @staticmethod
     def _budget(code: str) -> HarnessError:
