@@ -5,6 +5,7 @@ import os
 
 import pytest
 
+from coding_harness.applying.execute import apply_in_worker
 from coding_harness.applying.prepare import prepare_apply
 from coding_harness.applying.review import review_in_worker
 from coding_harness.bootstrap import _tool, build_docker_run
@@ -68,7 +69,7 @@ async def test_real_export_is_reviewable_and_subsequent_host_edits_are_conflicts
         assert (project / "main.py").read_text() == "# old\n"
         assert (store.read_run(run.run_id), store.events(run.run_id)) == before
         prepared = await prepare_apply(state, run.run_id, project)
-        assert prepared.status == "WAITING_APPROVAL" and not prepared.execution_available
+        assert prepared.status == "WAITING_APPROVAL"
         ApprovalService(store).decide(run.run_id, prepared.operation.approval_id, True)
         assert (
             ApplyOperations(store).view(prepared.operation.operation_id).status
@@ -79,6 +80,16 @@ async def test_real_export_is_reviewable_and_subsequent_host_edits_are_conflicts
         review = await review_in_worker(state, run.run_id, project)
         assert review.status == "CONFLICT" and not review.apply_authorized
         assert (project / "main.py").read_text() == "# local user edit\n"
+        conflicted = await apply_in_worker(state, prepared.operation.operation_id)
+        assert conflicted.status == "CONFLICT" and conflicted.approval.approval.consumed_at is None
+        assert (project / "main.py").read_text() == "# local user edit\n"
+        await asyncio.to_thread((project / "main.py").write_text, "# old\n")
+        replacement = await prepare_apply(state, run.run_id, project)
+        ApprovalService(store).decide(run.run_id, replacement.operation.approval_id, True)
+        applied = await apply_in_worker(state, replacement.operation.operation_id)
+        assert applied.status == "APPLIED" and applied.files_written == 1
+        assert (project / "main.py").read_text() == "# candidate\n"
+        assert store.read_run(run.run_id).status == RunStatus.COMPLETED
         assert store.model_requests(run.run_id) == []
     finally:
         try:

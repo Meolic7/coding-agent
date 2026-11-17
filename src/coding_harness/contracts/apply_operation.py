@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import PurePosixPath
 from typing import Literal
 
 from pydantic import Field, JsonValue, model_validator
@@ -79,8 +80,25 @@ class ApplyOperation(Contract):
     plan: ApplyPlan
     approval_id: str = Field(pattern=r"^approval_[a-f0-9]{32}$")
     created_at: datetime
-    status: Literal["WAITING_APPROVAL"] = "WAITING_APPROVAL"
-    files_written: Literal[0] = 0
+    status: Literal[
+        "WAITING_APPROVAL", "APPLYING", "APPLIED", "CONFLICT", "APPLY_INCOMPLETE", "CANCELLED"
+    ] = "WAITING_APPROVAL"
+    files_written: int | None = Field(default=0, ge=0, le=10000)
+    error_code: str | None = None
+
+    def slot_path(self, index: int) -> str | None:
+        entry = self.plan.entries[index]
+        if (entry.current_hash, entry.current_mode) == (
+            entry.new_hash,
+            self.plan.target_modes[entry.path],
+        ):
+            return None
+        return str(
+            PurePosixPath(entry.path).parent
+            / ".harness"
+            / self.operation_id
+            / f"{index:04d}.original"
+        )
 
     @property
     def identity_hash(self) -> str:
@@ -114,6 +132,16 @@ class ApplyOperation(Contract):
         )
 
 
+class ApplyFileProgress(Contract):
+    index: int = Field(ge=0, le=9999)
+    path: str = Field(min_length=1, max_length=1024)
+    expected_hash: str | None
+    result_hash: str | None
+    slot_path: str | None
+    parent_identity_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    state: Literal["INTENT", "APPLIED", "SKIPPED"] = "INTENT"
+
+
 class ApplyOperationView(Contract):
     operation: ApplyOperation
     approval: ApprovalGate
@@ -123,6 +151,12 @@ class ApplyOperationView(Contract):
         "DENIED_NOT_APPLIED",
         "EXPIRED",
         "CONSUMED_REQUIRES_ATTENTION",
+        "APPLYING",
+        "APPLIED",
+        "CONFLICT",
+        "APPLY_INCOMPLETE",
+        "CANCELLED",
     ]
-    execution_available: Literal[False] = False
-    files_written: Literal[0] = 0
+    execution_available: bool = False
+    files_written: int | None = Field(default=0, ge=0, le=10000)
+    file_journal: list[ApplyFileProgress] = Field(default_factory=list, max_length=10000)

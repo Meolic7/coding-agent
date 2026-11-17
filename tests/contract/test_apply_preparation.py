@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import shutil
+import sys
 from datetime import timedelta
 
 import pytest
@@ -31,7 +32,9 @@ async def test_preparation_atomically_binds_immutable_plan_and_pending_approval(
     old_run, messages, _, usage = sql_facts(state, run.run_id)
     view = await prepare_apply(state, run.run_id, project)
     operation, approval = view.operation, view.approval.approval
-    assert view.status == "WAITING_APPROVAL" and not view.execution_available
+    assert view.status == "WAITING_APPROVAL" and view.execution_available == (
+        sys.platform == "linux"
+    )
     assert view.files_written == 0 and approval.decision == "PENDING"
     assert approval.binding == operation.binding and approval.action == operation.action
     assert approval.artifact_hash == operation.plan.plan_hash
@@ -66,7 +69,7 @@ async def test_approval_and_denial_do_not_apply_consume_or_change_source_status(
     try:
         ApprovalService(store).decide(run.run_id, prepared.operation.approval_id, approved)
         view = ApplyOperations(store).view(prepared.operation.operation_id)
-        assert view.status == expected and not view.execution_available
+        assert view.status == expected and view.execution_available == (sys.platform == "linux")
         assert view.approval.approval.consumed_at is None and view.files_written == 0
         assert store.read_run(run.run_id).status == RunStatus.COMPLETED
         assert (project / "src/main.py").read_bytes() == b"old\r\n"
@@ -274,7 +277,7 @@ def test_cli_preparation_approval_and_inspection_never_apply_to_project(tmp_path
     )
     assert inspected.exit_code == 0, inspected.output
     result = json.loads(inspected.stdout)
-    assert result["status"] == "APPROVED_NOT_APPLIED" and not result["execution_available"]
+    assert result["status"] == "APPROVED_NOT_APPLIED"
     assert result["approval"]["approval"]["consumed_at"] is None
     assert (project / "src/main.py").read_bytes() == b"old\r\n"
 

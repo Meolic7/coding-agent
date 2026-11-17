@@ -1,0 +1,339 @@
+"""Explicit Linux host apply, isolated from model tools and journaled before every file effect."""
+
+import argparse
+import asyncio
+import hashlib
+import json
+import os
+import re
+import sys
+from pathlib import Path, PurePosixPath
+
+from filelock import FileLock, Timeout
+
+from coding_harness.applying.filesystem import (
+    Observation,
+    PrivateSlots,
+    observe,
+    open_parent,
+    stage,
+)
+from coding_harness.applying.native import AtomicRename, lock_project
+from coding_harness.applying.prepare import plan_from_review
+from coding_harness.applying.review import inspect_apply
+from coding_harness.contracts.apply_operation import (
+    ApplyFileProgress,
+    ApplyOperation,
+    ApplyOperationView,
+)
+from coding_harness.contracts.errors import ApprovalRejected
+from coding_harness.contracts.types import content_hash
+from coding_harness.evaluation.files import EvaluationDirectory
+from coding_harness.runtime.docker_client import BoundedProcess
+from coding_harness.state.apply import ApplyOperationRejected, ApplyOperations
+from coding_harness.state.sqlite import SQLiteStore
+
+
+def operation_lock(state: Path, operation_id: str) -> FileLock:
+    if re.fullmatch(r"apply_[a-f0-9]{32}", operation_id) is None:
+        raise ApplyOperationRejected("APPLY_OPERATION_ID_INVALID")
+    directory = state / "locks" / "apply"
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return FileLock(directory / (operation_id + ".lock"), timeout=0)
+
+
+def settle_after_exit(state: Path, operation_id: str) -> None:
+    """Only a free controller lock can settle a process that has already exited/reaped."""
+    if not (state / "state.sqlite3").is_file():
+        return
+    with operation_lock(state, operation_id):
+        store = SQLiteStore(state / "state.sqlite3")
+        try:
+            operations = ApplyOperations(store)
+            if operations.record(operation_id).status == "APPLYING":
+                operations.finish(operation_id, "APPLY_INCOMPLETE", "APPLY_CONTROLLER_EXITED")
+        finally:
+            store.close()
+
+
+def _perform(
+    state: Path,
+    operation: ApplyOperation,
+    operations: ApplyOperations,
+    root: int,
+    atomic: AtomicRename,
+) -> None:
+    plan = operation.plan
+    project = Path(plan.project_root_ref)
+    observed: list[tuple[tuple[int, int], Observation]] = []
+    # Read all current affected paths before consuming approval or creating private slots.
+    for entry in plan.entries:
+        with open_parent(root, project, plan.project_identity_hash, entry.path) as parent:
+            item = observe(parent.descriptor, parent.leaf)
+            if (item.digest, item.mode) != (entry.current_hash, entry.current_mode):
+                raise ApplyOperationRejected("APPLY_PRECONDITION_CHANGED")
+            metadata = os.fstat(parent.descriptor)
+            observed.append(((metadata.st_dev, metadata.st_ino), item))
+    operations.begin(operation.operation_id)
+    slots = PrivateSlots(operation.operation_id)
+    try:
+        with EvaluationDirectory(state / "runs" / plan.source_run_id / "changes/blobs") as blobs:
+            for index, entry in enumerate(plan.entries):
+                with open_parent(root, project, plan.project_identity_hash, entry.path) as parent:
+                    metadata = os.fstat(parent.descriptor)
+                    initial = observe(parent.descriptor, parent.leaf)
+                    if ((metadata.st_dev, metadata.st_ino), initial) != observed[index]:
+                        raise ApplyOperationRejected("APPLY_PRECONDITION_CHANGED")
+                    desired = (entry.new_hash, plan.target_modes[entry.path])
+                    skip = (initial.digest, initial.mode) == desired
+                    slot_name = f"{index:04d}.original"
+                    slot_path = str(
+                        PurePosixPath(entry.path).parent
+                        / ".harness"
+                        / operation.operation_id
+                        / slot_name
+                    )
+                    operations.file_intent(
+                        operation.operation_id,
+                        ApplyFileProgress(
+                            index=index,
+                            path=entry.path,
+                            expected_hash=entry.current_hash,
+                            result_hash=entry.new_hash,
+                            slot_path=None if skip else slot_path,
+                            parent_identity_hash=content_hash(
+                                json.dumps((metadata.st_dev, metadata.st_ino))
+                            ),
+                        ),
+                    )
+                    if skip:
+                        operations.file_completed(operation.operation_id, "SKIPPED")
+                        continue
+                    directory = slots.directory(parent.descriptor)
+                    if entry.new_hash is not None:
+                        data = blobs.read(entry.new_hash, 2 * 1024 * 1024)
+                        if hashlib.sha256(data).hexdigest() != entry.new_hash or b"\x00" in data:
+                            raise ApplyOperationRejected("APPLY_CANDIDATE_CHANGED")
+                        data.decode("utf-8")
+                        mode = plan.target_modes[entry.path]
+                        assert mode is not None
+                        stage(directory, slot_name, data, mode)
+                        staged = observe(directory, slot_name)
+                        if (staged.digest, staged.mode) != desired:
+                            raise ApplyOperationRejected("APPLY_STAGED_CONTENT_CHANGED")
+                    parent.verify()
+                    if observe(parent.descriptor, parent.leaf) != initial:
+                        raise ApplyOperationRejected("APPLY_PRECONDITION_CHANGED")
+                    if entry.operation == "create":
+                        atomic.move(directory, slot_name, parent.descriptor, parent.leaf)
+                    elif entry.operation == "delete":
+                        atomic.move(parent.descriptor, parent.leaf, directory, slot_name)
+                    else:
+                        atomic.move(
+                            directory, slot_name, parent.descriptor, parent.leaf, exchange=True
+                        )
+                    # Exchange retains the actual displaced inode, including a late user edit.
+                    # Never delete it, even after a successful operation.
+                    if entry.current_hash is not None:
+                        try:
+                            displaced = observe(directory, slot_name)
+                            if (displaced.digest, displaced.mode) != (
+                                entry.current_hash,
+                                entry.current_mode,
+                            ):
+                                raise ApplyOperationRejected("APPLY_DISPLACED_FILE_CONFLICT")
+                        except Exception:
+                            parent.verify()
+                            current = observe(parent.descriptor, parent.leaf)
+                            if (current.digest, current.mode) == desired:
+                                atomic.move(
+                                    directory,
+                                    slot_name,
+                                    parent.descriptor,
+                                    parent.leaf,
+                                    exchange=entry.operation == "update",
+                                )
+                                os.fsync(directory)
+                                os.fsync(parent.descriptor)
+                            raise
+                        descriptor = os.open(
+                            slot_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory
+                        )
+                        try:
+                            os.fsync(descriptor)
+                        finally:
+                            os.close(descriptor)
+                    os.fsync(directory)
+                    os.fsync(parent.descriptor)
+                    current = observe(parent.descriptor, parent.leaf)
+                    parent.verify()
+                    if (current.digest, current.mode) != desired:
+                        raise ApplyOperationRejected("APPLY_POSTCONDITION_CHANGED")
+                    operations.file_completed(operation.operation_id, "APPLIED")
+        # Recheck every final path together before recording completion.
+        for entry in plan.entries:
+            with open_parent(root, project, plan.project_identity_hash, entry.path) as parent:
+                current = observe(parent.descriptor, parent.leaf)
+                if (current.digest, current.mode) != (
+                    entry.new_hash,
+                    plan.target_modes[entry.path],
+                ):
+                    raise ApplyOperationRejected("APPLY_FINAL_STATE_CHANGED")
+        final = inspect_apply(state, plan.source_run_id, project)
+        if (
+            final.project_identity_hash != plan.project_identity_hash
+            or final.source_evidence_hash != plan.source_evidence_hash
+            or any(e.status != "ALREADY_RESULT_AT_REVIEW" for e in final.entries)
+        ):
+            raise ApplyOperationRejected("APPLY_FINAL_STATE_CHANGED")
+        operations.finish(operation.operation_id, "APPLIED")
+    finally:
+        slots.close()
+
+
+def execute_apply(state: Path, operation_id: str) -> ApplyOperationView:
+    state = state.absolute()
+    if ".." in state.parts or not (state / "state.sqlite3").is_file():
+        raise ApplyOperationRejected("APPLY_CONTROL_STATE_UNAVAILABLE")
+    with operation_lock(state, operation_id):
+        store = SQLiteStore(state / "state.sqlite3")
+        operations = ApplyOperations(store)
+        try:
+            operation = operations.record(operation_id)
+            if operation.status == "APPLIED":
+                return operations.view(operation_id)
+            if operation.status == "APPLYING":
+                return operations.finish(
+                    operation_id, "APPLY_INCOMPLETE", "APPLY_CONTROLLER_EXITED"
+                )
+            if operation.status != "WAITING_APPROVAL":
+                raise ApplyOperationRejected("APPLY_OPERATION_REQUIRES_NEW_DECISION")
+            approval = operations.approval(operation)
+            store._approval_time(approval, operations.clock())
+            if approval.decision != "APPROVED":
+                raise ApprovalRejected(
+                    "WAITING_APPROVAL" if approval.decision == "PENDING" else "APPROVAL_DENIED"
+                )
+            if approval.consumed_at is not None:
+                raise ApprovalRejected("APPROVAL_ALREADY_CONSUMED")
+            atomic = AtomicRename()
+            if len(operation.plan.entries) > 100:
+                raise ApplyOperationRejected("APPLY_EXECUTION_FILE_LIMIT")
+            project = Path(operation.plan.project_root_ref)
+            with EvaluationDirectory(project) as directory:
+                assert directory.descriptor is not None
+                lock_project(directory.descriptor)
+                try:
+                    fresh = plan_from_review(
+                        inspect_apply(state, operation.plan.source_run_id, project), project
+                    )
+                    if fresh != operation.plan:
+                        raise ApplyOperationRejected("APPLY_PRECONDITION_CHANGED")
+                    _perform(state, operation, operations, directory.descriptor, atomic)
+                except Exception as exc:
+                    current = operations.record(operation_id)
+                    code = (
+                        str(exc)
+                        if isinstance(exc, ApplyOperationRejected)
+                        else "APPLY_IO_OR_CONTROL_FAILURE"
+                    )
+                    if current.status == "APPLYING":
+                        operations.finish(operation_id, "APPLY_INCOMPLETE", code)
+                    elif current.status == "WAITING_APPROVAL" and not isinstance(
+                        exc, ApprovalRejected
+                    ):
+                        operations.finish(operation_id, "CONFLICT", code)
+                    raise
+            return operations.view(operation_id)
+        finally:
+            store.close()
+
+
+def _read_view(state: Path, operation_id: str) -> ApplyOperationView:
+    store = SQLiteStore.read_only(state / "state.sqlite3")
+    try:
+        return ApplyOperations(store).view(operation_id)
+    finally:
+        store.close()
+
+
+async def apply_in_worker(state: Path, operation_id: str) -> ApplyOperationView:
+    state = await asyncio.to_thread(state.absolute)
+    if not await asyncio.to_thread((state / "state.sqlite3").is_file):
+        raise ApplyOperationRejected("APPLY_CONTROL_STATE_UNAVAILABLE")
+    if re.fullmatch(r"apply_[a-f0-9]{32}", operation_id) is None:
+        raise ApplyOperationRejected("APPLY_OPERATION_ID_INVALID")
+    try:
+        await asyncio.to_thread(_read_view, state, operation_id)
+    except KeyError:
+        raise ApplyOperationRejected("APPLY_OPERATION_NOT_FOUND") from None
+    try:
+        result = await BoundedProcess(sys.executable).call(
+            ["-I", "-m", "coding_harness.applying.execute", str(state), operation_id],
+            timeout_seconds=60,
+            limit=65536,
+        )
+    except BaseException:
+        # BoundedProcess has killed and reaped its child before this executes. Metadata only;
+        # a different active controller prevents settlement through the same operation lock.
+        try:
+            settle_after_exit(state, operation_id)
+        except Exception:
+            pass
+        raise
+    if result.returncode or result.truncated or result.stderr:
+        try:
+            await asyncio.to_thread(settle_after_exit, state, operation_id)
+        except Timeout:
+            raise ApplyOperationRejected("APPLY_OPERATION_CONTROLLER_ACTIVE") from None
+        view = await asyncio.to_thread(_read_view, state, operation_id)
+        if view.operation.status in {"APPLIED", "APPLY_INCOMPLETE", "CONFLICT"}:
+            return view
+        try:
+            payload = json.loads(result.stdout)
+            code = payload["error_code"]
+            if not isinstance(code, str) or re.fullmatch(r"[A-Z][A-Z0-9_]{0,127}", code) is None:
+                raise ValueError("Invalid code")
+        except (ValueError, KeyError, TypeError):
+            code = "APPLY_WORKER_UNAVAILABLE"
+        raise ApplyOperationRejected(code)
+    payload = json.loads(result.stdout)
+    view = await asyncio.to_thread(_read_view, state, operation_id)
+    if payload != {
+        "operation_id": operation_id,
+        "identity_hash": view.operation.identity_hash,
+        "status": view.status,
+    }:
+        raise ApplyOperationRejected("APPLY_WORKER_BINDING_MISMATCH")
+    return view
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("state_dir", type=Path)
+    parser.add_argument("operation_id")
+    args = parser.parse_args()
+    try:
+        view = execute_apply(args.state_dir, args.operation_id)
+        print(
+            json.dumps(
+                {
+                    "operation_id": args.operation_id,
+                    "identity_hash": view.operation.identity_hash,
+                    "status": view.status,
+                }
+            )
+        )
+        return 0
+    except (ApplyOperationRejected, ApprovalRejected) as exc:
+        code = str(exc)
+    except Timeout:
+        code = "APPLY_OPERATION_CONTROLLER_ACTIVE"
+    except Exception:
+        code = "APPLY_WORKER_UNAVAILABLE"
+    print(json.dumps({"error_code": code}))
+    return 7
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

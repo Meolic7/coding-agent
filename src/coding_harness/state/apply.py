@@ -2,11 +2,14 @@
 
 import json
 import re
+import sys
 from collections.abc import Callable
 from datetime import datetime
+from typing import Literal
 
 from coding_harness.contracts.apply_operation import (
     APPLY_POLICY,
+    ApplyFileProgress,
     ApplyOperation,
     ApplyOperationView,
     ApplyPlan,
@@ -118,7 +121,67 @@ class ApplyOperations:
             )
         ):
             raise ApplyOperationRejected("APPLY_OPERATION_AUDIT_MISMATCH")
-        self.approval(operation)
+        approval = self.approval(operation)
+        events = self.store.db.execute(
+            "SELECT seq, kind, data FROM apply_events WHERE operation_id=? ORDER BY seq",
+            (operation_id,),
+        ).fetchall()
+        starts = [e for e in events if e[1] == "operation.started"]
+        finishes = [e for e in events if e[1] == "operation.finished"]
+        if (
+            [e[0] for e in events] != list(range(1, len(events) + 1))
+            or len(starts) > 1
+            or len(finishes) > 1
+            or sum(e[1] == "operation.prepared" for e in events) != 1
+        ):
+            raise ApplyOperationRejected("APPLY_OPERATION_LIFECYCLE_INVALID")
+        finished = json.loads(finishes[0][2]) if finishes else None
+        expected = finished["status"] if finished else "APPLYING" if starts else "WAITING_APPROVAL"
+        if (
+            operation.status != expected
+            or finished
+            and finished["status"] not in {"APPLIED", "CONFLICT", "APPLY_INCOMPLETE"}
+            or operation.error_code != (finished.get("error_code") if finished else None)
+            or starts
+            and (
+                approval.consumed_at is None
+                or json.loads(starts[0][2]) != {"plan_hash": operation.plan.plan_hash}
+            )
+            or finishes
+            and finishes[0][0] != events[-1][0]
+            or finished
+            and (finished["status"] == "CONFLICT") == bool(starts)
+            or any(
+                e[1]
+                not in {
+                    "operation.prepared",
+                    "operation.started",
+                    "operation.finished",
+                    "file.intent",
+                    "file.completed",
+                }
+                for e in events
+            )
+        ):
+            raise ApplyOperationRejected("APPLY_OPERATION_LIFECYCLE_INVALID")
+        journal = self.journal(operation)
+        file_events = [e for e in events if e[1].startswith("file.")]
+        if file_events and (not starts or file_events[0][0] <= starts[0][0]):
+            raise ApplyOperationRejected("APPLY_OPERATION_LIFECYCLE_INVALID")
+        count = (
+            None
+            if operation.status == "APPLY_INCOMPLETE" or journal and journal[-1].state == "INTENT"
+            else sum(f.state == "APPLIED" for f in journal)
+        )
+        if (
+            operation.files_written != count
+            or operation.status == "APPLIED"
+            and (
+                len(journal) != len(operation.plan.entries)
+                or any(f.state == "INTENT" for f in journal)
+            )
+        ):
+            raise ApplyOperationRejected("APPLY_OPERATION_LIFECYCLE_INVALID")
         return operation
 
     def approval(self, operation: ApplyOperation) -> Approval:
@@ -140,12 +203,180 @@ class ApplyOperations:
             {
                 "operation": operation,
                 "approval": gate,
-                "status": {
+                "status": operation.status
+                if operation.status != "WAITING_APPROVAL"
+                else {
                     "WAITING_APPROVAL": "WAITING_APPROVAL",
                     "APPROVED": "APPROVED_NOT_APPLIED",
                     "DENIED": "DENIED_NOT_APPLIED",
                     "EXPIRED": "EXPIRED",
                     "CONSUMED": "CONSUMED_REQUIRES_ATTENTION",
                 }[gate.status],
+                "execution_available": sys.platform == "linux",
+                "files_written": operation.files_written,
+                "file_journal": self.journal(operation),
             }
         )
+
+    def _append(self, operation_id: str, kind: str, data: dict[str, object]) -> None:
+        seq = self.store.db.execute(
+            "SELECT COALESCE(MAX(seq), 0)+1 FROM apply_events WHERE operation_id=?",
+            (operation_id,),
+        ).fetchone()[0]
+        self.store.db.execute(
+            "INSERT INTO apply_events VALUES(?, ?, ?, ?)",
+            (operation_id, seq, kind, json.dumps(data, sort_keys=True)),
+        )
+
+    def _save(self, operation: ApplyOperation) -> None:
+        self.store.db.execute(
+            "UPDATE apply_operations SET data=? WHERE operation_id=?",
+            (operation.model_dump_json(), operation.operation_id),
+        )
+
+    def begin(self, operation_id: str) -> ApplyOperation:
+        with self.store.transaction():
+            operation = self.record(operation_id)
+            if operation.status != "WAITING_APPROVAL":
+                raise ApplyOperationRejected("APPLY_OPERATION_NOT_WAITING")
+            if (
+                source_evidence(
+                    self.store, operation.plan.source_run_id, operation.plan
+                ).evidence_hash
+                != operation.plan.source_evidence_hash
+            ):
+                raise ApplyOperationRejected("APPLY_SOURCE_CHANGED_BEFORE_EXECUTION")
+            self.store._consume_approval(operation.binding, self.clock())
+            updated = operation.model_copy(update={"status": "APPLYING"})
+            self._save(updated)
+            self._append(operation_id, "operation.started", {"plan_hash": operation.plan.plan_hash})
+            return updated
+
+    def journal(self, operation: ApplyOperation) -> list[ApplyFileProgress]:
+        result: list[ApplyFileProgress] = []
+        for kind, raw in self.store.db.execute(
+            "SELECT kind, data FROM apply_events WHERE operation_id=? "
+            "AND kind IN ('file.intent','file.completed') ORDER BY seq",
+            (operation.operation_id,),
+        ):
+            record = ApplyFileProgress.model_validate_json(raw)
+            if record.index >= len(operation.plan.entries):
+                raise ApplyOperationRejected("APPLY_JOURNAL_INVALID")
+            entry = operation.plan.entries[record.index]
+            if (
+                record.slot_path != operation.slot_path(record.index)
+                or record.state == "SKIPPED"
+                and record.slot_path is not None
+                or record.state == "APPLIED"
+                and record.slot_path is None
+            ):
+                raise ApplyOperationRejected("APPLY_JOURNAL_INVALID")
+            if (record.path, record.expected_hash, record.result_hash) != (
+                entry.path,
+                entry.current_hash,
+                entry.new_hash,
+            ):
+                raise ApplyOperationRejected("APPLY_JOURNAL_INVALID")
+            if kind == "file.intent":
+                if (
+                    record.index != len(result)
+                    or record.state != "INTENT"
+                    or result
+                    and result[-1].state == "INTENT"
+                ):
+                    raise ApplyOperationRejected("APPLY_JOURNAL_INVALID")
+                result.append(record)
+            elif (
+                not result
+                or record.index != len(result) - 1
+                or result[-1].state != "INTENT"
+                or record.state == "INTENT"
+                or record.model_copy(update={"state": "INTENT"}) != result[-1]
+            ):
+                raise ApplyOperationRejected("APPLY_JOURNAL_INVALID")
+            else:
+                result[-1] = record
+        return result
+
+    def file_intent(self, operation_id: str, record: ApplyFileProgress) -> None:
+        with self.store.transaction():
+            operation = self.record(operation_id)
+            previous = self.journal(operation)
+            if (
+                operation.status != "APPLYING"
+                or record.index != len(previous)
+                or previous
+                and previous[-1].state == "INTENT"
+            ):
+                raise ApplyOperationRejected("APPLY_FILE_INTENT_INVALID")
+            entry = operation.plan.entries[record.index]
+            if record.state != "INTENT" or (
+                record.path,
+                record.expected_hash,
+                record.result_hash,
+            ) != (entry.path, entry.current_hash, entry.new_hash):
+                raise ApplyOperationRejected("APPLY_FILE_INTENT_INVALID")
+            if record.slot_path != operation.slot_path(record.index):
+                raise ApplyOperationRejected("APPLY_FILE_INTENT_INVALID")
+            self._append(operation_id, "file.intent", record.model_dump(mode="json"))
+            self._save(operation.model_copy(update={"files_written": None}))
+
+    def file_completed(self, operation_id: str, state: Literal["APPLIED", "SKIPPED"]) -> None:
+        if state not in {"APPLIED", "SKIPPED"}:
+            raise ApplyOperationRejected("APPLY_FILE_RESULT_INVALID")
+        with self.store.transaction():
+            operation = self.record(operation_id)
+            journal = self.journal(operation)
+            if operation.status != "APPLYING" or not journal or journal[-1].state != "INTENT":
+                raise ApplyOperationRejected("APPLY_FILE_RESULT_INVALID")
+            record = journal[-1].model_copy(update={"state": state})
+            if (state == "SKIPPED") != (record.slot_path is None):
+                raise ApplyOperationRejected("APPLY_FILE_RESULT_INVALID")
+            self._append(operation_id, "file.completed", record.model_dump(mode="json"))
+            self._save(
+                operation.model_copy(
+                    update={
+                        "files_written": sum(f.state == "APPLIED" for f in journal)
+                        + (state == "APPLIED")
+                    }
+                )
+            )
+
+    def finish(
+        self,
+        operation_id: str,
+        status: Literal["APPLIED", "CONFLICT", "APPLY_INCOMPLETE"],
+        code: str | None = None,
+    ) -> ApplyOperationView:
+        with self.store.transaction():
+            operation = self.record(operation_id)
+            if (
+                status == "CONFLICT"
+                and operation.status != "WAITING_APPROVAL"
+                or status != "CONFLICT"
+                and operation.status != "APPLYING"
+            ):
+                raise ApplyOperationRejected("APPLY_FINISH_INVALID")
+            journal = self.journal(operation)
+            if status == "APPLIED" and (
+                len(journal) != len(operation.plan.entries)
+                or any(f.state == "INTENT" for f in journal)
+            ):
+                raise ApplyOperationRejected("APPLY_RESULT_INCOMPLETE")
+            updated = operation.model_copy(
+                update={
+                    "status": status,
+                    "error_code": code,
+                    "files_written": None
+                    if status == "APPLY_INCOMPLETE"
+                    else operation.files_written,
+                }
+            )
+            self._save(updated)
+            self._append(operation_id, "operation.finished", {"status": status, "error_code": code})
+            self.store._event(
+                operation.plan.source_run_id,
+                "apply.finished",
+                {"operation_id": operation_id, "status": status, "error_code": code},
+            )
+            return self.view(operation_id)

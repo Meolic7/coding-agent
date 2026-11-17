@@ -1,7 +1,7 @@
-# 回写前审查与审批准备（M5 部分实现）
+# 审查、审批与 Linux 回写（M5 部分实现）
 
-当前提供 POSIX 的 review-apply，以及独立 ApplyOperation/审批准备与查询。实际 apply 写入、
-备份/逐文件日志及部分应用恢复尚未实现；Windows 文件读取适配和端到端验收保持待验证。
+当前提供 POSIX 的只读审查/方案准备，以及 Linux 上显式审批后的普通文本回写、实际旧版本
+保留和逐文件日志。部分应用的显式恢复/回滚、备份清理及 Windows 安全适配仍待实现。
 
 ```sh
 harness --state-dir /CONTROL review-apply RUN_ID --project /ORIGINAL/PROJECT --json
@@ -49,7 +49,7 @@ apply_authorized=false、files_written=0、verification=NOT_GRADED。
 
 这不是锁定整个项目后得到的一致性文件快照，consistent_project_snapshot_claimed=false；
 不证明当前 Docker 资源生命周期、独立测试成绩或文件此后未变化。结果仅供审阅，不能直接
-作为未来写入授权。后续实际 apply 必须再次核对候选、审批和当前文件，不能据旧审查覆盖编辑。
+作为写入授权。实际 apply 再次核对候选、审批和当前文件，不据旧审查覆盖编辑。
 
 退出 0 仅表示审查完成（含 NO_CHANGES）；冲突/来源拒绝退出 7，run 参数错误退出 2，
 缺安全平台能力退出 4，用户中断退出 130；中断这里只确认读取工作进程结束，没有任务执行。
@@ -79,12 +79,57 @@ plan_hash、原文件观察 hash、project_id、host-apply-v1 策略和 posix-te
 
 approve 只改变审批记录。查询会显示 WAITING_APPROVAL、APPROVED_NOT_APPLIED、
 DENIED_NOT_APPLIED、EXPIRED 或 CONSUMED_REQUIRES_ATTENTION；批准记录不会被本阶段消费。
-operation 的持久状态目前仍为 WAITING_APPROVAL，当前审批阶段由 view.status 呈现；
-execution_available=false、files_written=0。实际执行器及 APPLYING/APPLIED/部分写入状态
-迁移仍待实现。查询或批准成功不表示文件已经应用，未来执行须持项目锁重新核对所有绑定。
+操作执行前的持久状态为 WAITING_APPROVAL，当前审批阶段由 view.status 呈现。Linux 上
+execution_available=true 表示实现存在，实际执行仍需通过审批、平台和全部当前文件检查。
+查询或批准成功不表示文件已经应用。
 
 准备阶段会事务升级数据库至 schema 6，新增 apply_operations/apply_events，旧 Run JSON
 不改写；未知版本与缺失迁移链拒绝。既有试验登记和只读报告兼容 5/6 或 3–6 的相应功能。
+
+## 显式执行
+
+```sh
+harness --state-dir /CONTROL apply APPLY_OPERATION_ID --json
+```
+
+这里使用独立 apply_ 操作 ID，避免同一来源 run 存在多个方案时隐式选择“最新”审批。
+只支持 Linux 的 renameat2 原子 exchange/no-replace，不提供普通覆盖回退；Windows 或
+缺原语的环境拒绝。每操作最多 100 个变更，父目录须已存在；更新/删除文件须归当前 UID/
+默认有效 GID，带 ACL/xattr、特殊权限、链接和未知类型时拒绝，不静默丢掉元数据。
+
+控制器取得独立操作锁和项目根目录的 advisory flock，后者可协调不同状态目录指向同一
+项目 inode 的本产品写入器。重新验证完整来源、原项目根身份、所有文件内容和普通权限；
+不匹配则 CONFLICT，审批不消费、原文件不写入。项目锁不能阻止普通编辑器写入，所以
+每个文件和最终整体都会再次核对；这不是全项目原子事务。
+
+审批在开始时检查期限和完整绑定，与 APPLYING/operation.started 在同一 SQL 事务内
+消费一次。每文件先提交 file.intent，再创建有界临时内容并 fsync；每步不在 SQL 写事务内
+等待文件 I/O。创建使用 no-replace，更新使用原子 exchange，删除移动实际原文件到保留槽。
+原内容和目标内容仍是 hash 绑定的字节，不解析 patch、不触发 Git hook、不执行目标代码。
+
+实际被替换的 inode 保留于该文件父目录的 `.harness/APPLY_OPERATION_ID/NNNN.original`，
+目录为当前用户所有、0700、同文件系统，已有同名操作目录不复用。此保留目录也用于临时
+交换；创建成功后其槽可能已不存在。路径对模型工具和后续项目导入均被 `.harness` 规则
+排除；不把备份放入模型上下文，不自动删除。旧 inode 可保留尚未关闭的外部文件句柄所写
+入的后续内容，因此不能假定它始终等于原冻结 hash，清理/恢复前须重新核对。
+
+交换后检查实际旧版本；遇到迟到编辑时，仅在当前路径仍为已安装候选时尝试原子恢复原
+版本，否则保留双方内容并停止。任何这种竞争均不记为成功。父目录或链接被替换时，固定
+descriptor 不跟随新的链接；可能已作用于原目录对象的部分变更和备份保留，进入未完成
+状态。日志中的保留路径是历史位置，父目录移动后不能盲目跟随该字符串读取或恢复。
+
+逐文件结果与计数同事务提交，末尾重新核对全部目标及来源后才记录 APPLIED。已完成操作
+的重复 apply 只返回原结果，不重新写入后来被用户编辑的文件；APPLIED 是完成时观察，
+不保证项目今后不变，也不表示独立测试通过。来源 run 的终态与模型账本保持不变。
+
+file.intent 未有结果或操作中断时 files_written=null，保留 INTENT/已确认文件日志，不把
+未知写入数量当零。固定 -I 工作进程具有 60 秒期限和 64 KiB 控制响应上限；退出/被回收后
+仅在操作锁空闲时将 APPLYING 标为 APPLY_INCOMPLETE，不继续文件操作。崩溃后再次 apply
+同样先标记未完成；CONFLICT/APPLY_INCOMPLETE 都拒绝普通重跑，不自动回滚、重放或清理。
+明确的恢复决策与回滚入口仍待后续实现，当前使用 inspect-apply 和保留材料人工核对。
+
+apply 退出 0 代表持久 APPLIED，3 待审批，4 平台不支持，6 为控制者活动/中断/未完成，
+7 为冲突/拒绝，2 为无效操作 ID。Ctrl+C 不声明整个多文件应用已取消或未产生副作用。
 
 ## 验证边界
 
@@ -92,3 +137,6 @@ execution_available=false、files_written=0。实际执行器及 APPLYING/APPLIE
 目标模块。覆盖原字节与 SQL 不变、冲突、已为结果、链接/特殊文件、二进制、模式变化、
 大小写、读取期间替换、来源损坏/未决状态、进程超时/输出边界和取消。
 真实 Docker 导出再审查的用例单独选择；预检受阻时不把上述离线结果当作真实导出或回写成功。
+Linux 回写测试实际执行临时文件的创建/交换/删除，以及真实可信子进程在文件变更后、结果
+事务前 os._exit 的窗口；来源 SQL 为合成数据。它验证宿主字节/日志行为，不替代真实 Docker
+来源的完整链路、Windows 或目标代码测试。

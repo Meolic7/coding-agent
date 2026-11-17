@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from coding_harness import __version__
+from coding_harness.applying.execute import apply_in_worker
 from coding_harness.applying.prepare import prepare_apply
 from coding_harness.applying.project import ApplyReviewRejected
 from coding_harness.applying.review import review_in_worker
@@ -1178,6 +1179,52 @@ def resume(
     finally:
         if store is not None:
             store.close()
+
+
+@app.command(name="apply")
+def apply_command(
+    ctx: typer.Context,
+    operation_id: str,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Execute one explicitly approved immutable host apply operation; never runs project code."""
+    settings = options(ctx)
+    if not (settings.state_dir / "state.sqlite3").is_file():
+        output(
+            {"status": "INVALID_INPUT", "error_code": "APPLY_OPERATION_NOT_FOUND"}, as_json=as_json
+        )
+        raise typer.Exit(2)
+    try:
+        view = asyncio.run(apply_in_worker(settings.state_dir, operation_id))
+        output(view.model_dump(mode="json"), as_json=as_json)
+        if view.status != "APPLIED":
+            raise typer.Exit(6 if view.status in {"APPLYING", "APPLY_INCOMPLETE"} else 7)
+    except (ApplyOperationRejected, ApprovalRejected) as exc:
+        code = str(exc)
+        output({"status": "APPLY_REJECTED", "error_code": code}, as_json=as_json)
+        raise typer.Exit(
+            3
+            if code == "WAITING_APPROVAL"
+            else 4
+            if code.endswith("UNSUPPORTED")
+            else 6
+            if code.endswith("ACTIVE")
+            else 2
+            if code in {"APPLY_OPERATION_ID_INVALID", "APPLY_OPERATION_NOT_FOUND"}
+            else 7
+        ) from None
+    except KeyboardInterrupt:
+        output(
+            {"status": "APPLY_INTERRUPTED_RECOVERY_REQUIRED", "files_written": None},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    except (OSError, sqlite3.Error, ValueError, KeyError):
+        output(
+            {"status": "APPLY_RECOVERY_REQUIRED", "error_code": "CONTROL_STATE_UNAVAILABLE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
 
 
 @app.command(name="prepare-apply")

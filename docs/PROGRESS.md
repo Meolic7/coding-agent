@@ -9,7 +9,7 @@
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、观察绑定的放弃决定、工具 ASK、Docker 范围指纹、写审批与 CLI 续接；重新规划/检查点决策待补齐 | 离线恢复/放弃/审批/取消/指纹/续接 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、显式脚本批次和只读汇总；实时模型批次待补齐 | 离线协议/评分/报告/登记/脚本编排 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、确定性证据压缩及来源核对、命令记忆/失效管理及预算内引用；语义模型摘要/其他记忆类型待实现 | 离线视图/证据/记忆/引用 PASS；真实质量/成本影响 NOT_RUN |
-| M5 Windows/apply | PARTIAL：POSIX 只读审查、独立回写方案/审批准备与查询；实际回写和 Windows 适配待实现 | 离线来源/文件/方案/审批核对 PASS；真实导出后准备、回写及 Windows NOT_RUN |
+| M5 Windows/apply | PARTIAL：POSIX 审查/方案审批，Linux 原子回写/实际旧版本保留/日志；恢复/回滚/清理及 Windows 适配待实现 | Linux 临时文件/真实进程故障窗口 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
 
 ## 已实现
 
@@ -63,7 +63,7 @@ wheel hash 见 [image-build.json](../docker/image-build.json)。
 控制的环境补真实 Docker F01/F04、超时、输出和隔离验收。无需因这一已知阻塞迁移整个开发。
 
 M3 的实时入口预算、独立 grader、十项夹具、来源绑定、本地登记/分配、脚本批次与只读报告已实现，后续补实时模型编排；
-未知执行后的重新规划/检查点决策、M4 模型摘要/其他记忆类型及检索策略、M5 实际回写/Windows 适配仍待实现。
+未知执行后的重新规划/检查点决策、M4 模型摘要/其他记忆类型及检索策略、M5 回写恢复/清理/Windows 适配仍待实现。
 Windows 离线 CI 仅已配置，完整 Windows/Docker Desktop 保持 NOT_RUN_PLATFORM。
 数据库当前 schema=6，事务升级既有 schema=1/2/3/4/5；未知版本或缺失迁移链拒绝打开。
 
@@ -694,3 +694,43 @@ wheel/requirements hash 已核对并更新 [image-build.json](../docker/image-bu
 PID/CPU 限制仍缺失。真实导出→审查→准备/批准用例已扩展，显式选择 **1 failed at preflight**、
 退出 1，未创建任务/执行写入，主体 NOT_RUN_BLOCKED_PREFLIGHT。实际回写、Windows 与
 付费模型未运行，没有付费调用或 GitHub 推送。完整流程和边界见 [APPLY](APPLY.md)。
+
+## M5：显式审批后的 Linux 原子回写、实际旧版本与故障日志
+
+新增 `apply APPLY_OPERATION_ID` 和固定可信 -I 执行进程；按独立操作选择批准，不按来源 run
+隐式挑选方案。持操作锁与项目根 inode flock 重验来源、全部当前文件/普通权限，再将批准
+消费和 APPLYING 同事务提交。每步先保存 file.intent，再有界准备/校验/fsync 内容，使用
+Linux renameat2 no-replace 创建、exchange 更新、保留式移动删除；没有普通覆盖或宿主
+项目代码执行回退。父目录须已存在、每操作最多 100 变更，仅支持当前 UID/默认有效 GID、
+无 xattr/ACL/特殊权限的普通文本；不静默改变未支持的元数据。
+
+实际被替换 inode 保留在父目录的私有 .harness/操作 ID/序号.original 中，模型工具和后续
+导入继续排除该路径。保留版本不会自动清理，尚有编辑句柄的 inode 也能保留后续写入。
+交换后的实际旧内容、每个新结果、父/根身份和最终整体再次核对；迟到编辑、路径竞争或
+中断不会记为 APPLIED。多文件非事务，部分效果与历史槽位保留，需重新验证才能恢复。
+
+逐文件结果和计数同事务记录，未决 INTENT 或中断的 files_written=null，不把未知当零。
+工作进程期限 60 秒、控制响应 64 KiB；退出回收后仅在操作锁空闲时记录 APPLY_INCOMPLETE，
+不继续文件操作。真实写入后、结果事务前崩溃也不盲目重跑。已完成操作重复 apply 只返回
+原结果，不覆盖后来的用户编辑；APPLIED 是当时文件观察，非独立评分或持续一致性证明。
+明确恢复/回滚、操作取消及备份清理入口和 Windows 写入仍待后续；M5 保持部分实现。
+
+状态/日志继续使用 schema 6，身份 hash 排除可变生命周期字段，旧待审批 JSON 兼容。
+读取时验证完整生命周期序号、批准消费、意图/结果、计数及来源路径，拒绝孤立成功声明或
+日志替换。来源 run 的终态、消息/attempt、模型预算与费用不改写；host_apply 不进入模型
+工具 schema，Docker 目标执行边界保持原样。
+
+新增 **42 项**检查，完整 **948 passed / 16 deselected**，Linux 无 skip；Ruff/格式与
+mypy（89 源文件）通过。实际临时文件覆盖创建/更新/删除、保留版本、重复完成不覆盖用户
+编辑、无批准/拒绝/过期不写、scope/内容/权限/根变化、原子窗口前后编辑、父链接替换、
+私有目录/所有权/真实 xattr 拒绝、锁竞争、容量与 SQL 故障。真实可信子进程在文件已改变、
+结果未提交时 os._exit(91)，重开后保留 INTENT/旧内容且禁止重放；超时/取消后的元数据
+协调也保留未知结果。来源记录为合成数据，未执行目标模块，不冒充真实 Docker 来源。
+
+wheel/sdist、仓库外安装和 apply help 通过；确认加载 site-packages 后，执行 42、准备 20、
+审查 47 项共 **109 passed**。镜像真实重建，实际 ID 与 wheel/requirements hash 已核对并
+更新 [image-build.json](../docker/image-build.json)，附件原文 SHA-256 不变。已安装 doctor
+退出 4；镜像 AVAILABLE/protocol=1/fingerprint=1，但仍缺内存/PID/CPU 限制。真实 Docker
+导出→审查→审批→冲突拒绝/新方案实际回写用例已扩展，显式选择 **1 failed at preflight**、
+退出 1，尚未创建任务项目/执行回写；主体 NOT_RUN_BLOCKED_PREFLIGHT。真实 Docker 来源
+完整链路、Windows 和付费模型未运行，没有付费调用或 GitHub 推送。详见 [APPLY](APPLY.md)。

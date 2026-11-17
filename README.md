@@ -54,11 +54,12 @@ uv run harness --state-dir /tmp/harness-f01-state run \
 退出码：0 完成、2 参数错误、4 环境受阻、5 预算停止、6 待协调/需恢复、
 7 模型/协议或任务准备失败、130 已确认取消。
 
-`resume` 已开放保守协调入口，支持 abandon、cancel 与审批记录查询/决定；apply、cleanup 尚未开放。
+`resume` 已开放保守协调入口，支持 abandon、cancel 与审批记录查询/决定；cleanup 尚未开放。
 POSIX 上可显式运行 `review-apply RUN_ID --project /ORIGINAL/PROJECT --json`，只核对冻结改动
 与当前文件并报告冲突，不授予写入权限，见 [APPLY](docs/APPLY.md)。
 `prepare-apply` 可保存独立方案和待审批请求，`inspect-apply` 查询其记录；批准后仍显示
-APPROVED_NOT_APPLIED，实际回写执行器待实现。
+APPROVED_NOT_APPLIED。Linux 上可显式 `apply APPLY_OPERATION_ID --json` 执行已批准方案，
+保留实际旧版本及逐文件日志；冲突/中断保持未完成状态，详见 [APPLY](docs/APPLY.md)。
 项目记忆支持显式登记成功测试命令、查看、文件检查、禁用和删除，见 [MEMORY](docs/MEMORY.md)。
 禁止盲目重放未完成 run。eval 提供只读产物检查与严格 Docker 夹具验证，
 见 [EVALUATION](docs/EVALUATION.md)。
@@ -143,7 +144,7 @@ uv run harness --state-dir PATH continue RUN_ID --json
 先暂停审批；可使用 [示例配置](examples/ask-writes.toml)，配合 run 的实际 `--image`。
 approve 只记录决定，continue 才重验指纹并续接原任务卷、模型配置及预算，不重新导入原项目。
 该生产入口已通过离线替身验证，真实 Docker 续接和真实 apply 仍待验收。现有 schema 1 状态会事务升级到
-schema 5，包含审批表、模型预算账本、项目记忆及试验登记。详见 [APPROVALS](docs/APPROVALS.md)。
+schema 6，包含审批、模型预算账本、项目记忆、试验登记及独立回写操作。详见 [APPROVALS](docs/APPROVALS.md)。
 
 ## 开发验证
 
