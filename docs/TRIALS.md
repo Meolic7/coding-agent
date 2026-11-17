@@ -1,7 +1,8 @@
 # 本地试验登记与显式运行
 
 登记先固定分母与配置，再为每个槽位创建新的 Agent/grader run。全部命令只操作选定的本地
-控制状态；没有自动批量调度、付费调用、推送或外部发布。真实 Docker 与模型成绩仍须实际验收。
+控制状态；没有付费调用、推送或外部发布。显式脚本批次见 [BATCHES](BATCHES.md)，
+实时模型批量调度仍待实现。真实 Docker 与模型成绩仍须实际验收。
 
 ```sh
 harness --state-dir /CONTROL eval register \

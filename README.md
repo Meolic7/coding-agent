@@ -154,6 +154,8 @@ uv run python scripts/check_docker.py --required --image sha256:ACTUAL_IMAGE_ID
 原始消息保留，最小视图超限时在模型请求前停止；结构化模型摘要仍待实现。
 项目记忆当前仅显式管理，不自动注入模型或执行其中命令。
 已有试验可按明确计划生成只读汇总，包含缺失项、失败费用和未知用量，见
-[REPORTING](docs/REPORTING.md)。该入口不启动模型或容器，自动 trial 调度仍待实现。
+[REPORTING](docs/REPORTING.md)。该报告入口不启动模型或容器。
 新试验可先登记固定计划，再显式分配独立 Agent/grader run；重复项和失败不会被替换，见
 [TRIALS](docs/TRIALS.md)。登记、查询和登记报告也不启动模型或容器。
+显式脚本批次可用 eval inspect-batch/run-scripted 完成校验、逐项运行及独立评分，见
+[BATCHES](docs/BATCHES.md)。它不读取模型凭据或转为实时模型调用，中断和审批等待会停止后续调度。

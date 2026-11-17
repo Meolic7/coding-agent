@@ -1,4 +1,5 @@
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -245,6 +246,7 @@ def build_docker_run(
     *,
     client: DockerTransport | None = None,
     trial: TrialReference | None = None,
+    on_created: Callable[[str], None] | None = None,
 ) -> tuple[Application, Run, DockerWorkspace]:
     # A second immutable plan validation protects non-CLI callers from bypassing preflight.
     validate_run_preflight(config, report)
@@ -258,6 +260,8 @@ def build_docker_run(
         report,
         trial,
     )
+    if on_created is not None:
+        on_created(run.run_id)
     artifacts = LocalArtifacts(state_dir, run.run_id)
     script_path = artifacts.root.parent / "run-script.json"
     with script_path.open("x", encoding="utf-8", newline="\n") as stream:

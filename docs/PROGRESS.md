@@ -7,7 +7,7 @@
 | M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，未实测 |
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、工具 ASK API、Docker 范围指纹、显式写审批与 CLI 续接；未知执行的恢复决策待补齐 | 离线恢复/审批/取消/指纹/续接 PASS；真实验收受环境阻塞 |
-| M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地计划登记、独立 trial 分配和只读汇总；自动批量编排待补齐 | 离线协议/评分/报告/登记 PASS；真实服务/评分与 Windows NOT_RUN |
+| M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、显式脚本批次和只读汇总；实时模型批次待补齐 | 离线协议/评分/报告/登记/脚本编排 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、视图审计、显式命令记忆及失效管理；模型摘要/记忆检索待实现 | 离线视图/记忆 PASS；真实质量/成本影响 NOT_RUN |
 | M5 Windows/apply | NOT_STARTED | NOT_RUN |
 
@@ -62,7 +62,7 @@ wheel hash 见 [image-build.json](../docker/image-build.json)。
 继续 M2 的未知执行后明确决策及故障窗口验收。M1 在支持 cgroup 内存/CPU/PID
 控制的环境补真实 Docker F01/F04、超时、输出和隔离验收。无需因这一已知阻塞迁移整个开发。
 
-M3 的实时入口预算、独立 grader、十项夹具、来源绑定、本地登记/分配与只读报告已实现，后续补自动批量编排；
+M3 的实时入口预算、独立 grader、十项夹具、来源绑定、本地登记/分配、脚本批次与只读报告已实现，后续补实时模型编排；
 未知执行的恢复决策、M4 模型摘要/记忆检索、M5 Windows/apply 仍待实现。
 Windows 离线 CI 仅已配置，完整 Windows/Docker Desktop 保持 NOT_RUN_PLATFORM。
 数据库当前 schema=5，事务升级既有 schema=1/2/3/4；未知版本或缺失迁移链拒绝打开。
@@ -503,3 +503,36 @@ wheel/sdist 与执行镜像重建通过；从 /tmp 确认独立环境加载 site
 选择 **1 failed at preflight**，退出 1，尚未创建控制状态或分配试验；已安装 CLI 实际 doctor
 退出 4，仍缺内存/PID/CPU 限制。真实 Docker/Windows/付费模型保持 NOT_RUN，未推送 GitHub。
 使用方式及可信范围见 [TRIALS](TRIALS.md)。
+
+## M3：显式脚本批次、独立评分与保守续调度
+
+新增有界 ScriptedBatch/ScriptedTrialInput、inspect-batch/run-scripted 和顺序批次控制器。
+输入必须覆盖原登记全部槽位，先整体匹配配置/脚本/任务/预算/策略及原始 fixture 清单，再
+检查全部 Agent/grader 沙箱和实际镜像；任一预检阻塞都在分配第一个运行前返回。
+输入读取拒绝链接、重复 JSON 字段、未知 provider/版本、超限或固定值变化；检查入口完全
+只读，不访问 Docker 或模型环境引用。执行入口只使用 ScriptedModel，不转为实时模型。
+
+持按 plan ID 生成的批次锁再次核对登记和绑定，原组装器/统一网关仍负责新 run 的独立
+session/任务卷、基线、预算和导出；独立 grader 另建会话/卷。新 Agent 记录批次 manifest
+与登记 record hash，输出本次分配的明确 IDs。来源 run 锁与全 run 容器 inventory、已有
+RPC/执行/导出记录一起阻止对未确认执行评分。评分失败保留并继续后续独立槽位，不做 best-of。
+
+再次显式调用只分配未分配的角色，已完成 Agent 可只补新 grader，已有 grader 不重跑。
+CREATED/RUNNING/RECOVERY_REQUIRED、未知容器/清理、取消或审批等待会停止后续调度。
+批准不自动 continue，分配后文件失败也不重置槽位；仍按原取消/协调/审批入口处理。
+批次 disposition 与全登记报告分列，FINISHED 仍可能退出 7；报告保留全部分母、失败与
+未知费用。SQL 继续 schema 5，不新增能覆盖登记事实的“成功批次”表。实时模型批次仍待实现。
+
+新增 **33 项**离线验证；完整 **755 passed / 13 deselected**，Linux 无 skip。Ruff/格式及
+mypy（73 源文件）通过。覆盖完整批次与评分失败、独立会话/输入、重复调用不重放、已完成
+来源只补 grader、完整输入先验证、版本/链接/重复字段/限额、Agent/grader 预检、实际镜像
+冲突、旧未完运行、审批决定不执行、锁冲突、分配后文件失败、容器创建不确定和遗留容器，
+以及配置含模型字段时仍不解析凭据。测试均为 fake Docker/XML 和脚本，不执行目标代码。
+
+wheel/sdist 与执行镜像重建通过；仓库外 /tmp 的独立安装环境新增 33 项全部通过。
+最终 wheel 的 73 个 Python 文件与安装环境逐字匹配，新 image ID 与 wheel/依赖 hash 已
+核对到 image-build.json，附件开发规范 SHA-256 不变。新增真实 Docker 批次验收，显式
+选择 **1 failed at preflight**，退出 1，尚未创建控制状态、分配试验或执行任务。
+已安装 CLI 实际 doctor 退出 4，镜像 AVAILABLE/protocol=1/fingerprint=1；内存/PID/CPU
+限制仍缺失。真实 Docker/Windows/付费模型继续 NOT_RUN，没有推送 GitHub。
+格式、操作与边界见 [BATCHES](BATCHES.md)。

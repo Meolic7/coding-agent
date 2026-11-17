@@ -36,6 +36,13 @@ from coding_harness.contracts.errors import (
 from coding_harness.contracts.evaluation import FixtureValidation
 from coding_harness.contracts.registry import TrialReference
 from coding_harness.contracts.types import Budget, RunStatus, content_hash, utc_now
+from coding_harness.evaluation.batch import (
+    BatchRejected,
+    ScriptedBatchRunner,
+    inspect_batch,
+    load_batch,
+    prepare_batch,
+)
 from coding_harness.evaluation.candidates import CandidateRejected
 from coding_harness.evaluation.catalog import inspect_suite, load_fixture
 from coding_harness.evaluation.docker_grader import DockerGrader
@@ -345,6 +352,80 @@ def register_evaluation_command(
     finally:
         if store is not None:
             store.close()
+
+
+def _scripted_batch_command(
+    ctx: typer.Context,
+    registered_plan: str,
+    inputs_dir: Path,
+    fixtures: Path,
+    as_json: bool,
+    *,
+    execute: bool,
+) -> None:
+    runner: ScriptedBatchRunner | None = None
+    try:
+        definition = load_batch(inputs_dir)
+        if definition.plan_id != registered_plan:
+            raise BatchRejected("BATCH_PLAN_SELECTION_MISMATCH")
+        prepared = prepare_batch(definition, fixtures, options(ctx).state_dir)
+        if not execute:
+            output(inspect_batch(prepared), as_json=as_json)
+            return
+        runner = ScriptedBatchRunner(prepared)
+        result = asyncio.run(runner.run())
+        output(result.model_dump(mode="json"), as_json=as_json)
+        raise typer.Exit(
+            4
+            if result.status == "BLOCKED_ENVIRONMENT"
+            else 8
+            if result.status == "WAITING_APPROVAL"
+            else 6
+            if result.status == "ATTENTION"
+            else 0
+            if result.report.summary.passed == result.report.summary.planned
+            else 7
+        )
+    except KeyboardInterrupt:
+        interrupted_controller(as_json, runner.active_run_id if runner else None)
+    except (BatchRejected, CandidateRejected, RegistryRejected) as exc:
+        output({"status": "INVALID_BATCH_INPUT", "error_code": str(exc)}, as_json=as_json)
+        raise typer.Exit(2) from None
+    except Timeout:
+        output(
+            {"status": "BATCH_CONTROLLER_BUSY", "error_code": "BATCH_LOCK_BUSY"}, as_json=as_json
+        )
+        raise typer.Exit(6) from None
+    except (sqlite3.Error, OSError, ValueError, KeyError):
+        output(
+            {"status": "BATCH_UNAVAILABLE", "error_code": "BATCH_CONTROL_UNAVAILABLE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+
+
+@eval_app.command(name="inspect-batch")
+def inspect_batch_command(
+    ctx: typer.Context,
+    registered_plan: Annotated[str, typer.Option(help="Immutable local plan ID.")],
+    inputs_dir: Annotated[Path, typer.Option(help="Trusted directory containing inputs.json.")],
+    fixtures: Annotated[Path, typer.Option(help="Trusted local10 fixture directory.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Validate every scripted input without Docker probes, credentials or state writes."""
+    _scripted_batch_command(ctx, registered_plan, inputs_dir, fixtures, as_json, execute=False)
+
+
+@eval_app.command(name="run-scripted")
+def run_scripted_batch_command(
+    ctx: typer.Context,
+    registered_plan: Annotated[str, typer.Option(help="Immutable local plan ID.")],
+    inputs_dir: Annotated[Path, typer.Option(help="Trusted directory containing inputs.json.")],
+    fixtures: Annotated[Path, typer.Option(help="Trusted local10 fixture directory.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Run unallocated scripted trials and independent grading; never calls a live model."""
+    _scripted_batch_command(ctx, registered_plan, inputs_dir, fixtures, as_json, execute=True)
 
 
 @eval_app.command(name="trials")
