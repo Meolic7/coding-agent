@@ -4,6 +4,7 @@ import os
 import re
 import sqlite3
 import unicodedata
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal, Never
@@ -32,6 +33,7 @@ from coding_harness.bootstrap import (
     DemoScenario,
     build_approval_continuation,
     build_cancellation,
+    build_checkpoint_run,
     build_demo,
     build_docker_run,
     build_live_run,
@@ -40,6 +42,7 @@ from coding_harness.bootstrap import (
     validate_run_preflight,
 )
 from coding_harness.config import Config, load_config
+from coding_harness.contracts.checkpoint import CheckpointRejected, CheckpointRestart
 from coding_harness.contracts.errors import (
     ApprovalRejected,
     ExecutionUncertain,
@@ -49,7 +52,7 @@ from coding_harness.contracts.errors import (
 from coding_harness.contracts.evaluation import FixtureValidation
 from coding_harness.contracts.recovery import RecoveryDecisionRejected, observation_hash
 from coding_harness.contracts.registry import TrialReference
-from coding_harness.contracts.types import Budget, RunStatus, content_hash, utc_now
+from coding_harness.contracts.types import Budget, Run, RunStatus, content_hash, utc_now
 from coding_harness.evaluation.batch import (
     BatchRejected,
     ScriptedBatchRunner,
@@ -75,10 +78,13 @@ from coding_harness.memory.service import ProjectMemories
 from coding_harness.memory.sources import MemoryRejected
 from coding_harness.models.scripts import load_script
 from coding_harness.policy.approvals import ApprovalService
+from coding_harness.runtime.checkpoints import inspect_checkpoint
 from coding_harness.runtime.docker_plan import SandboxUnavailable
 from coding_harness.runtime.doctor import DockerReport, doctor
 from coding_harness.runtime.run_setup import SetupRejected, load_setup
 from coding_harness.state.apply import ApplyOperationRejected, ApplyOperations
+from coding_harness.state.checkpoints import Checkpoints
+from coding_harness.state.locks import run_lock
 from coding_harness.state.rollback import RollbackOperations, RollbackRejected
 from coding_harness.state.sqlite import SQLiteStore
 from coding_harness.state.trials import RegistryRejected, TrialRegistry
@@ -1268,6 +1274,219 @@ def resume(
     except (sqlite3.Error, OSError, ValueError):
         output(
             {"status": "RECOVERY_REQUIRED", "error_code": "CONTROL_STATE_UNAVAILABLE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    finally:
+        if store is not None:
+            store.close()
+
+
+@app.command(name="inspect-checkpoint")
+def inspect_checkpoint_command(
+    ctx: typer.Context,
+    run_id: str,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Verify a recovered run's original snapshot or show its allocated successor."""
+    state_dir = options(ctx).state_dir
+    try:
+        if re.fullmatch(r"run_[a-f0-9]{32}", run_id) is None:
+            raise CheckpointRejected("CHECKPOINT_RUN_ID_INVALID")
+        database = state_dir / "state.sqlite3"
+        if not database.is_file():
+            raise CheckpointRejected("RUN_NOT_FOUND")
+        with closing(SQLiteStore.read_only(database)) as reader:
+            existing = Checkpoints(reader).restart(run_id)
+        if existing is not None:
+            record, child = existing
+            output(
+                {
+                    "status": "CHECKPOINT_ALREADY_ALLOCATED",
+                    "restart": record.model_dump(mode="json"),
+                    "run": child.model_dump(mode="json"),
+                },
+                as_json=as_json,
+            )
+            return
+        checkpoint = asyncio.run(inspect_checkpoint(state_dir, run_id))
+        output(
+            {
+                "status": "CHECKPOINT_VERIFIED",
+                "checkpoint": checkpoint.model_dump(mode="json"),
+                "checkpoint_hash": checkpoint.checkpoint_hash,
+            },
+            as_json=as_json,
+        )
+    except KeyError:
+        output({"status": "INVALID_INPUT", "error_code": "RUN_NOT_FOUND"}, as_json=as_json)
+        raise typer.Exit(2) from None
+    except CheckpointRejected as exc:
+        output({"status": "CHECKPOINT_UNAVAILABLE", "error_code": str(exc)}, as_json=as_json)
+        raise typer.Exit(2) from None
+    except (sqlite3.Error, OSError, ValueError):
+        output(
+            {"status": "CHECKPOINT_UNAVAILABLE", "error_code": "CONTROL_STATE_UNAVAILABLE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+
+
+def _recorded_checkpoint_restart(
+    existing: tuple[CheckpointRestart, Run], request_hash: str, as_json: bool
+) -> Never:
+    record, child = existing
+    same_request = record.request_hash == request_hash
+    output(
+        {
+            "status": "CHECKPOINT_ALREADY_ALLOCATED" if same_request else "CHECKPOINT_ALREADY_USED",
+            "restart": record.model_dump(mode="json"),
+            "run": child.model_dump(mode="json"),
+        },
+        as_json=as_json,
+    )
+    raise typer.Exit(_EXIT.get(child.status, 6) if same_request else 2)
+
+
+@app.command(name="restart-checkpoint")
+def restart_checkpoint_command(
+    ctx: typer.Context,
+    run_id: str,
+    checkpoint_hash: Annotated[str, typer.Option(help="Hash returned by inspect-checkpoint.")],
+    task: Annotated[str, typer.Option(help="Task for the new run.")],
+    script: Annotated[Path, typer.Option(help="Explicit JSON script for the new run.")],
+    image: Annotated[str | None, typer.Option(help="Local immutable Docker image ID.")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Start a new scripted Docker run from a verified original baseline."""
+    settings = options(ctx)
+    database = settings.state_dir / "state.sqlite3"
+    store: SQLiteStore | None = None
+    child_id: str | None = None
+
+    def created(run_id: str) -> None:
+        nonlocal child_id
+        child_id = run_id
+
+    try:
+        if (
+            re.fullmatch(r"run_[a-f0-9]{32}", run_id) is None
+            or re.fullmatch(r"[a-f0-9]{64}", checkpoint_hash) is None
+            or not task.strip()
+            or len(task.encode()) > 65536
+        ):
+            raise CheckpointRejected("CHECKPOINT_RESTART_INPUT_INVALID")
+        if not database.is_file():
+            raise CheckpointRejected("RUN_NOT_FOUND")
+        config = settings.config().model_copy(update={"memory": None})
+        if image is not None:
+            config = config.model_copy(
+                update={"sandbox": config.sandbox.model_copy(update={"image": image})}
+            )
+        try:
+            definition = load_script(script)
+        except (OSError, ValueError, RecursionError):
+            raise CheckpointRejected("CHECKPOINT_SCRIPT_INVALID") from None
+        request_hash = content_hash(
+            json.dumps([checkpoint_hash, content_hash(task), definition.digest, config.revision])
+        )
+        with closing(SQLiteStore.read_only(database)) as reader:
+            operations = Checkpoints(reader)
+            existing = operations.restart(run_id)
+            if existing is not None:
+                _recorded_checkpoint_restart(existing, request_hash, as_json)
+            operations.source(run_id)
+
+        diagnostics = doctor(config.sandbox)
+        docker = diagnostics.get("docker")
+        if (
+            not isinstance(docker, dict)
+            or docker.get("status") != "PREFLIGHT_READY_NOT_VERIFIED"
+            or os.open not in os.supports_dir_fd
+        ):
+            output(
+                {
+                    "status": "BLOCKED_ENVIRONMENT",
+                    "error_code": "STRICT_DOCKER_PREFLIGHT_REQUIRED",
+                    "doctor": diagnostics,
+                },
+                as_json=as_json,
+            )
+            raise typer.Exit(4)
+        report = DockerReport.model_validate(docker)
+        validate_run_preflight(config, report)
+        sink = (
+            (lambda _: None) if as_json else lambda value: console.print(safe_text(value), end="")
+        )
+        with run_lock(settings.state_dir / "locks", run_id):
+            with closing(SQLiteStore.read_only(database)) as reader:
+                existing = Checkpoints(reader).restart(run_id)
+                if existing is not None:
+                    _recorded_checkpoint_restart(existing, request_hash, as_json)
+            checkpoint = asyncio.run(inspect_checkpoint(settings.state_dir, run_id))
+            if checkpoint.checkpoint_hash != checkpoint_hash:
+                raise CheckpointRejected("CHECKPOINT_STALE")
+            store = SQLiteStore(database)
+            record, application, child, workspace = build_checkpoint_run(
+                settings.state_dir,
+                config,
+                definition,
+                checkpoint,
+                request_hash,
+                task,
+                sink,
+                store,
+                report,
+                on_created=created,
+            )
+        summary = asyncio.run(application.execute(child.run_id))
+        artifacts = {}
+        if any(e.kind == "workspace.exported" for e in store.events(child.run_id)):
+            artifacts = {
+                "changes": str(workspace.root / "changes" / "changes.json"),
+                "patch": str(workspace.root / "changes" / "changes.patch"),
+            }
+        output(
+            {
+                **summary.model_dump(mode="json"),
+                "restart": record.model_dump(mode="json"),
+                "artifacts": artifacts,
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(_EXIT.get(summary.run.status, 6))
+    except KeyboardInterrupt:
+        interrupted_controller(as_json, child_id)
+    except SandboxUnavailable as exc:
+        output({"status": "BLOCKED_ENVIRONMENT", "error_code": str(exc)}, as_json=as_json)
+        raise typer.Exit(4) from None
+    except (KeyError, CheckpointRejected) as exc:
+        output(
+            {
+                "status": "CHECKPOINT_UNAVAILABLE",
+                "error_code": "RUN_NOT_FOUND" if isinstance(exc, KeyError) else str(exc),
+                "run_id": child_id,
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(2 if child_id is None else 6) from None
+    except Timeout:
+        output(
+            {
+                "status": "RECOVERY_PENDING",
+                "error_code": "RUN_CONTROLLER_ACTIVE",
+                "run_id": child_id or run_id,
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    except (sqlite3.Error, OSError, ValueError):
+        output(
+            {
+                "status": "RECOVERY_REQUIRED",
+                "error_code": "CHECKPOINT_CONTROL_UNAVAILABLE",
+                "run_id": child_id,
+            },
             as_json=as_json,
         )
         raise typer.Exit(6) from None

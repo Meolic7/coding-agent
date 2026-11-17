@@ -131,8 +131,8 @@ class RecoveryDocker:
         raise AssertionError("Recovery must not create, start, exec, copy or delete")
 
 
-def interrupted(store, *, started=True, complete=False):
-    run = Application.initialize_run(store, "repair", Budget(), "script", "project", "docker")
+def interrupted(store, *, started=True, complete=False, project_id="project"):
+    run = Application.initialize_run(store, "repair", Budget(), "script", project_id, "docker")
     store.transition(run.run_id, RunStatus.RUNNING)
     call = ToolCall(
         tool_call_id=new_id("call"),

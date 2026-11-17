@@ -7,6 +7,7 @@ import json
 import re
 from pathlib import Path
 
+from coding_harness.contracts.checkpoint import RecoveryCheckpoint
 from coding_harness.contracts.errors import CancellationRequested, ExecutionUncertain, HarnessError
 from coding_harness.contracts.interfaces import StateStore
 from coding_harness.contracts.types import (
@@ -21,7 +22,7 @@ from coding_harness.contracts.workspace import WorkspaceFingerprint
 from coding_harness.runtime.docker_plan import create_plan
 from coding_harness.runtime.docker_runner import DockerRunner
 from coding_harness.runtime.run_setup import SetupRejected, validate_snapshot
-from coding_harness.runtime.workspace_jobs import run_job
+from coding_harness.runtime.workspace_jobs import checkpoint_snapshot, run_job
 from coding_harness.runtime.workspaces import WorkspaceError
 from coding_harness.tools.schema import RunCommand, normalize
 
@@ -52,19 +53,50 @@ class DockerWorkspace:
             raise CancellationRequested()
 
     async def prepare(self, project: Path) -> None:
+        request = self._prepare_request()
+        source = await asyncio.to_thread(project.resolve, strict=True)
+        project_reference = await asyncio.to_thread(project.absolute)
+        control = self.root.resolve()
+        if control.is_relative_to(source) or source.is_relative_to(control):
+            raise WorkspaceError("CONTROL_DIRECTORY_OVERLAPS_PROJECT")
+        self._prepare_intent(request, {"source_root_ref": str(project_reference)})
+        snapshot = await run_job("snapshot", project, self.root / "snapshot")
+        await self._import_snapshot(request, snapshot["snapshot_id"], snapshot["manifest_hash"])
+
+    async def prepare_checkpoint(self, checkpoint: RecoveryCheckpoint) -> None:
+        request = self._prepare_request()
+        source = checkpoint.source
+        if source.run_id == self.runner.run_id:
+            raise WorkspaceError("CHECKPOINT_REQUIRES_NEW_RUN")
+        self._prepare_intent(request, {"checkpoint_hash": checkpoint.checkpoint_hash})
+        receipt = await checkpoint_snapshot(
+            self.root.parent / source.run_id / "snapshot",
+            source,
+            copy_to=self.root / "snapshot",
+            expected_hash=checkpoint.snapshot_hash,
+        )
+        if (
+            receipt.snapshot_id == source.snapshot_id
+            or receipt.manifest_hash != source.manifest_hash
+            or receipt.file_count != checkpoint.file_count
+            or receipt.total_bytes != checkpoint.total_bytes
+        ):
+            raise WorkspaceError("CHECKPOINT_COPY_MISMATCH")
+        await self._import_snapshot(request, receipt.snapshot_id, receipt.manifest_hash)
+
+    def _prepare_request(self) -> ExecutionRequest:
         self.cancel_checkpoint()
-        # Validate the strict sandbox before reading the selected project or creating resources.
+        # No project or snapshot reads before the strict sandbox check.
         request = self._helper_request(
             ["python", "-I", "-m", "coding_harness.runtime.sandbox_worker", "measure"]
         )
         create_plan(
             self.runner.config, self.runner.report, self.runner.run_id, request.attempt_id, ["true"]
         )
-        source = await asyncio.to_thread(project.resolve, strict=True)
-        project_reference = await asyncio.to_thread(project.absolute)
-        control = self.root.resolve()
-        if control.is_relative_to(source) or source.is_relative_to(control):
-            raise WorkspaceError("CONTROL_DIRECTORY_OVERLAPS_PROJECT")
+        return request
+
+    def _prepare_intent(self, request: ExecutionRequest, provenance: dict[str, object]) -> None:
+        self.cancel_checkpoint()
         self.root.mkdir(parents=True, exist_ok=False, mode=0o700)
         self.store.event(
             self.runner.run_id,
@@ -72,11 +104,14 @@ class DockerWorkspace:
             {
                 "volume_name": self.volume_name,
                 "attempt_id": request.attempt_id,
-                "source_root_ref": str(project_reference),
                 "image_id": self.runner.report.image_id,
+                **provenance,
             },
         )
-        snapshot = await run_job("snapshot", project, self.root / "snapshot")
+
+    async def _import_snapshot(
+        self, request: ExecutionRequest, snapshot_id: object, manifest_hash: object
+    ) -> None:
         self.cancel_checkpoint()
         await run_job("archive", self.root / "snapshot", self.root / "import.tar")
         self.cancel_checkpoint()
@@ -132,8 +167,8 @@ class DockerWorkspace:
             self.runner.run_id,
             "workspace.prepared",
             {
-                "snapshot_id": snapshot["snapshot_id"],
-                "manifest_hash": snapshot["manifest_hash"],
+                "snapshot_id": snapshot_id,
+                "manifest_hash": manifest_hash,
                 "volume_name": self.volume_name,
                 "image_id": self.runner.report.image_id,
             },

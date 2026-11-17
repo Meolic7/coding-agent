@@ -14,7 +14,7 @@ from pydantic import Field, model_validator
 from coding_harness import __version__
 from coding_harness.config import Config
 from coding_harness.contracts.interfaces import StateStore
-from coding_harness.contracts.types import Contract, ModelBudgetProfile, Run, content_hash
+from coding_harness.contracts.types import Contract, ModelBudgetProfile, Run, content_hash, new_id
 from coding_harness.contracts.workspace import WorkspaceLimits, WorkspaceSnapshot
 from coding_harness.evaluation.candidates import manifest_hash
 from coding_harness.evaluation.files import EvaluationDirectory, parse_control_json
@@ -187,9 +187,15 @@ def load_saved_script(state_dir: Path, setup: RunSetup, turns: int) -> ScriptDef
 
 
 def validate_snapshot(
-    root: Path, project_id: str, snapshot_id: object, expected_manifest: object
+    root: Path,
+    project_id: str,
+    snapshot_id: object,
+    expected_manifest: object,
+    *,
+    destination: Path | None = None,
+    expected_snapshot_hash: str | None = None,
 ) -> WorkspaceSnapshot:
-    """Read bounded control bytes only; never resolve or reimport the source project."""
+    """Verify bounded control bytes and optionally copy them into a new private snapshot."""
     try:
         limits = WorkspaceLimits()
         with (
@@ -205,6 +211,10 @@ def validate_snapshot(
                 or snapshot.manifest_hash != manifest_hash([f.model_dump() for f in snapshot.files])
             ):
                 raise SetupRejected("WORKSPACE_SNAPSHOT_BINDING_MISMATCH")
+            if destination is not None and expected_snapshot_hash != content_hash(
+                snapshot.model_dump_json()
+            ):
+                raise SetupRejected("WORKSPACE_CHECKPOINT_CHANGED")
             if (
                 len(snapshot.files) + len(snapshot.exclusions) > limits.max_entries
                 or sum(f.size for f in snapshot.files) > limits.max_total_bytes
@@ -212,6 +222,10 @@ def validate_snapshot(
                 raise SetupRejected("WORKSPACE_SNAPSHOT_SIZE_LIMIT")
             inventory = PathInventory()
             seen: set[str] = set()
+            copied: set[str] = set()
+            if destination is not None:
+                destination.mkdir(mode=0o700)
+                (destination / "blobs").mkdir(mode=0o700)
             for entry in snapshot.files:
                 if (
                     relative_path(entry.path) != entry.path
@@ -228,8 +242,22 @@ def validate_snapshot(
                     or hashlib.sha256(data).hexdigest() != entry.content_hash
                 ):
                     raise SetupRejected("WORKSPACE_SNAPSHOT_BLOB_MISMATCH")
+                if destination is not None and entry.content_hash not in copied:
+                    _write_snapshot_copy(destination / "blobs" / entry.content_hash, data)
+                    copied.add(entry.content_hash)
+            if destination is not None:
+                snapshot = snapshot.model_copy(update={"snapshot_id": new_id("snapshot")})
+                _write_snapshot_copy(
+                    destination / "manifest.json", snapshot.model_dump_json().encode()
+                )
             return snapshot
     except SetupRejected:
         raise
     except (OSError, ValueError, RecursionError):
         raise SetupRejected("WORKSPACE_SNAPSHOT_UNAVAILABLE") from None
+
+
+def _write_snapshot_copy(path: Path, data: bytes) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(data)

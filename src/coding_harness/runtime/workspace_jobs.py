@@ -5,6 +5,8 @@ import json
 import sys
 from pathlib import Path
 
+from coding_harness.contracts.checkpoint import CheckpointSnapshot, CheckpointSource
+from coding_harness.contracts.types import content_hash
 from coding_harness.runtime.docker_client import BoundedProcess
 from coding_harness.runtime.workspaces import (
     WorkspaceError,
@@ -15,8 +17,10 @@ from coding_harness.runtime.workspaces import (
 )
 
 
-async def run_job(operation: str, *paths: Path, timeout_seconds: float = 30) -> dict[str, object]:
-    if operation not in {"snapshot", "archive", "export", "blocked"}:
+async def run_job(
+    operation: str, *arguments: Path | str, timeout_seconds: float = 30
+) -> dict[str, object]:
+    if operation not in {"snapshot", "archive", "export", "blocked", "checkpoint"}:
         raise ValueError("Unsupported workspace job")
     process = BoundedProcess(sys.executable)
     result = await process.call(
@@ -25,7 +29,7 @@ async def run_job(operation: str, *paths: Path, timeout_seconds: float = 30) -> 
             "-m",
             "coding_harness.runtime.workspace_jobs",
             operation,
-            *(str(path.absolute()) for path in paths),
+            *(str(a.absolute()) if isinstance(a, Path) else a for a in arguments),
         ],
         timeout_seconds=timeout_seconds,
         limit=8192,
@@ -38,43 +42,90 @@ async def run_job(operation: str, *paths: Path, timeout_seconds: float = 30) -> 
     return response
 
 
+async def checkpoint_snapshot(
+    root: Path,
+    source: CheckpointSource,
+    *,
+    copy_to: Path | None = None,
+    expected_hash: str | None = None,
+) -> CheckpointSnapshot:
+    parameters: list[Path | str] = [
+        root,
+        source.project_id,
+        source.snapshot_id,
+        source.manifest_hash,
+    ]
+    if copy_to is not None:
+        if expected_hash is None:
+            raise WorkspaceError("WORKSPACE_CHECKPOINT_HASH_REQUIRED")
+        parameters.extend((copy_to, expected_hash))
+    response = await run_job("checkpoint", *parameters)
+    try:
+        return CheckpointSnapshot.model_validate(response.get("snapshot"))
+    except ValueError:
+        raise WorkspaceError("WORKSPACE_CHECKPOINT_PROTOCOL_ERROR") from None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=["snapshot", "archive", "export", "blocked"])
-    parser.add_argument("paths", nargs="+", type=Path)
+    parser.add_argument(
+        "operation", choices=["snapshot", "archive", "export", "blocked", "checkpoint"]
+    )
+    parser.add_argument("arguments", nargs="+")
     args = parser.parse_args()
+    paths = [Path(value) for value in args.arguments]
     try:
-        if args.operation == "snapshot" and len(args.paths) == 2:
-            snapshot = create_snapshot(*args.paths)
+        if args.operation == "snapshot" and len(paths) == 2:
+            snapshot = create_snapshot(paths[0], paths[1])
             response: dict[str, object] = {
                 "snapshot_id": snapshot.snapshot_id,
                 "manifest_hash": snapshot.manifest_hash,
             }
-        elif args.operation == "archive" and len(args.paths) == 2:
-            with args.paths[1].open("xb") as stream:
-                write_snapshot_archive(args.paths[0], stream)
-            args.paths[1].chmod(0o600)
+        elif args.operation == "archive" and len(paths) == 2:
+            with paths[1].open("xb") as stream:
+                write_snapshot_archive(paths[0], stream)
+            paths[1].chmod(0o600)
             response = {"archived": True}
-        elif args.operation == "export" and len(args.paths) == 3:
-            with args.paths[0].open("rb") as stream:
-                changes = export_archive(stream, args.paths[1], args.paths[2])
+        elif args.operation == "export" and len(paths) == 3:
+            with paths[0].open("rb") as stream:
+                changes = export_archive(stream, paths[1], paths[2])
             response = {
                 "complete": changes.complete,
                 "changeset_hash": changes.changeset_hash,
                 "reasons": changes.reasons,
             }
-        elif args.operation == "blocked" and len(args.paths) == 3:
-            if args.paths[2].stat().st_size > 4096:
+        elif args.operation == "blocked" and len(paths) == 3:
+            if paths[2].stat().st_size > 4096:
                 raise ValueError("Invalid blocked export reason")
-            reason = json.loads(args.paths[2].read_text(encoding="utf-8"))
+            reason = json.loads(paths[2].read_text(encoding="utf-8"))
             if not isinstance(reason, str):
                 raise ValueError("Invalid blocked export reason")
-            changes = blocked_changeset(args.paths[0], args.paths[1], reason)
+            changes = blocked_changeset(paths[0], paths[1], reason)
             response = {
                 "complete": False,
                 "changeset_hash": changes.changeset_hash,
                 "reasons": changes.reasons,
             }
+        elif args.operation == "checkpoint" and len(paths) in {4, 6}:
+            from coding_harness.runtime.run_setup import validate_snapshot
+
+            project, snapshot_id, manifest = args.arguments[1:4]
+            checked = validate_snapshot(
+                paths[0],
+                project,
+                snapshot_id,
+                manifest,
+                destination=paths[4] if len(paths) == 6 else None,
+                expected_snapshot_hash=args.arguments[5] if len(paths) == 6 else None,
+            )
+            receipt = CheckpointSnapshot(
+                snapshot_id=checked.snapshot_id,
+                manifest_hash=checked.manifest_hash,
+                snapshot_hash=content_hash(checked.model_dump_json()),
+                file_count=len(checked.files),
+                total_bytes=sum(file.size for file in checked.files),
+            )
+            response = {"snapshot": receipt.model_dump(mode="json")}
         else:
             raise ValueError("Invalid job parameters")
         print(json.dumps({"status": "ok", **response}))

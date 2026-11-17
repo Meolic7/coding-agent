@@ -8,6 +8,11 @@ from coding_harness.config import Config
 from coding_harness.context.history import HistoryContext
 from coding_harness.context.memory import ProjectMemoryContext
 from coding_harness.context.views import BoundedHistoryContext
+from coding_harness.contracts.checkpoint import (
+    CheckpointRejected,
+    CheckpointRestart,
+    RecoveryCheckpoint,
+)
 from coding_harness.contracts.errors import HarnessError
 from coding_harness.contracts.interfaces import ContextManager, ModelBudget, ModelProvider, TextSink
 from coding_harness.contracts.registry import TrialReference
@@ -49,6 +54,7 @@ from coding_harness.runtime.run_setup import (
 )
 from coding_harness.runtime.workspaces import WorkspaceError
 from coding_harness.state.artifacts import LocalArtifacts
+from coding_harness.state.checkpoints import Checkpoints
 from coding_harness.state.locks import run_lock
 from coding_harness.state.sqlite import SQLiteStore
 from coding_harness.state.trials import RegistryRejected, TrialRegistry
@@ -140,7 +146,10 @@ class ProjectPreparer:
     """Bind the explicit project choice to one run; the core receives only a Protocol."""
 
     def __init__(
-        self, workspace: DockerWorkspace, project: Path, expected_baseline: str | None = None
+        self,
+        workspace: DockerWorkspace,
+        project: Path | RecoveryCheckpoint,
+        expected_baseline: str | None = None,
     ) -> None:
         self.workspace, self.project = workspace, project
         self.expected_baseline = expected_baseline
@@ -149,7 +158,10 @@ class ProjectPreparer:
         if run_id != self.workspace.runner.run_id:
             raise ValueError("Project preparation run binding mismatch")
         try:
-            await self.workspace.prepare(self.project)
+            if isinstance(self.project, RecoveryCheckpoint):
+                await self.workspace.prepare_checkpoint(self.project)
+            else:
+                await self.workspace.prepare(self.project)
             if self.expected_baseline is not None:
                 prepared = [
                     e for e in self.workspace.store.events(run_id) if e.kind == "workspace.prepared"
@@ -166,6 +178,14 @@ class ProjectPreparer:
                         )
                     )
         except WorkspaceError as exc:
+            if isinstance(self.project, RecoveryCheckpoint):
+                raise HarnessError(
+                    ErrorInfo(
+                        code="CHECKPOINT_WORKSPACE_PREPARATION_FAILED",
+                        layer="environment",
+                        message="Verified checkpoint could not be imported into the new workspace",
+                    )
+                ) from exc
             raise HarnessError(
                 ErrorInfo(
                     code="WORKSPACE_PREPARATION_FAILED",
@@ -255,7 +275,6 @@ def build_docker_run(
 ) -> tuple[Application, Run, DockerWorkspace]:
     # A second immutable plan validation protects non-CLI callers from bypassing preflight.
     validate_run_preflight(config, report)
-    model = ScriptedModel(script.turns, retain_requests=False)
     run = _initialize_agent(
         store,
         task,
@@ -267,6 +286,74 @@ def build_docker_run(
     )
     if on_created is not None:
         on_created(run.run_id)
+    return _assemble_scripted(
+        state_dir,
+        config,
+        script,
+        project,
+        sink,
+        store,
+        report,
+        run,
+        client=client,
+        expected_baseline=TrialRegistry(store).baseline_hash(trial) if trial else None,
+    )
+
+
+def build_checkpoint_run(
+    state_dir: Path,
+    config: Config,
+    script: ScriptDefinition,
+    checkpoint: RecoveryCheckpoint,
+    request_hash: str,
+    task: str,
+    sink: TextSink,
+    store: SQLiteStore,
+    report: DockerReport,
+    *,
+    on_created: Callable[[str], None],
+) -> tuple[CheckpointRestart, Application, Run, DockerWorkspace]:
+    validate_run_preflight(config, report)
+    if config.memory is not None:
+        raise CheckpointRejected("CHECKPOINT_REQUIRES_FRESH_CONTEXT")
+    assert report.image_id is not None
+    record, run = Checkpoints(store).allocate(
+        checkpoint,
+        request_hash,
+        task,
+        config.run,
+        content_hash(f"scripted:{script.digest}:{config.revision}"),
+        config.policy_revision,
+        report.image_id,
+    )
+    on_created(run.run_id)
+    application, run, workspace = _assemble_scripted(
+        state_dir,
+        config,
+        script,
+        checkpoint,
+        sink,
+        store,
+        report,
+        run,
+    )
+    return record, application, run, workspace
+
+
+def _assemble_scripted(
+    state_dir: Path,
+    config: Config,
+    script: ScriptDefinition,
+    project: Path | RecoveryCheckpoint,
+    sink: TextSink,
+    store: SQLiteStore,
+    report: DockerReport,
+    run: Run,
+    *,
+    client: DockerTransport | None = None,
+    expected_baseline: str | None = None,
+) -> tuple[Application, Run, DockerWorkspace]:
+    model = ScriptedModel(script.turns, retain_requests=False)
     artifacts = LocalArtifacts(state_dir, run.run_id)
     script_path = artifacts.root.parent / "run-script.json"
     with script_path.open("x", encoding="utf-8", newline="\n") as stream:
@@ -297,7 +384,7 @@ def build_docker_run(
         run,
         artifacts,
         client=client,
-        expected_baseline=TrialRegistry(store).baseline_hash(trial) if trial else None,
+        expected_baseline=expected_baseline,
     )
 
 
@@ -408,7 +495,7 @@ def build_live_run(
 def _assemble_docker(
     state_dir: Path,
     config: Config,
-    project: Path | None,
+    project: Path | RecoveryCheckpoint | None,
     sink: TextSink,
     store: SQLiteStore,
     report: DockerReport,

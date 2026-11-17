@@ -6,9 +6,19 @@ import sys
 
 import pytest
 
+from coding_harness.bootstrap import _tool, build_checkpoint_run
+from coding_harness.config import Config
 from coding_harness.contracts.recovery import observation_hash
-from coding_harness.contracts.types import RunStatus
+from coding_harness.contracts.types import (
+    RunStatus,
+    StopReason,
+    TextDelta,
+    TurnCompleted,
+    content_hash,
+)
 from coding_harness.core.recovery import RecoveryCoordinator
+from coding_harness.models.scripts import ScriptDefinition
+from coding_harness.runtime.checkpoints import inspect_checkpoint
 from coding_harness.runtime.docker_client import DockerCLI
 from coding_harness.runtime.docker_recovery import DockerReconciler
 from coding_harness.runtime.docker_runner import DockerRunner
@@ -50,7 +60,7 @@ async def cleanup_owned(root, config, preflight):
         return
     store = SQLiteStore(database)
     try:
-        row = store.db.execute("SELECT run_id FROM runs").fetchone()
+        row = store.db.execute("SELECT run_id FROM runs ORDER BY rowid LIMIT 1").fetchone()
         if row is None:
             return
         run = store.read_run(row[0])
@@ -121,12 +131,6 @@ async def test_container_marker_is_not_repeated_after_controller_crashes_before_
             observed = next(
                 e for e in reversed(store.events(run_id)) if e.kind == "recovery.observed"
             )
-            decision = await coordinator.abandon(
-                run_id, observation_hash(observed), "Abandon this crashed REC01 test run"
-            )
-            assert decision.unknown_results_resolved is False
-            assert store.read_run(run_id).cancel_requested
-            assert store.read_run(run_id).status == RunStatus.RECOVERY_REQUIRED
             runner = DockerRunner(
                 config, preflight, run_id, DockerCLI(), LocalArtifacts(root, run_id)
             )
@@ -143,6 +147,52 @@ async def test_container_marker_is_not_repeated_after_controller_crashes_before_
             assert (workspace.root / "changes" / "blobs" / marker["new_hash"]).read_bytes() == b"M"
             assert not (env["project"] / "marker.txt").exists()
             assert sum(event.kind == "tool.unknown" for event in store.events(run_id)) == 1
+
+            decision = await coordinator.abandon(
+                run_id, observation_hash(observed), "Abandon this crashed REC01 test run"
+            )
+            assert decision.unknown_results_resolved is False
+            source = store.read_run(run_id)
+            assert source.cancel_requested and source.status == RunStatus.RECOVERY_REQUIRED
+            with run_lock(root / "locks", run_id):
+                checkpoint = await inspect_checkpoint(root, run_id)
+                _, application, restarted, new_workspace = build_checkpoint_run(
+                    root,
+                    Config(sandbox=config),
+                    ScriptDefinition(
+                        turns=[
+                            _tool("read_file", {"path": "calculator.py"}),
+                            [
+                                TextDelta(text="Checked the original baseline."),
+                                TurnCompleted(stop_reason=StopReason.END),
+                            ],
+                        ]
+                    ),
+                    checkpoint,
+                    content_hash("real REC01 checkpoint restart"),
+                    "Read the original baseline",
+                    lambda _: None,
+                    store,
+                    preflight,
+                    on_created=lambda _: None,
+                )
+            try:
+                summary = await application.execute(restarted.run_id)
+                assert summary.run.status == RunStatus.COMPLETED
+                assert summary.attempts[0].status == "SUCCEEDED"
+                restarted_changes = json.loads(
+                    (new_workspace.root / "changes" / "changes.json").read_text(encoding="utf-8")
+                )
+                assert restarted_changes["complete"] and restarted_changes["changes"] == []
+                assert store.read_run(run_id) == source
+                assert store.attempts(run_id)[0].status == "UNKNOWN"
+                assert (
+                    workspace.root / "changes" / "blobs" / marker["new_hash"]
+                ).read_bytes() == b"M"
+            finally:
+                if new_workspace.volume_created:
+                    with run_lock(root / "locks", restarted.run_id):
+                        await new_workspace.cleanup()
         finally:
             store.close()
     finally:

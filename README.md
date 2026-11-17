@@ -116,8 +116,9 @@ uv run harness --state-dir PATH resume RUN_ID --json
 uv run harness --state-dir PATH abandon RUN_ID --observation-hash OBSERVED_HASH --reason "停止此任务" --json
 ```
 
-abandon 保存决定和停止意图，再次协调遗留执行，保留 UNKNOWN 与恢复状态（退出 6）；
-不宣称资源已停止或已清理。检查当前工作区后重新规划、从检查点创建新 run 仍待实现。
+abandon 保存决定和停止意图，再次协调遗留执行，保留 UNKNOWN 与恢复状态（退出 6）。
+`inspect-checkpoint` 可核验中断运行的原始快照，`restart-checkpoint` 接受新的任务和脚本，
+用该快照创建独立运行。当前任务卷上的重新规划仍待实现。
 工具审批等待可显式 continue。资源能力不足不阻止查询和停止已有容器，
 但继续创建任务仍受严格预检约束。行为和限制见 [RECOVERY](docs/RECOVERY.md)。
 

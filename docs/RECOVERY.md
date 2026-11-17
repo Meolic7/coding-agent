@@ -55,10 +55,37 @@ observation_hash 始终引用用户最初查看并选择的那次观察。
 
 相同最初 hash 与规范化 reason 的重复调用返回同一决定，不重复写入或重新协调；更换原因/hash
 不能覆盖已记录的选择。需要再次检查资源时显式 resume；resume 保留放弃决定与停止意图。
-决定保存在既有事件表，无迁移，SQL 继续 schema 5；未改变既有 Run/config/工具序列化身份。
+决定复用事件表，无额外迁移。
 查询和停止遗留资源不要求创建新任务的资源能力，不会因此跳过创建执行时的严格沙箱预检。
 
-当前未实现从完整结果补记后继续、检查当前工作区后重新规划或从检查点创建新 run。
+## 从原始检查点开始新运行
+
+```sh
+harness --state-dir PATH inspect-checkpoint RUN_ID --json
+harness --state-dir PATH restart-checkpoint RUN_ID --checkpoint-hash HASH \
+  --task "从原始文件重新完成任务" --script NEW_SCRIPT.json --image SHA256 --json
+```
+
+首先对中断运行执行 `resume`，然后检查其已归档的原始工作区快照。检查需要 Docker Agent
+处于 `RECOVERY_REQUIRED`，并具备原始准备记录和恢复观察。检查只读 SQLite 和归档文件，
+用有时限的进程逐一核对路径、普通文件类型、大小和内容哈希。原项目已移动或旧任务卷已
+丢失时，只要归档完整，仍可得到 `CHECKPOINT_VERIFIED` 和 `checkpoint_hash`。
+
+`restart-checkpoint` 要求显式的新任务和 JSON 脚本，使用本次 CLI 的预算、策略和镜像配置，
+禁用历史项目记忆。通过严格 Docker 预检后，取得原运行锁，刷新快照和控制证据并匹配哈希。
+新会话、初始消息及双方的关联事件以一个事务提交。新控制者复核归档字节、复制到新快照，
+再创建独立 Docker 卷，并通过统一网关执行新脚本。原工作区的未知变更、消息、批准及模型
+账本留在原运行。新运行的试次身份独立于任何原评测登记。
+
+每个原运行可分配一个检查点后继。重复提交同一任务、脚本、配置和哈希时，返回已分配的
+运行及其当前状态。使用其他输入返回 `CHECKPOINT_ALREADY_USED`（退出 2），也附带现有
+运行。分配后中断时可用 `inspect-checkpoint` 查到后继 ID，仍由 `status`、`cancel` 或
+`resume` 检查和处理其状态。检查点过期或快照缺失退出 2，Docker 预检阻塞退出 4，运行锁
+占用或控制证据异常退出 6。新运行执行时使用常规运行退出码。
+
+检查点仅代表原始文件基线。原运行是否已停止及资源能否清理仍由原运行的观察决定。此入口
+当前支持显式脚本。完整结果补记与从中断后的当前工作区重新规划待实现。
+
 WAITING_APPROVAL 的工具批次可显式 continue；该入口拒绝 UNKNOWN/RUNNING/RECOVERY_REQUIRED，
 不作为恢复未知副作用的替代路径。配置与重组边界见 APPROVALS。
 独立取消请求/当前控制者监测见 CANCELLATION，通用审批契约与记录命令见 APPROVALS。
