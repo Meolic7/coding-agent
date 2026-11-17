@@ -10,6 +10,7 @@ from coding_harness.applying.execute import apply_in_worker
 from coding_harness.applying.prepare import prepare_apply
 from coding_harness.applying.recovery import recovery_review_in_worker
 from coding_harness.applying.review import review_in_worker
+from coding_harness.applying.rollback import prepare_rollback
 from coding_harness.bootstrap import _tool, build_docker_run
 from coding_harness.config import Config, SandboxConfig
 from coding_harness.contracts.types import (
@@ -23,6 +24,7 @@ from coding_harness.models.scripts import ScriptDefinition
 from coding_harness.policy.approvals import ApprovalService
 from coding_harness.runtime.doctor import docker_report
 from coding_harness.state.apply import ApplyOperations
+from coding_harness.state.rollback import RollbackOperations
 from coding_harness.state.sqlite import SQLiteStore
 
 pytestmark = pytest.mark.docker
@@ -103,6 +105,13 @@ async def test_real_export_is_reviewable_and_subsequent_host_edits_are_conflicts
         assert recovery.status == "REVIEWED_NOT_AUTHORIZED" and not recovery.restore_authorized
         assert recovery.entries[0].retained_state == "BASELINE"
         assert recovery.entries[0].assessment == "RECORDED_RESULT_OBSERVED"
+        rollback = await prepare_rollback(state, replacement.operation.operation_id, project)
+        ApprovalService(store).decide(run.run_id, rollback.operation.approval_id, True)
+        assert (
+            RollbackOperations(store).view(rollback.operation.rollback_id).status
+            == "APPROVED_NOT_ROLLED_BACK"
+        )
+        assert (project / "main.py").read_text() == "# candidate\n"
         assert store.read_run(run.run_id).status == RunStatus.COMPLETED
         assert store.model_requests(run.run_id) == []
     finally:

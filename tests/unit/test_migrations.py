@@ -52,7 +52,7 @@ def test_version_one_upgrade_preserves_existing_json_and_history(tmp_path):
         assert store.approvals(legacy.run_id) == []
         assert store.db.execute(
             "SELECT version FROM schema_migrations ORDER BY version"
-        ).fetchall() == [(1,), (2,), (3,), (4,), (5,), (6,)]
+        ).fetchall() == [(1,), (2,), (3,), (4,), (5,), (6,), (7,)]
     finally:
         store.close()
     reopened = SQLiteStore(path)
@@ -173,9 +173,11 @@ def test_apply_migration_rolls_back_without_altering_version_five_source(tmp_pat
     path = tmp_path / "version-five.sqlite3"
     legacy = version_one(path)
     store = SQLiteStore(path)
+    store.db.execute("DROP TABLE rollback_events")
+    store.db.execute("DROP TABLE rollback_operations")
     store.db.execute("DROP TABLE apply_events")
     store.db.execute("DROP TABLE apply_operations")
-    store.db.execute("DELETE FROM schema_migrations WHERE version=6")
+    store.db.execute("DELETE FROM schema_migrations WHERE version>=6")
     before = store.db.execute("SELECT data FROM runs").fetchone()[0]
     store.close()
     original = SQLiteStore._apply_migration
@@ -204,8 +206,50 @@ def test_apply_migration_rolls_back_without_altering_version_five_source(tmp_pat
         reader.close()
     upgraded = SQLiteStore(path)
     try:
-        assert upgraded._schema_versions() == [1, 2, 3, 4, 5, 6]
+        assert upgraded._schema_versions() == [1, 2, 3, 4, 5, 6, 7]
         assert upgraded.db.execute("SELECT data FROM runs").fetchone()[0] == before
         assert upgraded.db.execute("SELECT COUNT(*) FROM apply_operations").fetchone() == (0,)
+    finally:
+        upgraded.close()
+
+
+def test_rollback_migration_failure_preserves_version_six_and_old_run_json(tmp_path, monkeypatch):
+    path = tmp_path / "version-six.sqlite3"
+    legacy = version_one(path)
+    store = SQLiteStore(path)
+    for table in ("rollback_events", "rollback_operations"):
+        store.db.execute("DROP TABLE " + table)
+    store.db.execute("DELETE FROM schema_migrations WHERE version=7")
+    before = store.db.execute("SELECT data FROM runs").fetchone()[0]
+    store.close()
+    original = SQLiteStore._apply_migration
+
+    def fail(self, version):
+        original(self, version)
+        if version == 7:
+            raise sqlite3.OperationalError("Synthetic rollback migration failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SQLiteStore, "_apply_migration", fail)
+        with pytest.raises(sqlite3.OperationalError):
+            SQLiteStore(path)
+    reader = SQLiteStore.read_only(path)
+    try:
+        assert reader._schema_versions() == [1, 2, 3, 4, 5, 6]
+        assert reader.read_run(legacy.run_id) == legacy
+        assert reader.db.execute("SELECT data FROM runs").fetchone()[0] == before
+        assert (
+            reader.db.execute(
+                "SELECT name FROM sqlite_master WHERE name LIKE 'rollback_%'"
+            ).fetchall()
+            == []
+        )
+    finally:
+        reader.close()
+    upgraded = SQLiteStore(path)
+    try:
+        assert upgraded._schema_versions() == [1, 2, 3, 4, 5, 6, 7]
+        assert upgraded.db.execute("SELECT COUNT(*) FROM rollback_operations").fetchone() == (0,)
+        assert upgraded.db.execute("SELECT data FROM runs").fetchone()[0] == before
     finally:
         upgraded.close()

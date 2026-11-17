@@ -102,6 +102,16 @@ CREATE TABLE apply_events(
     operation_id TEXT NOT NULL REFERENCES apply_operations, seq INTEGER NOT NULL,
     kind TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(operation_id, seq));
 """
+_ROLLBACK_SCHEMA = """
+CREATE TABLE rollback_operations(
+    rollback_id TEXT PRIMARY KEY, source_apply_id TEXT NOT NULL REFERENCES apply_operations,
+    source_run_id TEXT NOT NULL REFERENCES runs, project_id TEXT NOT NULL,
+    plan_hash TEXT NOT NULL, data TEXT NOT NULL);
+CREATE INDEX rollback_operations_source ON rollback_operations(source_apply_id);
+CREATE TABLE rollback_events(
+    rollback_id TEXT NOT NULL REFERENCES rollback_operations, seq INTEGER NOT NULL,
+    kind TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(rollback_id, seq));
+"""
 _TERMINAL = {
     RunStatus.COMPLETED,
     RunStatus.FAILED,
@@ -125,8 +135,10 @@ class SQLiteStore:
         try:
             store.db.execute("PRAGMA query_only=ON")
             store.db.execute("BEGIN")
-            if store._schema_versions() not in [list(range(1, last + 1)) for last in (3, 4, 5, 6)]:
-                raise ValueError("Read-only reports require state schema 3 through 6")
+            if store._schema_versions() not in [
+                list(range(1, last + 1)) for last in (3, 4, 5, 6, 7)
+            ]:
+                raise ValueError("Read-only reports require state schema 3 through 7")
             return store
         except BaseException:
             store.close()
@@ -143,7 +155,7 @@ class SQLiteStore:
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
                 versions = self._schema_versions()
-                for version in (1, 2, 3, 4, 5, 6):
+                for version in (1, 2, 3, 4, 5, 6, 7):
                     if version not in versions:
                         self._apply_migration(version)
                         self.db.execute(
@@ -166,7 +178,7 @@ class SQLiteStore:
             if exists
             else []
         )
-        if versions not in [list(range(1, last + 1)) for last in range(7)]:
+        if versions not in [list(range(1, last + 1)) for last in range(8)]:
             raise ValueError("Unsupported state schema version or migration chain")
         return versions
 
@@ -178,6 +190,7 @@ class SQLiteStore:
             4: _MEMORY_SCHEMA,
             5: _EVALUATION_SCHEMA,
             6: _APPLY_SCHEMA,
+            7: _ROLLBACK_SCHEMA,
         }[version]
         # executescript implicitly commits; execute fixed statements inside our transaction.
         for statement in script.split(";"):
@@ -186,6 +199,20 @@ class SQLiteStore:
 
     def close(self) -> None:
         self.db.close()
+
+    @contextmanager
+    def snapshot(self) -> Iterator[None]:
+        """Group related reads without committing a caller's existing transaction."""
+        if self.db.in_transaction:
+            yield
+            return
+        self.db.execute("BEGIN")
+        try:
+            yield
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
 
     @contextmanager
     def transaction(self) -> Iterator[None]:

@@ -25,7 +25,7 @@ class RegistryRejected(ValueError):
 class TrialRegistry:
     def __init__(self, store: SQLiteStore) -> None:
         self.store = store
-        if store._schema_versions() not in ([1, 2, 3, 4, 5], [1, 2, 3, 4, 5, 6]):
+        if store._schema_versions() not in [list(range(1, last + 1)) for last in (5, 6, 7)]:
             raise RegistryRejected("TRIAL_REGISTRY_SCHEMA_REQUIRED")
 
     def _event(self, plan_id: str, kind: str, data: dict[str, str]) -> None:

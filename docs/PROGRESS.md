@@ -9,7 +9,7 @@
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、观察绑定的放弃决定、工具 ASK、Docker 范围指纹、写审批与 CLI 续接；重新规划/检查点决策待补齐 | 离线恢复/放弃/审批/取消/指纹/续接 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、显式脚本批次和只读汇总；实时模型批次待补齐 | 离线协议/评分/报告/登记/脚本编排 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、确定性证据压缩及来源核对、命令记忆/失效管理及预算内引用；语义模型摘要/其他记忆类型待实现 | 离线视图/证据/记忆/引用 PASS；真实质量/成本影响 NOT_RUN |
-| M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 原子回写/旧版本/日志、显式取消与只读恢复核对；实际恢复/回滚/清理与 Windows 适配待实现 | Linux 文件/真实进程故障、取消与恢复核对 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
+| M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 原子回写/旧版本/日志、取消、恢复核对及独立回滚方案/审批；实际恢复/回滚/清理与 Windows 适配待实现 | Linux 文件/真实进程故障、取消/恢复核对/回滚准备 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
 
 ## 已实现
 
@@ -801,3 +801,47 @@ requirements hash，更新 [image-build.json](../docker/image-build.json)。已�
 Docker 导出→审查/审批/撤销→回写→恢复核对用例，显式选择 **1 failed at preflight**，
 退出 1；未创建任务项目或执行主体，NOT_RUN_BLOCKED_PREFLIGHT。真实 Docker 来源全链路、
 Windows 和付费模型继续待验证，没有付费调用或 GitHub 推送；详见 [APPLY](APPLY.md)。
+
+## M5：独立回滚方案、审批与 schema 7
+
+新增 `prepare-rollback APPLY_OPERATION_ID --project ORIGINAL --json` 与只读
+`inspect-rollback ROLLBACK_ID`。新的恢复核对生成逆向方案，仅包含日志已确认 APPLIED
+且当前结果/实际保留版本与原方案匹配的文件；创建/删除/更新分别转换为删除/重建/恢复。
+绑定原方案执行前 current_hash/current_mode，保留完整原范围观察。未决意图、任何偏离、
+缺失父身份或空动作拒绝；无未决意图的已确认部分写入可准备，原未知总计数仍为 null。
+
+独立 rollback ID、host_rollback/host.rollback、host-rollback-v1 与完整方案/观察 hash
+绑定新的 ASK。原 apply 批准不能复用。方案、审批、首审计及来源事件同事务保存；事务中
+重读原操作和文件日志，拒绝控制变化或观察伪造的日志状态。SQL 事务不跨越文件进程。
+元数据查询显示 APPROVED_NOT_ROLLED_BACK、DENIED_NOT_ROLLED_BACK、EXPIRED 或消费异常，
+execution_available=false、files_written=0。当前只有准备/查询/审批，没有实际回滚执行；
+原文件、保留槽、原 apply 历史与模型账本不改写，实际恢复/回滚/清理仍待后续。
+
+schema **7** 新增 rollback_operations/rollback_events，旧 1–6 事务升级且保留 Run/config/
+原操作 JSON 和身份；迁移失败全回滚。只读适配兼容 3–7，试验登记兼容 5–7；旧 schema 6
+查询不隐式升级。共享 SQLiteStore.snapshot 与回写控制证据读取，保持原 hash 语义，并
+核对审批正文 ID 与受控选择一致性。每次准备独立请求，旧请求期限和决定不续期。
+
+新增 **31 项**检查（回滚准备 29、原回写审批正文 ID 1、6→7 迁移失败 1），覆盖真实
+临时文件的新观察/逆向范围、独立审批/拒绝、并发请求、事务失败全回滚、来源/日志错配、
+方案/列/审计/批准篡改、过期与项目已移动的只读查询。真实可信子进程在文件效果前、效果后
+结果未落库、结果提交后三处被杀死，验证未知意图拒绝与已确认部分方案，原数量不被补写。
+来源执行记录仍为合成数据；原项目/保留版本字节和来源 run/消息/账本保持不变。
+
+空间恢复后完整离线回归 **1040 passed / 16 deselected**，Linux 无 skip；Ruff/格式及
+mypy（95 个源文件）通过。附件原文 SHA-256 不变，未将合成来源计为真实 Docker 验收。
+
+首轮完整测试、安装测试及镜像构建因磁盘 ENOSPC 中断，结果未计为通过。确认主要为 Docker
+VFS 历史镜像/构建缓存占用；清理已结束 pytest 目录、26 个无标签历史任务镜像及本项目
+wheel 步骤的 107 个缓存项后恢复约 14 GiB，再重跑验证。当前/新镜像保留。清理也移除了
+local10 固定的旧镜像 sha256:0ca3de7e74e7779f9a6133dbca9aed1a8e5703e084fc002857265b20e186fd5c；
+已实际确认 IMAGE_UNAVAILABLE，夹具清单未修改。真实夹具验收前需要恢复受信镜像或完整复核
+后重新固定，不能把新的执行镜像视为原固定版本。旧构建记录为历史记录，不保证本机仍保留。
+
+wheel/sdist、仓库外安装通过；确认从 site-packages 加载后回滚准备 29、恢复核对 36、取消
+25、迁移 8 项共 **98 passed**。镜像重新构建并核对 ID 与 wheel/requirements hash，更新
+[image-build.json](../docker/image-build.json)。已安装 doctor 退出 4，新镜像 AVAILABLE/
+protocol=1/fingerprint=1，仍缺内存/PID/CPU 限制。真实导出→审查/审批/撤销→回写→恢复核对
+→回滚准备/审批用例已扩展，显式选择 **1 failed at preflight**，退出 1，未创建任务项目，
+主体 NOT_RUN_BLOCKED_PREFLIGHT。真实 Docker、Windows 和付费模型继续待验证；无付费调用
+或 GitHub 推送，操作说明见 [APPLY](APPLY.md)。

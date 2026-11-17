@@ -83,7 +83,8 @@ DENIED_NOT_APPLIED、EXPIRED 或 CONSUMED_REQUIRES_ATTENTION；批准记录不�
 execution_available=true 表示实现存在，实际执行仍需通过审批、平台和全部当前文件检查。
 查询或批准成功不表示文件已经应用。
 
-准备阶段会事务升级数据库至 schema 6，新增 apply_operations/apply_events，旧 Run JSON
+准备阶段会事务升级数据库至当前 schema 7；schema 6 新增 apply_operations/apply_events，
+schema 7 新增 rollback_operations/rollback_events。旧 Run JSON
 不改写；未知版本与缺失迁移链拒绝。既有试验登记和只读报告兼容 5/6 或 3–6 的相应功能。
 
 ## 显式执行
@@ -189,6 +190,39 @@ observation_hash 仅标识本次观察，不能用作写入批准，未来恢复
 native 写入或访问 Docker。退出 0 为观察完成且未发现上述偏离，6 为未完成/未知/偏离或
 核对失败，4 为平台不支持，2 为缺失/无效 ID；中断回收进程并退出 130。所有结果
 files_written=0、restore_authorized=false；实际继续写入、回滚与保留版本清理仍待实现。
+
+## 准备独立回滚方案
+
+```sh
+harness --state-dir /CONTROL prepare-rollback APPLY_OPERATION_ID --project /ORIGINAL/PROJECT --json
+harness --state-dir /CONTROL inspect-rollback ROLLBACK_ID --json
+harness --state-dir /CONTROL approve SOURCE_RUN_ID ROLLBACK_APPROVAL_ID --json
+```
+
+准备会运行一次新的恢复核对，选出原日志中 APPLIED 且当前结果/保留版本仍匹配的文件。
+创建的逆向动作是删除已创建文件、重建已删除文件或恢复更新前内容/普通权限。恢复基线为
+原方案执行前的 current_hash/current_mode，保留实际旧版本；不是重新导出冻结候选。
+跳过和未派发的文件不加入动作，所有原路径仍绑定观察；存在任何未决 INTENT 或偏离则拒绝。
+没有已确认写入时也拒绝生成空方案。有已确认部分写入的 APPLY_INCOMPLETE 可准备相应
+逆向方案，原未知总计数和未完成终态继续保留。
+
+方案包含原操作身份/完整方案、控制证据 hash、此次观察、父身份、当前/保留版本 hash 与
+版本证据、逆向动作范围。独立 rollback ID、host_rollback 动作、host.rollback 审批操作及
+host-rollback-v1 策略绑定完整方案；原 apply 批准不能授权回滚。方案、通用 ASK、回滚首审计
+及来源 rollback.prepared 事件同事务保存，失败全回滚。事务内重读原操作/审批/日志，拒绝
+观察后的控制变化；SQL 事务不跨越文件进程。文件可能在观察后改变，未来写入必须再次核对。
+
+prepare-rollback 退出 3 表示待审批。approve 只记录决定，inspect-rollback 分别显示
+APPROVED_NOT_ROLLED_BACK、DENIED_NOT_ROLLED_BACK、EXPIRED 或 CONSUMED_REQUIRES_ATTENTION。
+当前 execution_available=false、files_written=0，尚无实际 rollback 执行命令；不消费
+批准或改动原文件、保留槽、原 apply 终态及模型账本。每次准备创建新请求，旧批准期限不续期。
+元数据查询只读，不要求原项目/旧版本仍存在，不重新验证当前文件，也不自动迁移旧数据库。
+
+schema 7 独立保存回滚计划/审计，不复用原回写表。版本 1–6 写入时事务升级，旧 Run/config/
+ApplyOperation JSON 保持原样；失败迁移不留下半张表。只读报告/记忆/审查兼容 schema 3–7，
+试验登记兼容 5–7；schema 6 查询缺失回滚操作时不会升级。参数/缺失 ID 退出 2，不支持的
+读取平台退出 4，恢复条件/控制状态失败退出 6。中断回收读取进程，准备元数据可能已提交，
+可通过 approvals 查询独立操作 ID；原项目文件没有写入。实际回滚、恢复派发和清理仍待实现。
 
 ## 验证边界
 

@@ -37,20 +37,7 @@ def read_control(
 ) -> tuple[ApplyOperation, list[ApplyFileProgress], str]:
     store = SQLiteStore.read_only(state / "state.sqlite3")
     try:
-        operations = ApplyOperations(store)
-        operation = operations.record(operation_id)
-        journal = operations.journal(operation)
-        events = store.db.execute(
-            "SELECT seq, kind, data FROM apply_events WHERE operation_id=? ORDER BY seq",
-            (operation_id,),
-        ).fetchall()
-        evidence = {
-            "operation": operation.model_dump(mode="json"),
-            "approval": operations.approval(operation).model_dump(mode="json"),
-            "events": events,
-        }
-        digest = content_hash(json.dumps(evidence, sort_keys=True, separators=(",", ":")))
-        return operation, journal, digest
+        return ApplyOperations(store).evidence(operation_id)
     finally:
         store.close()
 

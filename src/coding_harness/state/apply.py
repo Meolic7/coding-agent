@@ -16,7 +16,14 @@ from coding_harness.contracts.apply_operation import (
     ApplyPlan,
 )
 from coding_harness.contracts.errors import ApprovalRejected
-from coding_harness.contracts.types import Approval, Decision, RunStatus, new_id, utc_now
+from coding_harness.contracts.types import (
+    Approval,
+    Decision,
+    RunStatus,
+    content_hash,
+    new_id,
+    utc_now,
+)
 from coding_harness.evaluation.sources import source_evidence
 from coding_harness.policy.approvals import ApprovalService
 from coding_harness.state.sqlite import SQLiteStore
@@ -100,16 +107,8 @@ class ApplyOperations:
 
     @contextmanager
     def _snapshot(self) -> Iterator[None]:
-        if self.store.db.in_transaction:
+        with self.store.snapshot():
             yield
-            return
-        self.store.db.execute("BEGIN")
-        try:
-            yield
-            self.store.db.execute("COMMIT")
-        except BaseException:
-            self.store.db.execute("ROLLBACK")
-            raise
 
     def _record(self, operation_id: str) -> ApplyOperation:
         if re.fullmatch(r"apply_[a-f0-9]{32}", operation_id) is None:
@@ -224,6 +223,22 @@ class ApplyOperations:
             raise ApplyOperationRejected("APPLY_OPERATION_LIFECYCLE_INVALID")
         return operation
 
+    def evidence(self, operation_id: str) -> tuple[ApplyOperation, list[ApplyFileProgress], str]:
+        with self.store.snapshot():
+            operation = self.record(operation_id)
+            journal = self.journal(operation)
+            events = self.store.db.execute(
+                "SELECT seq, kind, data FROM apply_events WHERE operation_id=? ORDER BY seq",
+                (operation_id,),
+            ).fetchall()
+            evidence = {
+                "operation": operation.model_dump(mode="json"),
+                "approval": self.approval(operation).model_dump(mode="json"),
+                "events": events,
+            }
+            digest = content_hash(json.dumps(evidence, sort_keys=True, separators=(",", ":")))
+            return operation, journal, digest
+
     def approval(self, operation: ApplyOperation) -> Approval:
         row = self.store.db.execute(
             "SELECT data FROM approvals WHERE approval_id=?",
@@ -232,7 +247,11 @@ class ApplyOperations:
         if row is None:
             raise ApplyOperationRejected("APPLY_APPROVAL_MISSING")
         approval = Approval.model_validate_json(row[0])
-        if approval.binding != operation.binding or approval.action != operation.action:
+        if (
+            approval.approval_id != operation.approval_id
+            or approval.binding != operation.binding
+            or approval.action != operation.action
+        ):
             raise ApprovalRejected("APPROVAL_BINDING_MISMATCH")
         return approval
 

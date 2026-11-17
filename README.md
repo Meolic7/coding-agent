@@ -62,6 +62,8 @@ APPROVED_NOT_APPLIED。Linux 上可显式 `apply APPLY_OPERATION_ID --json` 执�
 保留实际旧版本及逐文件日志；冲突/中断保持未完成状态，详见 [APPLY](docs/APPLY.md)。
 `cancel-apply APPLY_OPERATION_ID` 可撤销待执行方案或请求活动写入器停止后续文件，保留已完成的变更。
 `review-apply-recovery APPLY_OPERATION_ID --project /ORIGINAL/PROJECT` 可只读核对日志、当前文件和保留版本。
+`prepare-rollback APPLY_OPERATION_ID --project /ORIGINAL/PROJECT` 可保存独立逆向方案和审批；
+`inspect-rollback ROLLBACK_ID` 可查询。批准后仍为 APPROVED_NOT_ROLLED_BACK，实际回滚待实现。
 项目记忆支持显式登记成功测试命令、查看、文件检查、禁用和删除，见 [MEMORY](docs/MEMORY.md)。
 禁止盲目重放未完成 run。eval 提供只读产物检查与严格 Docker 夹具验证，
 见 [EVALUATION](docs/EVALUATION.md)。
@@ -146,7 +148,7 @@ uv run harness --state-dir PATH continue RUN_ID --json
 先暂停审批；可使用 [示例配置](examples/ask-writes.toml)，配合 run 的实际 `--image`。
 approve 只记录决定，continue 才重验指纹并续接原任务卷、模型配置及预算，不重新导入原项目。
 该生产入口已通过离线替身验证，真实 Docker 续接和真实 apply 仍待验收。现有 schema 1 状态会事务升级到
-schema 6，包含审批、模型预算账本、项目记忆、试验登记及独立回写操作。详见 [APPROVALS](docs/APPROVALS.md)。
+schema 7，包含审批、模型预算账本、项目记忆、试验登记及独立回写/回滚方案。详见 [APPROVALS](docs/APPROVALS.md)。
 
 ## 开发验证
 

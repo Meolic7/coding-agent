@@ -460,3 +460,25 @@ flag、唯一请求事件、开始/终止顺序与未决日志共同验证，取
 因为此阶段只观察已绑定方案/日志和实际保留 inode，不重新证明完整候选来源或批准恢复。
 观察 hash 不是写入授权。接口不变更审批、事件、原项目内容或执行结果，files_written=0、
 restore_authorized=false；实际恢复/回滚及清理继续独立开发，schema 保持 6。
+
+## 2026-11-17：回滚方案使用独立身份、审批与存储
+
+prepare-rollback 先运行新的有界恢复核对，仅把日志 APPLIED 且当前/保留版本匹配的动作
+转为逆向方案，绑定执行前 current_hash/current_mode，不把冻结候选当作原文件。未决
+INTENT、任何路径偏离、缺失父身份或空动作拒绝；无未决意图的已确认部分写入可准备，
+原 APPLY_INCOMPLETE 与未知总计数仍保留。跳过/未派发不进入动作，完整原范围绑定观察。
+
+RollbackPlan 含原操作、恢复观察/控制 hash、当前/保留版本与父身份和逆向动作。
+独立 rollback ID、host_rollback/host.rollback、host-rollback-v1 与完整方案/观察 hash
+绑定 ASK，原 apply 批准不能复用。方案/审批/首审计/来源事件一个事务提交，事务内再核对
+原操作和逐文件日志；没有跨文件进程持有写事务。文件观察后仍可能变化，未来执行重验。
+
+schema 7 新增 rollback_operations/rollback_events，保持原回写表、Run/config/原操作 JSON
+和身份 hash。旧 schema 1–6 事务升级，失败不留部分表；只读适配兼容 3–7、试验登记 5–7，
+旧 schema 查询不升级。SQLiteStore.snapshot 统一组合读取的短快照，已有事务内不提交。
+原回写控制证据算法提为共享读取，序列化及 hash 语义保持原样。回写/回滚查询均核对审批
+正文 ID 与受控列/操作选择的一致性，避免同绑定但错 ID 的正文被接受。
+
+批准只记录决定，APPROVED_NOT_ROLLED_BACK 与消费异常分别展示，execution_available=false。
+不提供实际 rollback 执行、审批消费或文件清理。重复准备为独立请求，不续旧请求期限；
+inspect-rollback 为只读历史元数据，不要求项目还在，不等同于重新验证可恢复性。

@@ -290,3 +290,17 @@ def test_missing_state_inspection_and_preparation_do_not_create_database(tmp_pat
     ):
         result = CliRunner().invoke(app, ["--state-dir", str(state), *command, "--json"])
         assert result.exit_code == 2 and not state.exists()
+
+
+async def test_approval_json_id_must_match_the_selected_record(tmp_path):
+    state, run, project, _ = source(tmp_path)
+    view = await prepare_apply(state, run.run_id, project)
+    store = SQLiteStore(state / "state.sqlite3")
+    try:
+        data = view.approval.approval.model_dump(mode="json")
+        data["approval_id"] = "approval_" + "0" * 32
+        store.db.execute("UPDATE approvals SET data=?", (json.dumps(data),))
+        with pytest.raises(ApprovalRejected, match="BINDING_MISMATCH"):
+            ApplyOperations(store).view(view.operation.operation_id)
+    finally:
+        store.close()

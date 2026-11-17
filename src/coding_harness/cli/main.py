@@ -21,6 +21,7 @@ from coding_harness.applying.prepare import prepare_apply
 from coding_harness.applying.project import ApplyReviewRejected
 from coding_harness.applying.recovery import ApplyRecoveryRejected, recovery_review_in_worker
 from coding_harness.applying.review import review_in_worker
+from coding_harness.applying.rollback import prepare_rollback
 from coding_harness.bootstrap import (
     DemoScenario,
     build_approval_continuation,
@@ -66,6 +67,7 @@ from coding_harness.runtime.docker_plan import SandboxUnavailable
 from coding_harness.runtime.doctor import DockerReport, doctor
 from coding_harness.runtime.run_setup import SetupRejected, load_setup
 from coding_harness.state.apply import ApplyOperationRejected, ApplyOperations
+from coding_harness.state.rollback import RollbackOperations, RollbackRejected
 from coding_harness.state.sqlite import SQLiteStore
 from coding_harness.state.trials import RegistryRejected, TrialRegistry
 
@@ -1175,6 +1177,91 @@ def resume(
     except (sqlite3.Error, OSError, ValueError):
         output(
             {"status": "RECOVERY_REQUIRED", "error_code": "CONTROL_STATE_UNAVAILABLE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    finally:
+        if store is not None:
+            store.close()
+
+
+@app.command(name="prepare-rollback")
+def prepare_rollback_command(
+    ctx: typer.Context,
+    source_apply_id: str,
+    project: Annotated[Path, typer.Option(help="Original project directory; read only.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Prepare a separately approved inverse of confirmed writes; never restores files."""
+    settings = options(ctx)
+    if not (settings.state_dir / "state.sqlite3").is_file():
+        output(
+            {"status": "INVALID_INPUT", "error_code": "APPLY_OPERATION_NOT_FOUND"}, as_json=as_json
+        )
+        raise typer.Exit(2)
+    try:
+        view = asyncio.run(prepare_rollback(settings.state_dir, source_apply_id, project))
+        output(view.model_dump(mode="json"), as_json=as_json)
+        raise typer.Exit(3)
+    except (
+        RollbackRejected,
+        ApplyRecoveryRejected,
+        ApplyOperationRejected,
+        ApprovalRejected,
+    ) as exc:
+        code = str(exc)
+        output({"status": "ROLLBACK_PREPARATION_REJECTED", "error_code": code}, as_json=as_json)
+        raise typer.Exit(
+            2
+            if code in {"APPLY_OPERATION_NOT_FOUND", "APPLY_OPERATION_ID_INVALID"}
+            else 4
+            if code.endswith("UNSUPPORTED")
+            else 6
+        ) from None
+    except (OSError, sqlite3.Error, ValueError, KeyError):
+        output(
+            {"status": "ROLLBACK_PREPARATION_REJECTED", "error_code": "CONTROL_STATE_UNAVAILABLE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    except KeyboardInterrupt:
+        output(
+            {
+                "status": "ROLLBACK_PREPARATION_INTERRUPTED",
+                "files_written": 0,
+                "operation_may_be_prepared": True,
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(130) from None
+
+
+@app.command(name="inspect-rollback")
+def inspect_rollback_command(
+    ctx: typer.Context,
+    rollback_id: str,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Read a rollback proposal and approval without migrating or executing."""
+    store: SQLiteStore | None = None
+    try:
+        database = options(ctx).state_dir / "state.sqlite3"
+        if not database.is_file():
+            raise KeyError(rollback_id)
+        store = SQLiteStore.read_only(database)
+        output(RollbackOperations(store).view(rollback_id).model_dump(mode="json"), as_json=as_json)
+    except KeyError:
+        output(
+            {"status": "INVALID_INPUT", "error_code": "ROLLBACK_OPERATION_NOT_FOUND"},
+            as_json=as_json,
+        )
+        raise typer.Exit(2) from None
+    except (RollbackRejected, ApprovalRejected) as exc:
+        output({"status": "ROLLBACK_INSPECTION_REJECTED", "error_code": str(exc)}, as_json=as_json)
+        raise typer.Exit(2 if str(exc) == "ROLLBACK_OPERATION_ID_INVALID" else 6) from None
+    except (OSError, sqlite3.Error, ValueError):
+        output(
+            {"status": "ROLLBACK_INSPECTION_REJECTED", "error_code": "CONTROL_STATE_UNAVAILABLE"},
             as_json=as_json,
         )
         raise typer.Exit(6) from None
