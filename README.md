@@ -65,6 +65,7 @@ APPROVED_NOT_APPLIED。Linux 上可显式 `apply APPLY_OPERATION_ID --json` 执�
 `prepare-rollback APPLY_OPERATION_ID --project /ORIGINAL/PROJECT` 可保存独立逆向方案和审批；
 `inspect-rollback ROLLBACK_ID` 可查询。批准后为 APPROVED_NOT_ROLLED_BACK，Linux 上可显式
 `rollback ROLLBACK_ID` 执行，保留原备份和实际被替换的文件版本。
+`cancel-rollback ROLLBACK_ID` 可撤销待执行回滚或请求活动回滚在已确认文件边界停止。
 项目记忆支持显式登记成功测试命令、查看、文件检查、禁用和删除，见 [MEMORY](docs/MEMORY.md)。
 禁止盲目重放未完成 run。eval 提供只读产物检查与严格 Docker 夹具验证，
 见 [EVALUATION](docs/EVALUATION.md)。

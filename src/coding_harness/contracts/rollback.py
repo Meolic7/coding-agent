@@ -130,9 +130,11 @@ class RollbackOperation(Contract):
         "ROLLED_BACK",
         "ROLLBACK_CONFLICT",
         "ROLLBACK_INCOMPLETE",
+        "ROLLBACK_CANCELLED",
     ] = "WAITING_APPROVAL"
     files_written: int | None = Field(default=0, ge=0, le=100)
     error_code: str | None = None
+    cancel_requested: bool = False
 
     def slot_path(self, index: int) -> str:
         return str(
@@ -193,11 +195,20 @@ class RollbackOperationView(Contract):
         "DENIED_NOT_ROLLED_BACK",
         "EXPIRED",
         "CONSUMED_REQUIRES_ATTENTION",
+        "CANCEL_PENDING",
         "ROLLING_BACK",
         "ROLLED_BACK",
         "ROLLBACK_CONFLICT",
         "ROLLBACK_INCOMPLETE",
+        "ROLLBACK_CANCELLED",
     ]
     execution_available: bool = False
     files_written: int | None = Field(default=0, ge=0, le=100)
     file_journal: list[RollbackFileProgress] = Field(default_factory=list, max_length=100)
+
+
+class RollbackCancellation(Contract):
+    status: Literal["CANCEL_PENDING", "CANCELLED", "RECOVERY_REQUIRED", "ALREADY_FINISHED"]
+    operation: RollbackOperationView
+    cancellation_confirmed: bool
+    effects_reversed: Literal[False] = False

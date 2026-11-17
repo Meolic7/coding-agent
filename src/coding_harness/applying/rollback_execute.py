@@ -50,8 +50,23 @@ def settle_rollback_after_exit(state: Path, rollback_id: str) -> None:
         store = SQLiteStore(state / "state.sqlite3")
         try:
             operations = RollbackOperations(store)
-            if operations.record(rollback_id).status == "ROLLING_BACK":
-                operations.finish(rollback_id, "ROLLBACK_INCOMPLETE", "ROLLBACK_CONTROLLER_EXITED")
+            operation = operations.record(rollback_id)
+            if operation.status == "ROLLING_BACK":
+                if operation.cancel_requested and not any(
+                    f.state == "INTENT" for f in operations.journal(operation)
+                ):
+                    operations.finish(
+                        rollback_id, "ROLLBACK_CANCELLED", "ROLLBACK_CANCEL_CONFIRMED"
+                    )
+                else:
+                    operations.finish(
+                        rollback_id, "ROLLBACK_INCOMPLETE", "ROLLBACK_CONTROLLER_EXITED"
+                    )
+            elif operation.status == "WAITING_APPROVAL" and operation.cancel_requested:
+                if operations._approval(operation).consumed_at is None:
+                    operations.finish(
+                        rollback_id, "ROLLBACK_CANCELLED", "ROLLBACK_CANCEL_CONFIRMED"
+                    )
         finally:
             store.close()
 
@@ -164,11 +179,15 @@ def _perform(
     try:
         results = {}
         for index, change in enumerate(operation.plan.changes):
+            if stop_at_boundary(operations, operation.rollback_id):
+                return
             results[change.source_index] = (
                 index,
                 _one_file(operation, change, index, operations, root, slots, atomic),
             )
         source = operation.plan.source
+        if stop_at_boundary(operations, operation.rollback_id):
+            return
         assert root.descriptor is not None
         # Check the whole original scope, retaining versions observed immediately after each effect.
         for entry in operation.plan.review.entries:
@@ -198,6 +217,13 @@ def _perform(
         slots.close()
 
 
+def stop_at_boundary(operations: RollbackOperations, rollback_id: str) -> bool:
+    if not operations.record(rollback_id).cancel_requested:
+        return False
+    operations.finish(rollback_id, "ROLLBACK_CANCELLED", "ROLLBACK_CANCEL_CONFIRMED")
+    return True
+
+
 def execute_rollback(state: Path, rollback_id: str) -> RollbackOperationView:
     state = state.absolute()
     if ".." in state.parts or not (state / "state.sqlite3").is_file():
@@ -207,14 +233,26 @@ def execute_rollback(state: Path, rollback_id: str) -> RollbackOperationView:
         try:
             operations = RollbackOperations(store)
             operation = operations.record(rollback_id)
-            if operation.status == "ROLLED_BACK":
+            if operation.status in {"ROLLED_BACK", "ROLLBACK_CANCELLED"}:
                 return operations.view(rollback_id)
             if operation.status == "ROLLING_BACK":
+                if operation.cancel_requested and not any(
+                    f.state == "INTENT" for f in operations.journal(operation)
+                ):
+                    return operations.finish(
+                        rollback_id, "ROLLBACK_CANCELLED", "ROLLBACK_CANCEL_CONFIRMED"
+                    )
                 return operations.finish(
                     rollback_id, "ROLLBACK_INCOMPLETE", "ROLLBACK_CONTROLLER_EXITED"
                 )
             if operation.status != "WAITING_APPROVAL":
                 raise RollbackRejected("ROLLBACK_OPERATION_REQUIRES_NEW_DECISION")
+            if operation.cancel_requested:
+                if operations._approval(operation).consumed_at is not None:
+                    raise RollbackRejected("ROLLBACK_CANCELLATION_UNCONFIRMED")
+                return operations.finish(
+                    rollback_id, "ROLLBACK_CANCELLED", "ROLLBACK_CANCEL_CONFIRMED"
+                )
             approval = operations._approval(operation)
             store._approval_time(approval, operations.clock())
             if approval.decision != "APPROVED":
@@ -247,7 +285,21 @@ def execute_rollback(state: Path, rollback_id: str) -> RollbackOperationView:
                         else "ROLLBACK_IO_OR_CONTROL_FAILURE"
                     )
                     if current.status == "ROLLING_BACK":
+                        if current.cancel_requested and not any(
+                            f.state == "INTENT" for f in operations.journal(current)
+                        ):
+                            return operations.finish(
+                                rollback_id, "ROLLBACK_CANCELLED", "ROLLBACK_CANCEL_CONFIRMED"
+                            )
                         operations.finish(rollback_id, "ROLLBACK_INCOMPLETE", code)
+                    elif (
+                        current.status == "WAITING_APPROVAL"
+                        and current.cancel_requested
+                        and operations._approval(current).consumed_at is None
+                    ):
+                        return operations.finish(
+                            rollback_id, "ROLLBACK_CANCELLED", "ROLLBACK_CANCEL_CONFIRMED"
+                        )
                     elif current.status == "WAITING_APPROVAL" and not isinstance(
                         exc, ApprovalRejected
                     ):
@@ -295,7 +347,12 @@ async def rollback_in_worker(state: Path, rollback_id: str) -> RollbackOperation
         except Timeout:
             raise RollbackRejected("ROLLBACK_CONTROLLER_ACTIVE") from None
         view = await asyncio.to_thread(_read_view, state, rollback_id)
-        if view.operation.status in {"ROLLED_BACK", "ROLLBACK_CONFLICT", "ROLLBACK_INCOMPLETE"}:
+        if view.operation.status in {
+            "ROLLED_BACK",
+            "ROLLBACK_CONFLICT",
+            "ROLLBACK_INCOMPLETE",
+            "ROLLBACK_CANCELLED",
+        }:
             return view
         try:
             code = json.loads(result.stdout)["error_code"]

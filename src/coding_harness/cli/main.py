@@ -22,6 +22,7 @@ from coding_harness.applying.project import ApplyReviewRejected
 from coding_harness.applying.recovery import ApplyRecoveryRejected, recovery_review_in_worker
 from coding_harness.applying.review import review_in_worker
 from coding_harness.applying.rollback import prepare_rollback
+from coding_harness.applying.rollback_cancel import cancel_rollback
 from coding_harness.applying.rollback_execute import rollback_in_worker
 from coding_harness.bootstrap import (
     DemoScenario,
@@ -1186,6 +1187,38 @@ def resume(
             store.close()
 
 
+@app.command(name="cancel-rollback")
+def cancel_rollback_command(
+    ctx: typer.Context,
+    rollback_id: str,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Persist a rollback stop request; keep confirmed restorations and all retained versions."""
+    try:
+        result = cancel_rollback(options(ctx).state_dir, rollback_id)
+        output(result.model_dump(mode="json"), as_json=as_json)
+        if result.cancellation_confirmed:
+            raise typer.Exit(130)
+        if result.status in {"CANCEL_PENDING", "RECOVERY_REQUIRED"}:
+            raise typer.Exit(6)
+    except RollbackRejected as exc:
+        code = str(exc)
+        output({"status": "ROLLBACK_CANCEL_REJECTED", "error_code": code}, as_json=as_json)
+        raise typer.Exit(
+            2 if code in {"ROLLBACK_OPERATION_NOT_FOUND", "ROLLBACK_OPERATION_ID_INVALID"} else 6
+        ) from None
+    except (OSError, sqlite3.Error, ValueError, KeyError):
+        output(
+            {
+                "status": "ROLLBACK_CANCEL_PENDING",
+                "error_code": "CONTROL_STATE_UNAVAILABLE",
+                "cancellation_confirmed": False,
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+
+
 @app.command(name="rollback")
 def rollback_command(
     ctx: typer.Context,
@@ -1204,7 +1237,13 @@ def rollback_command(
         view = asyncio.run(rollback_in_worker(settings.state_dir, rollback_id))
         output(view.model_dump(mode="json"), as_json=as_json)
         if view.status != "ROLLED_BACK":
-            raise typer.Exit(6 if view.status in {"ROLLING_BACK", "ROLLBACK_INCOMPLETE"} else 7)
+            raise typer.Exit(
+                130
+                if view.status == "ROLLBACK_CANCELLED"
+                else 6
+                if view.status in {"ROLLING_BACK", "ROLLBACK_INCOMPLETE", "CANCEL_PENDING"}
+                else 7
+            )
     except (RollbackRejected, ApplyOperationRejected, ApprovalRejected) as exc:
         code = str(exc)
         output({"status": "ROLLBACK_REJECTED", "error_code": code}, as_json=as_json)
@@ -1216,7 +1255,8 @@ def rollback_command(
             else 2
             if code in {"ROLLBACK_OPERATION_NOT_FOUND", "ROLLBACK_OPERATION_ID_INVALID"}
             else 6
-            if code.endswith("ACTIVE") or code == "APPROVAL_ALREADY_CONSUMED"
+            if code.endswith("ACTIVE")
+            or code in {"APPROVAL_ALREADY_CONSUMED", "ROLLBACK_CANCELLATION_UNCONFIRMED"}
             else 7
         ) from None
     except KeyboardInterrupt:

@@ -140,10 +140,19 @@ class RollbackOperations:
         approval = self._approval(operation)
         starts = [e for e in events if e[1] == "rollback.started"]
         finishes = [e for e in events if e[1] == "rollback.finished"]
+        cancellations = [e for e in events if e[1] == "rollback.cancel_requested"]
         if (
             [e[0] for e in events] != list(range(1, len(events) + 1))
             or len(starts) > 1
             or len(finishes) > 1
+            or len(cancellations) > 1
+            or operation.cancel_requested != bool(cancellations)
+            or any(json.loads(e[2]) != {"actor": "local_user"} for e in cancellations)
+            or starts
+            and cancellations
+            and cancellations[0][0] < starts[0][0]
+            or cancellations
+            and any(e[1] == "file.intent" and e[0] > cancellations[0][0] for e in events)
             or sum(e[1] == "rollback.prepared" for e in events) != 1
             or any(
                 e[1]
@@ -151,6 +160,7 @@ class RollbackOperations:
                     "rollback.prepared",
                     "rollback.started",
                     "rollback.finished",
+                    "rollback.cancel_requested",
                     "file.intent",
                     "file.restored",
                 }
@@ -174,8 +184,24 @@ class RollbackOperations:
             and finishes[0][0] != events[-1][0]
             or finished
             and (
-                status not in {"ROLLED_BACK", "ROLLBACK_CONFLICT", "ROLLBACK_INCOMPLETE"}
-                or (status == "ROLLBACK_CONFLICT") == bool(starts)
+                status
+                not in {
+                    "ROLLED_BACK",
+                    "ROLLBACK_CONFLICT",
+                    "ROLLBACK_INCOMPLETE",
+                    "ROLLBACK_CANCELLED",
+                }
+                or status == "ROLLBACK_CONFLICT"
+                and bool(starts)
+                or status in {"ROLLED_BACK", "ROLLBACK_INCOMPLETE"}
+                and not starts
+                or status == "ROLLBACK_CANCELLED"
+                and not cancellations
+                or status == "ROLLBACK_CANCELLED"
+                and not starts
+                and approval.consumed_at is not None
+                or status == "ROLLED_BACK"
+                and operation.cancel_requested
             )
         ):
             raise RollbackRejected("ROLLBACK_LIFECYCLE_INVALID")
@@ -190,6 +216,8 @@ class RollbackOperations:
         )
         if (
             operation.files_written != count
+            or status == "ROLLBACK_CANCELLED"
+            and any(f.state == "INTENT" for f in journal)
             or status == "ROLLED_BACK"
             and (
                 len(journal) != len(operation.plan.changes)
@@ -267,6 +295,8 @@ class RollbackOperations:
             operation = self.record(rollback_id)
             if operation.status != "WAITING_APPROVAL":
                 raise RollbackRejected("ROLLBACK_OPERATION_NOT_WAITING")
+            if operation.cancel_requested:
+                raise RollbackRejected("ROLLBACK_CANCEL_REQUESTED")
             self._source_unchanged(operation)
             self.store._consume_approval(operation.binding, self.clock())
             updated = operation.model_copy(update={"status": "ROLLING_BACK"})
@@ -277,6 +307,8 @@ class RollbackOperations:
     def file_intent(self, rollback_id: str, index: int) -> None:
         with self.store.transaction():
             operation = self.record(rollback_id)
+            if operation.cancel_requested:
+                raise RollbackRejected("ROLLBACK_CANCEL_REQUESTED")
             journal = self.journal(operation)
             if (
                 operation.status != "ROLLING_BACK"
@@ -311,18 +343,34 @@ class RollbackOperations:
     def finish(
         self,
         rollback_id: str,
-        status: Literal["ROLLED_BACK", "ROLLBACK_CONFLICT", "ROLLBACK_INCOMPLETE"],
+        status: Literal[
+            "ROLLED_BACK", "ROLLBACK_CONFLICT", "ROLLBACK_INCOMPLETE", "ROLLBACK_CANCELLED"
+        ],
         code: str | None = None,
     ) -> RollbackOperationView:
         with self.store.transaction():
             operation = self.record(rollback_id)
+            if status == "ROLLED_BACK" and operation.cancel_requested:
+                status, code = "ROLLBACK_CANCELLED", "ROLLBACK_CANCEL_CONFIRMED"
             if (
-                status == "ROLLBACK_CONFLICT"
+                status == "ROLLBACK_CANCELLED"
+                and (
+                    operation.status not in {"WAITING_APPROVAL", "ROLLING_BACK"}
+                    or not operation.cancel_requested
+                )
+                or status == "ROLLBACK_CONFLICT"
                 and operation.status != "WAITING_APPROVAL"
-                or status != "ROLLBACK_CONFLICT"
+                or status not in {"ROLLBACK_CONFLICT", "ROLLBACK_CANCELLED"}
                 and operation.status != "ROLLING_BACK"
             ):
                 raise RollbackRejected("ROLLBACK_FINISH_INVALID")
+            journal = self.journal(operation)
+            if status == "ROLLBACK_CANCELLED" and (
+                any(f.state == "INTENT" for f in journal)
+                or operation.status == "WAITING_APPROVAL"
+                and self._approval(operation).consumed_at is not None
+            ):
+                raise RollbackRejected("ROLLBACK_CANCELLATION_UNCONFIRMED")
             if status == "ROLLED_BACK":
                 journal = self.journal(operation)
                 if len(journal) != len(operation.plan.changes) or any(
@@ -349,6 +397,25 @@ class RollbackOperations:
             )
             return self.view(rollback_id)
 
+    def request_cancel(self, rollback_id: str) -> RollbackOperation:
+        """Durable local stop intent independent of the active dispatcher's operation lock."""
+        with self.store.transaction():
+            operation = self.record(rollback_id)
+            if operation.cancel_requested or operation.status not in {
+                "WAITING_APPROVAL",
+                "ROLLING_BACK",
+            }:
+                return operation
+            updated = operation.model_copy(update={"cancel_requested": True})
+            self._save(updated)
+            self._append(rollback_id, "rollback.cancel_requested", {"actor": "local_user"})
+            self.store._event(
+                operation.plan.source.plan.source_run_id,
+                "rollback.cancel_requested",
+                {"rollback_id": rollback_id},
+            )
+            return updated
+
     def _approval(self, operation: RollbackOperation) -> Approval:
         row = self.store.db.execute(
             "SELECT data FROM approvals WHERE approval_id=?", (operation.approval_id,)
@@ -372,7 +439,11 @@ class RollbackOperations:
                 {
                     "operation": operation,
                     "approval": gate,
-                    "status": operation.status
+                    "status": "CANCEL_PENDING"
+                    if operation.cancel_requested
+                    and operation.status in {"WAITING_APPROVAL", "ROLLING_BACK"}
+                    and not (operation.status == "WAITING_APPROVAL" and gate.status == "CONSUMED")
+                    else operation.status
                     if operation.status != "WAITING_APPROVAL"
                     else {
                         "WAITING_APPROVAL": "WAITING_APPROVAL",
