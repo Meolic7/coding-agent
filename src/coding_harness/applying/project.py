@@ -30,6 +30,7 @@ class ProjectReader:
         ] = {}
         self.entries = 0
         self.bytes = 0
+        self.modes: dict[str, int] = {}
         self.limits = WorkspaceLimits()
 
     def _exists(self, descriptor: int, name: str) -> bool:
@@ -95,6 +96,7 @@ class ProjectReader:
                     os.fstat(child)
                 ):
                     raise ApplyReviewRejected("APPLY_REVIEW_TARGET_CHANGED")
+            self.modes[path] = stat.S_IMODE(before.st_mode)
             return hashlib.sha256(raw).hexdigest(), len(raw), bool(before.st_mode & stat.S_IXUSR)
         finally:
             for descriptor in reversed(parents):

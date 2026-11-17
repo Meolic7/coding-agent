@@ -52,7 +52,7 @@ def test_version_one_upgrade_preserves_existing_json_and_history(tmp_path):
         assert store.approvals(legacy.run_id) == []
         assert store.db.execute(
             "SELECT version FROM schema_migrations ORDER BY version"
-        ).fetchall() == [(1,), (2,), (3,), (4,), (5,)]
+        ).fetchall() == [(1,), (2,), (3,), (4,), (5,), (6,)]
     finally:
         store.close()
     reopened = SQLiteStore(path)
@@ -167,3 +167,45 @@ def test_version_three_memory_migration_rolls_back_and_preserves_source_json(tmp
         assert store.db.execute("SELECT data FROM runs").fetchone()[0] == before
     finally:
         store.close()
+
+
+def test_apply_migration_rolls_back_without_altering_version_five_source(tmp_path, monkeypatch):
+    path = tmp_path / "version-five.sqlite3"
+    legacy = version_one(path)
+    store = SQLiteStore(path)
+    store.db.execute("DROP TABLE apply_events")
+    store.db.execute("DROP TABLE apply_operations")
+    store.db.execute("DELETE FROM schema_migrations WHERE version=6")
+    before = store.db.execute("SELECT data FROM runs").fetchone()[0]
+    store.close()
+    original = SQLiteStore._apply_migration
+
+    def fail(self, version):
+        original(self, version)
+        if version == 6:
+            raise sqlite3.OperationalError("Synthetic apply migration failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SQLiteStore, "_apply_migration", fail)
+        with pytest.raises(sqlite3.OperationalError):
+            SQLiteStore(path)
+    with sqlite3.connect(path) as database:
+        assert database.execute("SELECT MAX(version) FROM schema_migrations").fetchone() == (5,)
+        assert database.execute("SELECT data FROM runs").fetchone()[0] == before
+        assert (
+            database.execute("SELECT name FROM sqlite_master WHERE name LIKE 'apply_%'").fetchall()
+            == []
+        )
+    reader = SQLiteStore.read_only(path)
+    try:
+        assert reader.read_run(legacy.run_id) == legacy
+        assert reader._schema_versions() == [1, 2, 3, 4, 5]
+    finally:
+        reader.close()
+    upgraded = SQLiteStore(path)
+    try:
+        assert upgraded._schema_versions() == [1, 2, 3, 4, 5, 6]
+        assert upgraded.db.execute("SELECT data FROM runs").fetchone()[0] == before
+        assert upgraded.db.execute("SELECT COUNT(*) FROM apply_operations").fetchone() == (0,)
+    finally:
+        upgraded.close()

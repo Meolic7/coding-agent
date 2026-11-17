@@ -5,6 +5,7 @@ import os
 
 import pytest
 
+from coding_harness.applying.prepare import prepare_apply
 from coding_harness.applying.review import review_in_worker
 from coding_harness.bootstrap import _tool, build_docker_run
 from coding_harness.config import Config, SandboxConfig
@@ -16,7 +17,9 @@ from coding_harness.contracts.types import (
     content_hash,
 )
 from coding_harness.models.scripts import ScriptDefinition
+from coding_harness.policy.approvals import ApprovalService
 from coding_harness.runtime.doctor import docker_report
+from coding_harness.state.apply import ApplyOperations
 from coding_harness.state.sqlite import SQLiteStore
 
 pytestmark = pytest.mark.docker
@@ -64,6 +67,14 @@ async def test_real_export_is_reviewable_and_subsequent_host_edits_are_conflicts
         assert review.entries[0].status == "BASELINE_MATCH_AT_REVIEW"
         assert (project / "main.py").read_text() == "# old\n"
         assert (store.read_run(run.run_id), store.events(run.run_id)) == before
+        prepared = await prepare_apply(state, run.run_id, project)
+        assert prepared.status == "WAITING_APPROVAL" and not prepared.execution_available
+        ApprovalService(store).decide(run.run_id, prepared.operation.approval_id, True)
+        assert (
+            ApplyOperations(store).view(prepared.operation.operation_id).status
+            == "APPROVED_NOT_APPLIED"
+        )
+        assert (project / "main.py").read_text() == "# old\n"
         await asyncio.to_thread((project / "main.py").write_text, "# local user edit\n")
         review = await review_in_worker(state, run.run_id, project)
         assert review.status == "CONFLICT" and not review.apply_authorized

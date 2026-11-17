@@ -1,0 +1,128 @@
+"""Immutable host-write proposals. Approval preparation alone never applies their contents."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import Field, JsonValue, model_validator
+
+from coding_harness.contracts.apply_review import ApplyReviewEntry
+from coding_harness.contracts.types import (
+    ApprovalBinding,
+    ApprovalGate,
+    Contract,
+    ProposedAction,
+    action_hash,
+    content_hash,
+)
+
+APPLY_POLICY = "host-apply-v1"
+
+
+class ApplyPlan(Contract):
+    schema_version: Literal["apply-plan-v1"] = "apply-plan-v1"
+    writer_contract: Literal["posix-text-apply-v1"] = "posix-text-apply-v1"
+    source_run_id: str = Field(pattern=r"^run_[a-f0-9]{32}$")
+    project_root_ref: str = Field(min_length=1, max_length=4096)
+    project_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    project_identity_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    source_evidence_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    snapshot_id: str
+    baseline_manifest_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    changeset_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    entries: list[ApplyReviewEntry] = Field(min_length=1, max_length=10000)
+    target_modes: dict[str, int | None]
+
+    @model_validator(mode="after")
+    def coherent_observations(self) -> ApplyPlan:
+        paths = [entry.path for entry in self.entries]
+        if (
+            paths != sorted(set(paths))
+            or set(paths) != set(self.target_modes)
+            or self.project_id != content_hash(self.project_root_ref)
+        ):
+            raise ValueError("Apply plan scope is inconsistent")
+        for entry in self.entries:
+            mode = self.target_modes[entry.path]
+            if (
+                entry.status == "CONFLICT"
+                or entry.conflict_code is not None
+                or (entry.current_hash is None) != (entry.current_mode is None)
+                or entry.current_mode is not None
+                and entry.current_mode & 0o7000
+                or mode is not None
+                and not 0 <= mode <= 0o777
+                or (entry.new_hash is None) != (mode is None)
+                or entry.new_hash is not None
+                and (
+                    entry.result_executable is None
+                    or bool(mode and mode & 0o100) != entry.result_executable
+                )
+            ):
+                raise ValueError("Apply plan contains an unsupported observation")
+        return self
+
+    @property
+    def plan_hash(self) -> str:
+        return content_hash(self.model_dump_json())
+
+    @property
+    def current_baseline_hash(self) -> str:
+        return content_hash(
+            self.model_dump_json(include={"project_id", "project_identity_hash", "entries"})
+        )
+
+
+class ApplyOperation(Contract):
+    operation_id: str = Field(pattern=r"^apply_[a-f0-9]{32}$")
+    plan: ApplyPlan
+    approval_id: str = Field(pattern=r"^approval_[a-f0-9]{32}$")
+    created_at: datetime
+    status: Literal["WAITING_APPROVAL"] = "WAITING_APPROVAL"
+    files_written: Literal[0] = 0
+
+    @property
+    def identity_hash(self) -> str:
+        return content_hash(
+            self.model_dump_json(include={"operation_id", "plan", "approval_id", "created_at"})
+        )
+
+    @property
+    def action(self) -> ProposedAction:
+        arguments: dict[str, JsonValue] = {
+            "plan_hash": self.plan.plan_hash,
+            "project_id": self.plan.project_id,
+            "writer_contract": self.plan.writer_contract,
+        }
+        return ProposedAction(
+            tool_name="host_apply",
+            arguments=arguments,
+            arguments_hash=action_hash("host_apply", arguments),
+        )
+
+    @property
+    def binding(self) -> ApprovalBinding:
+        return ApprovalBinding(
+            run_id=self.plan.source_run_id,
+            operation_id=self.operation_id,
+            operation="host.apply",
+            arguments_hash=self.action.arguments_hash,
+            artifact_hash=self.plan.plan_hash,
+            baseline_hash=self.plan.current_baseline_hash,
+            policy_revision=APPLY_POLICY,
+        )
+
+
+class ApplyOperationView(Contract):
+    operation: ApplyOperation
+    approval: ApprovalGate
+    status: Literal[
+        "WAITING_APPROVAL",
+        "APPROVED_NOT_APPLIED",
+        "DENIED_NOT_APPLIED",
+        "EXPIRED",
+        "CONSUMED_REQUIRES_ATTENTION",
+    ]
+    execution_available: Literal[False] = False
+    files_written: Literal[0] = 0

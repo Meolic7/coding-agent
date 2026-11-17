@@ -3,8 +3,9 @@
 import json
 import re
 from pathlib import Path
+from typing import Protocol
 
-from coding_harness.contracts.evaluation import CandidateReview, CandidateSource, GradingPolicy
+from coding_harness.contracts.evaluation import CandidateSource, GradingPolicy
 from coding_harness.contracts.interfaces import StateStore
 from coding_harness.contracts.types import Run, RunStatus, content_hash
 from coding_harness.evaluation.candidates import CandidateRejected, ValidatedCandidate
@@ -12,6 +13,15 @@ from coding_harness.evaluation.catalog import FixtureBundle
 from coding_harness.evaluation.files import inspect_candidate_with_policy
 
 _GRADABLE = {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.BUDGET_EXCEEDED}
+
+
+class ExportIdentity(Protocol):
+    @property
+    def snapshot_id(self) -> str: ...
+    @property
+    def baseline_manifest_hash(self) -> str: ...
+    @property
+    def changeset_hash(self) -> str: ...
 
 
 def _run(store: StateStore, run_id: str) -> Run:
@@ -28,7 +38,7 @@ def _run(store: StateStore, run_id: str) -> Run:
     return run
 
 
-def source_evidence(store: StateStore, run_id: str, review: CandidateReview) -> CandidateSource:
+def source_evidence(store: StateStore, run_id: str, review: ExportIdentity) -> CandidateSource:
     run = _run(store, run_id)
     events = store.events(run_id)
     prepared = [event for event in events if event.kind == "workspace.prepared"]

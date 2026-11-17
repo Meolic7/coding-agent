@@ -627,7 +627,9 @@ def test_schema_four_migration_failure_is_atomic_and_readonly_queries_do_not_upg
     store.db.execute("DROP TABLE evaluation_bindings")
     store.db.execute("DROP TABLE evaluation_events")
     store.db.execute("DROP TABLE evaluation_plans")
-    store.db.execute("DELETE FROM schema_migrations WHERE version=5")
+    store.db.execute("DROP TABLE apply_events")
+    store.db.execute("DROP TABLE apply_operations")
+    store.db.execute("DELETE FROM schema_migrations WHERE version>=5")
     store.close()
     reader = SQLiteStore.read_only(state / "state.sqlite3")
     with pytest.raises(RegistryRejected, match="SCHEMA_REQUIRED"):
@@ -651,5 +653,5 @@ def test_schema_four_migration_failure_is_atomic_and_readonly_queries_do_not_upg
             == []
         )
     upgraded = SQLiteStore(state / "state.sqlite3")
-    assert upgraded.db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 5
+    assert upgraded.db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 6
     upgraded.close()

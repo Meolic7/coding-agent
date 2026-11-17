@@ -57,6 +57,8 @@ uv run harness --state-dir /tmp/harness-f01-state run \
 `resume` 已开放保守协调入口，支持 abandon、cancel 与审批记录查询/决定；apply、cleanup 尚未开放。
 POSIX 上可显式运行 `review-apply RUN_ID --project /ORIGINAL/PROJECT --json`，只核对冻结改动
 与当前文件并报告冲突，不授予写入权限，见 [APPLY](docs/APPLY.md)。
+`prepare-apply` 可保存独立方案和待审批请求，`inspect-apply` 查询其记录；批准后仍显示
+APPROVED_NOT_APPLIED，实际回写执行器待实现。
 项目记忆支持显式登记成功测试命令、查看、文件检查、禁用和删除，见 [MEMORY](docs/MEMORY.md)。
 禁止盲目重放未完成 run。eval 提供只读产物检查与严格 Docker 夹具验证，
 见 [EVALUATION](docs/EVALUATION.md)。

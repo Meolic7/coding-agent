@@ -137,6 +137,8 @@ def inspect_apply(state_dir: Path, run_id: str, project: Path) -> ApplyReview:
                             current_hash=current_hash,
                             current_size=size,
                             current_executable=executable,
+                            current_mode=reader.modes.get(change.path),
+                            result_executable=result_mode,
                             status=status,
                             conflict_code=conflict,
                         )
@@ -147,9 +149,11 @@ def inspect_apply(state_dir: Path, run_id: str, project: Path) -> ApplyReview:
                 assert current.descriptor is not None
                 if identity(os.fstat(reader.root)) != identity(os.fstat(current.descriptor)):
                     raise ApplyReviewRejected("APPLY_REVIEW_TARGET_CHANGED")
+            project_identity = content_hash(json.dumps(identity(os.fstat(reader.root))))
         return ApplyReview(
             run_id=run_id,
             project_id=project_id,
+            project_identity_hash=project_identity,
             observed_at=utc_now(),
             status="CONFLICT"
             if any(e.status == "CONFLICT" for e in entries)

@@ -9,7 +9,7 @@
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、观察绑定的放弃决定、工具 ASK、Docker 范围指纹、写审批与 CLI 续接；重新规划/检查点决策待补齐 | 离线恢复/放弃/审批/取消/指纹/续接 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、显式脚本批次和只读汇总；实时模型批次待补齐 | 离线协议/评分/报告/登记/脚本编排 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、确定性证据压缩及来源核对、命令记忆/失效管理及预算内引用；语义模型摘要/其他记忆类型待实现 | 离线视图/证据/记忆/引用 PASS；真实质量/成本影响 NOT_RUN |
-| M5 Windows/apply | PARTIAL：POSIX 只读回写前审查；ApplyOperation/实际回写和 Windows 适配待实现 | 离线来源/文件核对 PASS；真实导出后审查、回写及 Windows NOT_RUN |
+| M5 Windows/apply | PARTIAL：POSIX 只读审查、独立回写方案/审批准备与查询；实际回写和 Windows 适配待实现 | 离线来源/文件/方案/审批核对 PASS；真实导出后准备、回写及 Windows NOT_RUN |
 
 ## 已实现
 
@@ -65,7 +65,7 @@ wheel hash 见 [image-build.json](../docker/image-build.json)。
 M3 的实时入口预算、独立 grader、十项夹具、来源绑定、本地登记/分配、脚本批次与只读报告已实现，后续补实时模型编排；
 未知执行后的重新规划/检查点决策、M4 模型摘要/其他记忆类型及检索策略、M5 实际回写/Windows 适配仍待实现。
 Windows 离线 CI 仅已配置，完整 Windows/Docker Desktop 保持 NOT_RUN_PLATFORM。
-数据库当前 schema=5，事务升级既有 schema=1/2/3/4；未知版本或缺失迁移链拒绝打开。
+数据库当前 schema=6，事务升级既有 schema=1/2/3/4/5；未知版本或缺失迁移链拒绝打开。
 
 ## 本轮安装包与入口复核
 
@@ -663,3 +663,34 @@ wheel/sdist 与仓库外安装通过；确认加载 site-packages 后，新审�
 导出后审查用例显式选择为 **1 failed at preflight**、退出 1，尚未创建项目/控制状态或执行
 任务，主体 NOT_RUN_BLOCKED_PREFLIGHT。实际回写、Windows 与付费模型未运行，没有付费
 调用或 GitHub 推送。使用规则与能力边界见 [APPLY](APPLY.md)。
+
+## M5：独立回写方案、原子审批准备与只读查询
+
+新增 ApplyPlan/ApplyOperation、prepare-apply 和 inspect-apply。新观察包含项目根身份 hash、
+逐文件当前普通权限和目标可执行标志；方案绑定来源/候选/当前文件及目标权限，拒绝冲突、
+空变更和特殊权限位。更新计划保留当前普通权限；新建计划为 0600/0700。准备只保存元数据，
+不 chmod 或写原项目文件，不消费审批。每次显式准备产生新的操作/审批 ID，保留旧请求期限。
+
+方案、独立审计、通用 ASK 请求和来源 apply.prepared 事件在一个 SQL 事务内提交，事务中
+重读来源控制状态/审计，拒绝读取后变化。损坏的方案/列/首事件或被替换的审批绑定均拒绝；
+批准、拒绝、过期分别呈现，APPROVED_NOT_APPLIED 不冒充应用完成。当前操作持久阶段为
+WAITING_APPROVAL，execution_available=false、files_written=0；写入器、项目锁、逐文件
+备份/日志及部分应用恢复继续待实现。来源 run 终态、原消息/attempt 和模型账本保持不变。
+
+SQL **schema 6** 新增 apply_operations/apply_events，既有 1–5 事务升级，原 Run JSON
+不改写；失败迁移全回滚。试验登记兼容 schema 5/6，只读报告/记忆/审查兼容 3–6；旧 schema
+查询不升级或隐式创建操作。未知版本/迁移缺口仍拒绝。模型系统提示、配置 hash、工具协议
+与来源证据 hash 的语义未改变；回写准备不作为模型工具暴露。
+
+新增 **21 项**离线检查（20 项准备/审批 + 1 项迁移），完整 **906 passed / 16 deselected**，
+Linux 无 skip；Ruff/格式与 mypy（86 源文件）通过。覆盖双记录/审计原子回滚、并发独立请求、
+批准/拒绝不写文件、权限/根身份变化不能套用旧批准、来源变更、持久化篡改、过期不续期、
+CLI 待审批/查询以及 5→6 迁移失败与旧只读访问。既有试验/报告的旧 schema 测试继续通过。
+
+wheel/sdist 与仓库外安装通过，确认加载 site-packages 后新准备 20 项、既有审查 47 项与
+迁移 7 项共 **74 passed**，安装 CLI 的准备/查询 help 可用。执行镜像真实重建，实际 ID 与
+wheel/requirements hash 已核对并更新 [image-build.json](../docker/image-build.json)，附件
+原文 SHA-256 不变。已安装 doctor 退出 4；镜像 AVAILABLE/protocol=1/fingerprint=1，但内存/
+PID/CPU 限制仍缺失。真实导出→审查→准备/批准用例已扩展，显式选择 **1 failed at preflight**、
+退出 1，未创建任务/执行写入，主体 NOT_RUN_BLOCKED_PREFLIGHT。实际回写、Windows 与
+付费模型未运行，没有付费调用或 GitHub 推送。完整流程和边界见 [APPLY](APPLY.md)。

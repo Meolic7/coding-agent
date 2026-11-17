@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from coding_harness import __version__
+from coding_harness.applying.prepare import prepare_apply
 from coding_harness.applying.project import ApplyReviewRejected
 from coding_harness.applying.review import review_in_worker
 from coding_harness.bootstrap import (
@@ -61,6 +62,7 @@ from coding_harness.policy.approvals import ApprovalService
 from coding_harness.runtime.docker_plan import SandboxUnavailable
 from coding_harness.runtime.doctor import DockerReport, doctor
 from coding_harness.runtime.run_setup import SetupRejected, load_setup
+from coding_harness.state.apply import ApplyOperationRejected, ApplyOperations
 from coding_harness.state.sqlite import SQLiteStore
 from coding_harness.state.trials import RegistryRejected, TrialRegistry
 
@@ -1173,6 +1175,80 @@ def resume(
             as_json=as_json,
         )
         raise typer.Exit(6) from None
+    finally:
+        if store is not None:
+            store.close()
+
+
+@app.command(name="prepare-apply")
+def prepare_apply_command(
+    ctx: typer.Context,
+    run_id: str,
+    project: Annotated[Path, typer.Option(help="Original project directory.")],
+    ttl_seconds: Annotated[int, typer.Option(min=1, max=86400)] = 900,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Persist a fresh apply proposal and approval request; never writes project files."""
+    settings = options(ctx)
+    if not (settings.state_dir / "state.sqlite3").is_file():
+        output({"status": "INVALID_INPUT", "error_code": "SOURCE_RUN_NOT_FOUND"}, as_json=as_json)
+        raise typer.Exit(2)
+    try:
+        view = asyncio.run(
+            prepare_apply(settings.state_dir, run_id, project, ttl_seconds=ttl_seconds)
+        )
+        output(view.model_dump(mode="json"), as_json=as_json)
+        raise typer.Exit(3)
+    except (
+        ApplyReviewRejected,
+        ApplyOperationRejected,
+        ApprovalRejected,
+        CandidateRejected,
+    ) as exc:
+        code = str(exc)
+        output({"status": "APPLY_PREPARATION_REJECTED", "error_code": code}, as_json=as_json)
+        invalid = code in {"APPLY_REVIEW_RUN_ID_INVALID", "SOURCE_RUN_NOT_FOUND"}
+        raise typer.Exit(2 if invalid else 4 if code.endswith("UNSUPPORTED") else 7) from None
+    except (OSError, sqlite3.Error, ValueError):
+        output(
+            {"status": "APPLY_PREPARATION_REJECTED", "error_code": "CONTROL_STATE_UNAVAILABLE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(7) from None
+    except KeyboardInterrupt:
+        output({"status": "PREPARATION_INTERRUPTED", "files_written": 0}, as_json=as_json)
+        raise typer.Exit(130) from None
+
+
+@app.command(name="inspect-apply")
+def inspect_apply_command(
+    ctx: typer.Context,
+    operation_id: str,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Read a stored apply proposal and its approval; never migrates or executes."""
+    store: SQLiteStore | None = None
+    try:
+        database = options(ctx).state_dir / "state.sqlite3"
+        if not database.is_file():
+            raise KeyError(operation_id)
+        store = SQLiteStore.read_only(database)
+        view = ApplyOperations(store).view(operation_id)
+        output(view.model_dump(mode="json"), as_json=as_json)
+    except KeyError:
+        output(
+            {"status": "INVALID_INPUT", "error_code": "APPLY_OPERATION_NOT_FOUND"}, as_json=as_json
+        )
+        raise typer.Exit(2) from None
+    except (ApplyOperationRejected, ApprovalRejected) as exc:
+        output({"status": "APPLY_INSPECTION_REJECTED", "error_code": str(exc)}, as_json=as_json)
+        raise typer.Exit(7) from None
+    except (OSError, sqlite3.Error, ValueError):
+        output(
+            {"status": "APPLY_INSPECTION_REJECTED", "error_code": "CONTROL_STATE_UNAVAILABLE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(7) from None
     finally:
         if store is not None:
             store.close()

@@ -26,5 +26,5 @@ M1 后真实项目计划通过 Docker Desktop 的 Linux 容器执行，需要先
 对应阶段；不使用 Windows 宿主 shell 作为 Docker 的替代执行方式。
 
 新增 review-apply 当前只提供 POSIX 的只读文件审查适配；缺 descriptor-relative 安全读取
-能力时退出 4，不将 Linux 测试解释为 Windows 支持。实际 ApplyOperation、回写审批、
-逐文件日志与恢复仍待实现，见 [APPLY](APPLY.md)。
+能力时退出 4，不将 Linux 测试解释为 Windows 支持。独立 ApplyOperation/审批准备与查询
+已接通，真实写入、逐文件日志与恢复仍待实现，见 [APPLY](APPLY.md)。
