@@ -9,18 +9,32 @@ from coding_harness.contracts.types import Contract, content_hash, new_id, utc_n
 from coding_harness.contracts.workspace import FileEntry
 
 type Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
-type MemoryKind = Literal[
-    "observed_test_command", "observed_build_command", "observed_project_structure"
-]
+type CommandKind = Literal["observed_test_command", "observed_build_command"]
+type MemoryKind = CommandKind | Literal["observed_project_structure", "observed_command_failure"]
+type MemoryTrust = Literal["observed_exit_zero", "observed_frozen_listing", "observed_exit_nonzero"]
 type MemoryValidity = Literal["UNCHECKED", "MATCHING", "POSSIBLY_STALE", "UNKNOWN"]
 
 STRUCTURE_SAMPLE_LIMIT = 32
 
 
-class ObservedCommand(Contract):
+class _CommandInvocation(Contract):
     argv: list[str] = Field(min_length=1, max_length=100)
     cwd: str
+
+
+class ObservedCommand(_CommandInvocation):
     exit_code: Literal[0] = 0
+
+
+class ObservedCommandFailure(_CommandInvocation):
+    command_kind: CommandKind
+    exit_code: int = Field(ge=1, le=5)
+
+    @model_validator(mode="after")
+    def supported_exit(self) -> ObservedCommandFailure:
+        if self.command_kind == "observed_build_command" and self.exit_code != 1:
+            raise ValueError("Unsupported build exit code")
+        return self
 
 
 class ObservedStructure(Contract):
@@ -45,7 +59,7 @@ class ProjectMemory(Contract):
     project_id: Digest
     namespace: Literal["project"] = "project"
     kind: MemoryKind = "observed_test_command"
-    content: ObservedCommand | ObservedStructure
+    content: ObservedCommand | ObservedStructure | ObservedCommandFailure
     source_run_id: str = Field(pattern=r"^run_[a-f0-9]{32}$")
     source_attempt_id: str = Field(pattern=r"^attempt_[a-f0-9]{32}$")
     source_event_ids: list[str] = Field(min_length=4)
@@ -57,7 +71,7 @@ class ProjectMemory(Contract):
     policy_revision: str
     created_at: datetime = Field(default_factory=utc_now)
     validity: MemoryValidity = "UNCHECKED"
-    trust_level: Literal["observed_exit_zero", "observed_frozen_listing"] = "observed_exit_zero"
+    trust_level: MemoryTrust = "observed_exit_zero"
     disabled: bool = False
     checked_at: datetime | None = None
     checked_manifest_hash: Digest | None = None
@@ -65,10 +79,22 @@ class ProjectMemory(Contract):
 
     @model_validator(mode="after")
     def content_matches_kind(self) -> ProjectMemory:
-        structure = self.kind == "observed_project_structure"
-        if structure != isinstance(self.content, ObservedStructure) or structure != (
-            self.trust_level == "observed_frozen_listing"
-        ):
+        if isinstance(self.content, ObservedStructure):
+            valid = (
+                self.kind == "observed_project_structure"
+                and self.trust_level == "observed_frozen_listing"
+            )
+        elif isinstance(self.content, ObservedCommandFailure):
+            valid = (
+                self.kind == "observed_command_failure"
+                and self.trust_level == "observed_exit_nonzero"
+            )
+        else:
+            valid = (
+                self.kind in {"observed_test_command", "observed_build_command"}
+                and self.trust_level == "observed_exit_zero"
+            )
+        if not valid:
             raise ValueError("Memory kind, content and evidence disagree")
         return self
 
@@ -96,7 +122,12 @@ class StructureReference(_ReferenceSource):
     trust_level: Literal["observed_frozen_listing"] = "observed_frozen_listing"
 
 
-type ProjectReference = MemoryReference | StructureReference
+class FailureReference(_ReferenceSource):
+    failure: ObservedCommandFailure
+    trust_level: Literal["observed_exit_nonzero"] = "observed_exit_nonzero"
+
+
+type ProjectReference = MemoryReference | StructureReference | FailureReference
 
 
 class MemorySelection(Contract):
@@ -125,4 +156,6 @@ def reference_for(memory: ProjectMemory) -> ProjectReference:
     }
     if isinstance(memory.content, ObservedStructure):
         return StructureReference.model_validate({**source, "structure": memory.content})
+    if isinstance(memory.content, ObservedCommandFailure):
+        return FailureReference.model_validate({**source, "failure": memory.content})
     return MemoryReference.model_validate({**source, "command": memory.content})

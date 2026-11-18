@@ -8,7 +8,12 @@ from pathlib import Path
 from coding_harness.contracts.memory import ProjectMemory
 from coding_harness.contracts.types import content_hash
 from coding_harness.evaluation.candidates import manifest_hash
-from coding_harness.memory.sources import MemoryRejected, admit_command, admit_structure
+from coding_harness.memory.sources import (
+    MemoryRejected,
+    admit_command,
+    admit_failure,
+    admit_structure,
+)
 from coding_harness.runtime.workspaces import WorkspaceError, create_snapshot
 from coding_harness.state.sqlite import SQLiteStore
 
@@ -33,6 +38,10 @@ class ProjectMemories:
 
     def record_structure(self, run_id: str, attempt_id: str) -> ProjectMemory:
         memory = admit_structure(self.store, self.state_dir, self.project_id, run_id, attempt_id)
+        return self.store.create_memory(memory)
+
+    def record_failure(self, run_id: str, attempt_id: str) -> ProjectMemory:
+        memory = admit_failure(self.store, self.state_dir, self.project_id, run_id, attempt_id)
         return self.store.create_memory(memory)
 
     def memories(self) -> list[ProjectMemory]:

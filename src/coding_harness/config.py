@@ -69,12 +69,18 @@ class MemoryConfig(Contract):
         "observed_test_and_build_commands",
         "observed_project_structure",
         "observed_commands_and_structure",
+        "observed_command_failures",
+        "observed_all",
     ]
     max_input_tokens: int = Field(default=2048, ge=128, le=8192)
     max_entries: int = Field(default=3, ge=1, le=10)
     max_candidates: int = Field(default=16, ge=1, le=32)
 
     def allows(self, kind: MemoryKind) -> bool:
+        if self.mode == "observed_all":
+            return True
+        if kind == "observed_command_failure" or self.mode == "observed_command_failures":
+            return kind == "observed_command_failure" and self.mode == "observed_command_failures"
         if self.mode == "observed_commands_and_structure":
             return True
         if kind == "observed_project_structure":

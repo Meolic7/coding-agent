@@ -16,7 +16,7 @@ from coding_harness.contracts.memory import (
     reference_for,
 )
 from coding_harness.contracts.types import RunStatus, content_hash
-from coding_harness.memory.sources import admit_command, admit_structure
+from coding_harness.memory.sources import admit_command, admit_failure, admit_structure
 from coding_harness.runtime.run_setup import validate_snapshot
 from coding_harness.state.sqlite import SQLiteStore
 
@@ -28,6 +28,10 @@ _OBSERVATIONS = {
     "checked_at",
     "checked_manifest_hash",
     "check_reason",
+}
+_SPECIAL_MEMORY = {
+    "observed_project_structure": (admit_structure, "DUPLICATE_STRUCTURE"),
+    "observed_command_failure": (admit_failure, "DUPLICATE_FAILURE"),
 }
 
 
@@ -97,8 +101,9 @@ def select_memories(state_dir: Path, run_id: str, config: MemoryConfig) -> Memor
                 ):
                     skipped["EXECUTION_SCOPE_MISMATCH"] += 1
                     continue
-                structure = memory.kind == "observed_project_structure"
-                admit = admit_structure if structure else admit_command
+                admit, duplicate = _SPECIAL_MEMORY.get(
+                    memory.kind, (admit_command, "DUPLICATE_COMMAND")
+                )
                 observed = admit(
                     store, state_dir, project_id, memory.source_run_id, memory.source_attempt_id
                 )
@@ -109,7 +114,7 @@ def select_memories(state_dir: Path, run_id: str, config: MemoryConfig) -> Memor
                     continue
                 content_key = memory.kind, content_hash(memory.content.model_dump_json())
                 if content_key in seen:
-                    skipped["DUPLICATE_STRUCTURE" if structure else "DUPLICATE_COMMAND"] += 1
+                    skipped[duplicate] += 1
                     continue
                 reference = reference_for(memory)
                 if (

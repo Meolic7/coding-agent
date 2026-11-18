@@ -209,10 +209,15 @@ def _memory_operation(
         store = SQLiteStore(settings.state_dir / "state.sqlite3")
         service = ProjectMemories(store, settings.state_dir, project)
         result: dict[str, object] = {"commands_executed": 0, "project_id": service.project_id}
-        if operation in {"record", "record-structure"}:
-            record = service.record_structure if operation == "record-structure" else service.record
+        recorders = {
+            "record": service.record,
+            "record-structure": service.record_structure,
+            "record-failure": service.record_failure,
+        }
+        if operation in recorders:
             result.update(
-                status="RECORDED", memory=record(run_id, attempt_id).model_dump(mode="json")
+                status="RECORDED",
+                memory=recorders[operation](run_id, attempt_id).model_dump(mode="json"),
             )
         elif operation in {"list", "check"}:
             memories = service.memories() if operation == "list" else service.check()
@@ -282,6 +287,18 @@ def memory_record_structure(
     _memory_operation(
         ctx, project, "record-structure", as_json, run_id=run_id, attempt_id=attempt_id
     )
+
+
+@memory_app.command(name="record-failure")
+def memory_record_failure(
+    ctx: typer.Context,
+    run_id: str,
+    attempt_id: str,
+    project: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Record a supported command's nonzero exit against a verified baseline."""
+    _memory_operation(ctx, project, "record-failure", as_json, run_id=run_id, attempt_id=attempt_id)
 
 
 @memory_app.command(name="list")

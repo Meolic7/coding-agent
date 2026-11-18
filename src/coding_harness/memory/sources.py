@@ -8,8 +8,11 @@ from typing import Literal
 from coding_harness.contracts.interfaces import StateStore
 from coding_harness.contracts.memory import (
     STRUCTURE_SAMPLE_LIMIT,
+    CommandKind,
     MemoryKind,
+    MemoryTrust,
     ObservedCommand,
+    ObservedCommandFailure,
     ObservedStructure,
     ProjectMemory,
 )
@@ -23,6 +26,8 @@ from coding_harness.evaluation.candidates import CandidateRejected, manifest_has
 from coding_harness.runtime.frozen_export import FrozenExportRejected, read_frozen_export
 from coding_harness.runtime.workspaces import WorkspaceError, excluded
 from coding_harness.tools.schema import ListFiles, RunCommand, normalize, relative_path
+
+type MemorySource = Literal["command", "structure", "failure"]
 
 
 class MemoryRejected(ValueError):
@@ -48,7 +53,7 @@ def frozen_files(root: Path) -> tuple[WorkspaceSnapshot, ChangeSet, list[FileEnt
         raise MemoryRejected(str(exc).replace("FROZEN_", "MEMORY_", 1)) from None
 
 
-def _command_kind(argv: list[str]) -> MemoryKind:
+def _command_kind(argv: list[str]) -> CommandKind:
     """Admit only fixed build flags or a small pytest grammar without free-form options."""
     if argv[:3] == ["python", "-m", "build"]:
         flags = set(argv[3:])
@@ -89,13 +94,19 @@ def _command_kind(argv: list[str]) -> MemoryKind:
 def admit_command(
     store: StateStore, state_dir: Path, project_id: str, run_id: str, attempt_id: str
 ) -> ProjectMemory:
-    return _admit_memory(store, state_dir, project_id, run_id, attempt_id, "run_command")
+    return _admit_memory(store, state_dir, project_id, run_id, attempt_id, "command")
 
 
 def admit_structure(
     store: StateStore, state_dir: Path, project_id: str, run_id: str, attempt_id: str
 ) -> ProjectMemory:
-    return _admit_memory(store, state_dir, project_id, run_id, attempt_id, "list_files")
+    return _admit_memory(store, state_dir, project_id, run_id, attempt_id, "structure")
+
+
+def admit_failure(
+    store: StateStore, state_dir: Path, project_id: str, run_id: str, attempt_id: str
+) -> ProjectMemory:
+    return _admit_memory(store, state_dir, project_id, run_id, attempt_id, "failure")
 
 
 def _admit_memory(
@@ -104,14 +115,14 @@ def _admit_memory(
     project_id: str,
     run_id: str,
     attempt_id: str,
-    tool: Literal["run_command", "list_files"],
+    source: MemorySource,
 ) -> ProjectMemory:
     if not re.fullmatch(r"run_[a-f0-9]{32}", run_id) or not re.fullmatch(
         r"attempt_[a-f0-9]{32}", attempt_id
     ):
         raise MemoryRejected("MEMORY_SOURCE_ID_INVALID")
     try:
-        return _admit(store, state_dir, project_id, run_id, attempt_id, tool)
+        return _admit(store, state_dir, project_id, run_id, attempt_id, source)
     except MemoryRejected:
         raise
     except (CandidateRejected, WorkspaceError, OSError, ValueError, KeyError, RecursionError):
@@ -143,7 +154,7 @@ def _admit(
     project_id: str,
     run_id: str,
     attempt_id: str,
-    tool: Literal["run_command", "list_files"],
+    source: MemorySource,
 ) -> ProjectMemory:
     run = store.read_run(run_id)
     session = store.read_session(run.session_id)
@@ -170,13 +181,19 @@ def _admit(
         raise MemoryRejected("MEMORY_ATTEMPT_NOT_FOUND")
     attempt = selected[0]
     identity, result = attempt.execution_identity, attempt.result
+    tool = "list_files" if source == "structure" else "run_command"
     expected_exit = 0 if tool == "run_command" else None
+    expected_status = "failed" if source == "failure" else "succeeded"
     if (
         attempt.run_id != run_id
-        or attempt.status != "SUCCEEDED"
+        or attempt.status != expected_status.upper()
         or result is None
-        or result.status != "succeeded"
-        or result.exit_code != expected_exit
+        or result.status != expected_status
+        or (
+            result.exit_code not in {1, 2, 3, 4, 5} or result.data.get("simulated") is not False
+            if source == "failure"
+            else result.exit_code != expected_exit
+        )
         or result.error is not None
         or result.tool_call_id != attempt.tool_call_id
         or identity is None
@@ -189,33 +206,62 @@ def _admit(
         or attempt.decision.action_hash != attempt.action.arguments_hash
         or action_hash(tool, attempt.action.arguments) != attempt.action.arguments_hash
     ):
-        code = (
-            "MEMORY_COMMAND_NOT_OBSERVED"
-            if tool == "run_command"
-            else "MEMORY_LISTING_NOT_OBSERVED"
+        raise MemoryRejected(
+            {
+                "command": "MEMORY_COMMAND_NOT_OBSERVED",
+                "structure": "MEMORY_LISTING_NOT_OBSERVED",
+                "failure": "MEMORY_FAILURE_NOT_OBSERVED",
+            }[source]
         )
-        raise MemoryRejected(code)
     if normalize(tool, attempt.action.arguments) != attempt.action:
         raise MemoryRejected("MEMORY_ACTION_NOT_CANONICAL")
-    # A later mutation would detach the observation from the frozen files.
-    for later in attempts[attempts.index(attempt) + 1 :]:
-        if later.status not in {"DENIED", "NOT_EXECUTED"} and later.action.tool_name not in {
+    # A later mutation detaches the observation from the frozen files. Failure evidence
+    # additionally requires a stable baseline across the entire source run.
+    position = attempts.index(attempt)
+    others = attempts[position + 1 :]
+    if source == "failure":
+        others = attempts[:position] + others
+    for other in others:
+        if other.status not in {"DENIED", "NOT_EXECUTED"} and other.action.tool_name not in {
             "read_file",
             "list_files",
             "search",
         }:
-            raise MemoryRejected("MEMORY_LATER_MUTATION")
+            raise MemoryRejected(
+                "MEMORY_FAILURE_BASELINE_CHANGED"
+                if source == "failure"
+                else "MEMORY_LATER_MUTATION"
+            )
     kind: MemoryKind
-    content: ObservedCommand | ObservedStructure
+    trust: MemoryTrust = "observed_exit_zero"
+    content: ObservedCommand | ObservedStructure | ObservedCommandFailure
     if tool == "run_command":
         command = RunCommand.model_validate(attempt.action.arguments)
-        kind = _command_kind(command.argv)
+        command_kind = _command_kind(command.argv)
         if command.cwd != ".":
             _path(command.cwd)
-        content = ObservedCommand(argv=command.argv, cwd=command.cwd)
+        if source == "failure":
+            if result.exit_code is None or (
+                command_kind == "observed_build_command" and result.exit_code != 1
+            ):
+                raise MemoryRejected("MEMORY_FAILURE_EXIT_UNSUPPORTED")
+            kind, trust = "observed_command_failure", "observed_exit_nonzero"
+            content = ObservedCommandFailure(
+                argv=command.argv,
+                cwd=command.cwd,
+                command_kind=command_kind,
+                exit_code=result.exit_code,
+            )
+        else:
+            kind = command_kind
+            content = ObservedCommand(argv=command.argv, cwd=command.cwd)
     snapshot, changes, files = frozen_files(state_dir / "runs" / run_id)
     if content_hash(snapshot.source_root_ref) != project_id:
         raise MemoryRejected("MEMORY_PROJECT_MISMATCH")
+    if source == "failure" and (
+        changes.changes or any(item.reason != "DEFAULT_EXCLUSION" for item in snapshot.exclusions)
+    ):
+        raise MemoryRejected("MEMORY_FAILURE_BASELINE_CHANGED")
     prepared = [event for event in events if event.kind == "workspace.prepared"]
     exported = [event for event in events if event.kind == "workspace.exported"]
     started = [
@@ -223,10 +269,11 @@ def _admit(
         for event in events
         if event.kind == "tool.started" and event.payload.get("attempt_id") == attempt_id
     ]
+    result_event = "tool.failed" if source == "failure" else "tool.completed"
     completed = [
         event
         for event in events
-        if event.kind == "tool.completed" and event.payload.get("attempt_id") == attempt_id
+        if event.kind == result_event and event.payload.get("attempt_id") == attempt_id
     ]
     if any(len(group) != 1 for group in (prepared, started, completed, exported)):
         raise MemoryRejected("MEMORY_AUDIT_INCOMPLETE")
@@ -237,10 +284,12 @@ def _admit(
         or p.payload.get("manifest_hash") != snapshot.manifest_hash
         or s.payload.get("execution_identity") != identity.model_dump(mode="json")
         or "exit_code" not in c.payload
-        or c.payload.get("exit_code") != expected_exit
-        or tool == "list_files"
+        or c.payload.get("exit_code") != result.exit_code
+        or source != "command"
         and c.payload.get("truncated") is not result.truncated
-        or c.payload.get("status") != "succeeded"
+        or source == "failure"
+        and ("error_code" not in c.payload or c.payload["error_code"] is not None)
+        or c.payload.get("status") != expected_status
         or c.payload.get("tool_call_id") != attempt.tool_call_id
         or e.payload.get("complete") is not True
         or e.payload.get("changeset_hash") != changes.changeset_hash
@@ -259,7 +308,7 @@ def _admit(
         "final_manifest_hash": final_hash,
     }
     if tool == "list_files":
-        kind = "observed_project_structure"
+        kind, trust = "observed_project_structure", "observed_frozen_listing"
         content, listing_hash = _structure(
             ListFiles.model_validate(attempt.action.arguments), result, files
         )
@@ -277,5 +326,5 @@ def _admit(
         source_evidence_hash=content_hash(json.dumps(evidence, sort_keys=True)),
         image_id=image_id,
         policy_revision=run.policy_revision,
-        trust_level="observed_frozen_listing" if tool == "list_files" else "observed_exit_zero",
+        trust_level=trust,
     )

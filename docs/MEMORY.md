@@ -1,12 +1,13 @@
 # 项目记忆：显式登记和文件有效性
 
 当前支持有来源的 `observed_test_command`、`observed_build_command` 和
-`observed_project_structure`。登记和引用均由用户显式启用，引用受上下文预算约束。
-约束、失败经验和结构化模型摘要仍待实现。
+`observed_project_structure`、`observed_command_failure`。登记和引用均由用户显式启用，
+引用受上下文预算约束。已确认约束和结构化模型摘要仍待实现。
 
 ```sh
 harness --state-dir CONTROL memory record-command RUN_ID ATTEMPT_ID --project PROJECT --json
 harness --state-dir CONTROL memory record-structure RUN_ID ATTEMPT_ID --project PROJECT --json
+harness --state-dir CONTROL memory record-failure RUN_ID ATTEMPT_ID --project PROJECT --json
 harness --state-dir CONTROL memory list --project PROJECT --json
 harness --state-dir CONTROL memory check --project PROJECT --json
 harness --state-dir CONTROL memory disable MEMORY_ID --project PROJECT --json
@@ -21,14 +22,17 @@ RUN_ID/ATTEMPT_ID 可从 `status`/`trace` 的持久化记录查看。每个命�
 
 - 来源必须是同一项目、已 COMPLETED 的常规 Docker Agent run。已登记的评测试次与 grader
   不作为项目记忆来源。
-- 指定 attempt 必须经 ALLOW，具有匹配的 Docker 执行身份和成功结果，动作 hash/策略与来源绑定。
+- 指定 attempt 必须经 ALLOW，具有匹配的 Docker 执行身份和已提交结果，动作 hash/策略与来源绑定。
   其后不能有可能修改工作区的 attempt。
-- 命令来源必须是规范化 `run_command`，退出码须为 0。
+- 成功命令来源必须是规范化 `run_command`，退出码须为 0。
 - 测试命令接受 `python -m pytest` 或 `pytest`，支持少量无值标志和简单相对测试路径或节点 ID。
 - 构建命令接受 `python -m build --no-isolation --wheel` 或 `python -m build --no-isolation --sdist`，
   两种格式可以同时指定。只支持这三个标志，每个最多一次，无位置参数，通过已核对的 cwd
   选择构建目录。原执行镜像需具备 `build` 和项目所需的构建依赖。登记只读取已有工具记录。
 - 选项值、插件、内联代码、环境变量和自由文本过滤不进入命令记忆。
+- 失败经验接受同范围的 pytest 退出码 1–5 和 Python build 退出码 1。指定尝试必须有原始
+  Docker 进程退出和对应的 `tool.failed` 事件，基础设施错误、取消、超时和模拟结果拒绝登记。
+  整个来源 run 只能有这一次可能修改工作区的动作，完整导入与冻结最终文件清单必须一致。
 - 结构来源必须是实际 worker 格式的 `list_files`。要求 `glob="*"`、完整且未截断、带至少一个文件。
   以选定目录和规范化相对路径为准，将工具返回的有序列表与冻结最终清单逐项比对。
   冻结清单记录文件，空目录无法提供这种证据。
@@ -38,7 +42,8 @@ RUN_ID/ATTEMPT_ID 可从 `status`/`trace` 的持久化记录查看。每个命�
 
 命令内容保留 argv/cwd/exit_code。结构内容保留目录、匹配文件总数及排序后最多 32 条相对路径。
 `trust_level=observed_frozen_listing` 表示历史列表与该次冻结清单一致，证据摘要包含完整列表的 hash。
-两类记录均排除 stdout/stderr、源文件内容、凭据和评测答案，并记录 run/attempt/event IDs、
+`trust_level=observed_exit_nonzero` 记录命令类别、argv/cwd 和历史退出码。诊断原因需用当前工具调查。
+各类记录均排除 stdout/stderr、源文件内容、凭据和评测答案，并记录 run/attempt/event IDs、
 最终文件 hash/大小/可执行位、镜像身份、策略版本和证据 hash。
 `trust_level=observed_exit_zero` 只表示指定命令曾报告退出 0，不能代替独立 grader，亦不证明
 命令适用于之后的文件、策略、依赖或镜像。构建记忆不检查 wheel/sdist 内容或发布状态。
@@ -73,6 +78,7 @@ SQL schema 4 增加 memories 表及来源外键，schema 1/2/3 事务升级，�
 script 或明确模型配置一起使用。`observed_test_commands` 只引用测试命令。
 `observed_test_and_build_commands` 包含测试与构建命令。`observed_project_structure` 只引用
 文件结构。`observed_commands_and_structure` 同时引用这三种记忆，使用同一组候选、数量和输入预算。
+`observed_command_failures` 只引用失败退出；`observed_all` 在同一预算内包含目前支持的全部类型。
 memory 未配置时保留原完整/近期历史行为，不读取记忆表。
 启用时必须同时声明有界 context；默认 max_input_tokens=2048、max_entries=3、max_candidates=16，
 上限分别为 8192、10、32。命名为 tokens 的限额继续采用保守 UTF-8 JSON 字节估算，不是供应商
@@ -98,7 +104,7 @@ memory_id 稳定扫描有界候选，按类型和内容去重。
 其新路径。实际 Docker 管理权限与控制目录仍为可信边界，不抵御管理员直接改写运行卷。
 
 引用以明确标为 UNTRUSTED HISTORICAL PROJECT REFERENCES 的派生 assistant 数据消息
-进入模型视图。每条引用包含命令或文件结构、对应信任级别、来源 run/attempt/event IDs、
+进入模型视图。每条引用包含对应的命令、失败退出或文件结构、信任级别、来源 run/attempt/event IDs、
 清单/证据 hash、镜像和策略。原始消息保留。模型若提出执行，仍须经统一网关、当前策略、
 审批和预算。
 

@@ -17,7 +17,7 @@ from coding_harness.state.sqlite import SQLiteStore
 pytestmark = pytest.mark.docker
 
 
-@pytest.mark.parametrize("kind", ["command", "structure"])
+@pytest.mark.parametrize("kind", ["command", "structure", "failure"])
 async def test_real_imported_baseline_references_a_previous_observation(tmp_path, kind):
     sandbox = SandboxConfig(image=os.environ.get("HARNESS_TEST_IMAGE"))
     report = await asyncio.to_thread(docker_report, sandbox)
@@ -25,8 +25,9 @@ async def test_real_imported_baseline_references_a_previous_observation(tmp_path
         pytest.fail("BLOCKED_ENVIRONMENT: " + ", ".join(report.blockers), pytrace=False)
     project, state = tmp_path / "project", tmp_path / "control"
     await asyncio.to_thread(project.mkdir)
+    expected = "0" if kind == "failure" else "1"
     await asyncio.to_thread(
-        (project / "test_smoke.py").write_text, "def test_smoke():\n    assert 1 == 1\n"
+        (project / "test_smoke.py").write_text, f"def test_smoke():\n    assert 1 == {expected}\n"
     )
     store = SQLiteStore(state / "state.sqlite3")
     workspaces = []
@@ -36,9 +37,9 @@ async def test_real_imported_baseline_references_a_previous_observation(tmp_path
     ]
     try:
         observation = (
-            _tool("run_command", {"argv": ["python", "-m", "pytest", "-q"]})
-            if kind == "command"
-            else _tool("list_files", {})
+            _tool("list_files", {})
+            if kind == "structure"
+            else _tool("run_command", {"argv": ["python", "-m", "pytest", "-q"]})
         )
         source_script = ScriptDefinition(turns=[observation, finish])
         application, old, workspace = build_docker_run(
@@ -55,9 +56,12 @@ async def test_real_imported_baseline_references_a_previous_observation(tmp_path
         assert (await application.execute(old.run_id)).run.status == RunStatus.COMPLETED
         observed = store.attempts(old.run_id)[0]
         memories = ProjectMemories(store, state, project)
-        record = memories.record if kind == "command" else memories.record_structure
+        record, mode = {
+            "command": (memories.record, "observed_test_commands"),
+            "structure": (memories.record_structure, "observed_project_structure"),
+            "failure": (memories.record_failure, "observed_command_failures"),
+        }[kind]
         memory = record(old.run_id, observed.attempt_id)
-        mode = "observed_test_commands" if kind == "command" else "observed_project_structure"
         config = Config(
             sandbox=sandbox,
             context=ContextConfig(strategy="none", max_input_tokens=30000),
