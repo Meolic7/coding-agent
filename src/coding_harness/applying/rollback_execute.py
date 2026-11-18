@@ -1,4 +1,4 @@
-"""Explicit Linux rollback with independent approvals and durable per-file intent/result logs."""
+"""Explicit host rollback with independent approvals and durable per-file intent/result logs."""
 
 import argparse
 import asyncio
@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 from filelock import FileLock, Timeout
@@ -21,10 +22,13 @@ from coding_harness.applying.filesystem import (
 from coding_harness.applying.native import AtomicRename, lock_project
 from coding_harness.applying.project import ProjectReader, identity
 from coding_harness.applying.recovery import inspect_recovery, observed_file
+from coding_harness.applying.review import open_review_paths
 from coding_harness.applying.rollback_files import open_retained
 from coding_harness.applying.rollback_recovery import inspect_rollback_recovery
+from coding_harness.applying.windows_rollback import perform_windows_rollback
 from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.rollback import (
+    WINDOWS_ROLLBACK_WRITER,
     RollbackChange,
     RollbackContinuationPlan,
     RollbackOperation,
@@ -197,14 +201,14 @@ def _perform(
     try:
         results = {}
         for index, change in enumerate(operation.plan.changes):
-            if stop_at_boundary(operations, operation.rollback_id):
+            if operations.cancel_at_boundary(operation.rollback_id):
                 return
             results[change.source_index] = (
                 index,
                 _one_file(operation, change, index, operations, root, slots, atomic),
             )
         source = operation.plan.source
-        if stop_at_boundary(operations, operation.rollback_id):
+        if operations.cancel_at_boundary(operation.rollback_id):
             return
         assert root.descriptor is not None
         # Check the whole original scope, retaining versions observed immediately after each effect.
@@ -234,13 +238,6 @@ def _perform(
         operations.finish(operation.rollback_id, "ROLLED_BACK")
     finally:
         slots.close()
-
-
-def stop_at_boundary(operations: RollbackOperations, rollback_id: str) -> bool:
-    if not operations.record(rollback_id).cancel_requested:
-        return False
-    operations.finish(rollback_id, "ROLLBACK_CANCELLED", "ROLLBACK_CANCEL_CONFIRMED")
-    return True
 
 
 def execute_rollback(state: Path, rollback_id: str) -> RollbackOperationView:
@@ -281,11 +278,24 @@ def execute_rollback(state: Path, rollback_id: str) -> RollbackOperationView:
                 )
             if approval.consumed_at is not None:
                 raise ApprovalRejected("APPROVAL_ALREADY_CONSUMED")
-            atomic = AtomicRename()
             project = Path(operation.plan.source.plan.project_root_ref)
-            with EvaluationDirectory(project) as root:
-                assert root.descriptor is not None
-                lock_project(root.descriptor)
+            with ExitStack() as locks:
+                atomic = None
+                root = None
+                native = None
+                if operation.plan.writer_contract == WINDOWS_ROLLBACK_WRITER:
+                    state, project, native = locks.enter_context(open_review_paths(state, project))
+                    if native is None:
+                        raise RollbackRejected("ROLLBACK_WRITER_PLATFORM_UNSUPPORTED")
+                    try:
+                        locks.enter_context(native.files.project_lock(native.identity_hash()))
+                    except BlockingIOError:
+                        raise RollbackRejected("ROLLBACK_PROJECT_LOCK_BUSY") from None
+                else:
+                    atomic = AtomicRename()
+                    root = locks.enter_context(EvaluationDirectory(project))
+                    assert root.descriptor is not None
+                    lock_project(root.descriptor)
                 try:
                     review = (
                         inspect_rollback_recovery(state, operation.plan.review.rollback_id, project)
@@ -296,11 +306,15 @@ def execute_rollback(state: Path, rollback_id: str) -> RollbackOperationView:
                         exclude={"observed_at"}
                     ) != operation.plan.review.model_dump(exclude={"observed_at"}):
                         raise RollbackRejected("ROLLBACK_PRECONDITION_CHANGED")
-                    # Check case aliases and selected versions before consuming approval.
-                    for change in operation.plan.changes:
-                        ProjectReader(root).read(change.path)
-                    operations.begin(rollback_id)
-                    _perform(operation, operations, root, atomic)
+                    if native is None:
+                        assert root is not None and atomic is not None
+                        # Check case aliases and selected versions before consuming approval.
+                        for change in operation.plan.changes:
+                            ProjectReader(root).read(change.path)
+                        operations.begin(rollback_id)
+                        _perform(operation, operations, root, atomic)
+                    else:
+                        perform_windows_rollback(operation, operations, native)
                 except Exception as exc:
                     current = operations.record(rollback_id)
                     code = (

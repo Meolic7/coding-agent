@@ -1,0 +1,158 @@
+"""Restore confirmed Windows creates and deletes with anchored, no-replace moves."""
+
+from contextlib import ExitStack
+from dataclasses import replace
+
+from coding_harness.applying.recovery import windows_observed_file, windows_version_observation
+from coding_harness.applying.windows_project import WindowsProjectReader, windows_identity
+from coding_harness.contracts.apply_recovery import WindowsObservedFile
+from coding_harness.contracts.rollback import RollbackChange, RollbackOperation, RollbackPlan
+from coding_harness.state.rollback import RollbackOperations, RollbackRejected
+
+_ABSENT = windows_version_observation(None, None)
+type WindowsVersions = tuple[
+    WindowsObservedFile, WindowsObservedFile | None, WindowsObservedFile | None
+]
+
+
+def _versions(
+    reader: WindowsProjectReader,
+    path: str,
+    parent_identity: str,
+    original_path: str | None,
+    counter_path: str | None,
+) -> WindowsVersions:
+    with ExitStack() as checks:
+        current = checks.enter_context(reader.observe(path, verify_on_exit=True))
+        if (
+            current.parent_version is None
+            or windows_identity(current.parent_version) != parent_identity
+        ):
+            raise RollbackRejected("ROLLBACK_PARENT_IDENTITY_CHANGED")
+        original = (
+            checks.enter_context(reader.observe(original_path, verify_on_exit=True))
+            if original_path is not None
+            else None
+        )
+        counter = (
+            checks.enter_context(reader.observe(counter_path, verify_on_exit=True))
+            if counter_path is not None
+            else None
+        )
+        return (
+            windows_observed_file(current),
+            windows_observed_file(original) if original is not None else None,
+            windows_observed_file(counter) if counter is not None else None,
+        )
+
+
+def _move_one(
+    operation: RollbackOperation,
+    operations: RollbackOperations,
+    project: WindowsProjectReader,
+    change: RollbackChange,
+    index: int,
+    slots: ExitStack,
+    private_directories: dict[str, int],
+) -> WindowsVersions:
+    files, key = project.files, operation.rollback_id
+    if change.operation == "update":
+        raise RollbackRejected("ROLLBACK_WINDOWS_REPLACEMENT_UNSUPPORTED")
+    undo_create = change.operation == "delete"
+    reader = WindowsProjectReader(files, project.root)
+    with (
+        reader.observe(change.path, move=undo_create) as current,
+        reader.observe(change.retained_path, move=not undo_create) as original,
+    ):
+        if current.parent is None or current.parent_version is None:
+            raise RollbackRejected("ROLLBACK_PARENT_IDENTITY_CHANGED")
+        parent = windows_identity(current.parent_version)
+        if parent != change.parent_identity_hash or (
+            windows_observed_file(current),
+            windows_observed_file(original),
+        ) != (change.expected, change.retained):
+            raise RollbackRejected("ROLLBACK_PRECONDITION_CHANGED")
+        source = current if undo_create else original
+        if source.handle is None or source.parent is None or source.version is None:
+            raise RollbackRejected("ROLLBACK_MOVE_SOURCE_UNAVAILABLE")
+        operations.file_intent(key, index)
+        if undo_create:
+            destination = private_directories.get(parent)
+            if destination is None:
+                namespace = slots.enter_context(
+                    files.directory(current.parent, ".harness", create=True, exist_ok=True)
+                )
+                destination = slots.enter_context(files.directory(namespace, key, create=True))
+                private_directories[parent] = destination
+            destination_name = f"{index:04d}.original"
+        else:
+            destination, destination_name = current.parent, current.name
+        try:
+            files.move_file(
+                source.parent, source.handle, source.version, destination, destination_name
+            )
+        except FileExistsError:
+            raise RollbackRejected("ROLLBACK_DESTINATION_NAME_COLLISION") from None
+        moved = files.version(source.handle)
+        # A rename may change ChangeTime. The remaining metadata must still match the approved file.
+        if replace(moved, changed=source.version.changed) != source.version:
+            raise RollbackRejected("ROLLBACK_MOVED_FILE_CHANGED")
+        moved_observation = windows_version_observation(source.digest, moved)
+    expected = (
+        (_ABSENT, _ABSENT, moved_observation)
+        if undo_create
+        else (moved_observation, _ABSENT, _ABSENT)
+    )
+    if (
+        _versions(
+            WindowsProjectReader(files, project.root),
+            change.path,
+            change.parent_identity_hash,
+            change.retained_path,
+            operation.slot_path(index),
+        )
+        != expected
+    ):
+        raise RollbackRejected("ROLLBACK_POSTCONDITION_CHANGED")
+    operations.file_restored(key)
+    return expected
+
+
+def perform_windows_rollback(
+    operation: RollbackOperation, operations: RollbackOperations, project: WindowsProjectReader
+) -> None:
+    plan, key = operation.plan, operation.rollback_id
+    assert isinstance(plan, RollbackPlan)
+    results: dict[int, tuple[str, WindowsVersions]] = {}
+    private_directories: dict[str, int] = {}
+    for index in range(len(plan.changes)):
+        with project.observe(operation.slot_path(index), verify_on_exit=True) as slot:
+            if slot.parent_version is not None:
+                raise RollbackRejected("ROLLBACK_SLOT_ALREADY_EXISTS")
+    operations.begin(key)
+    with ExitStack() as slots:
+        for index, change in enumerate(plan.changes):
+            if operations.cancel_at_boundary(key):
+                return
+            versions = _move_one(
+                operation, operations, project, change, index, slots, private_directories
+            )
+            results[change.source_index] = (operation.slot_path(index), versions)
+        if operations.cancel_at_boundary(key):
+            return
+        final = WindowsProjectReader(project.files, project.root)
+        for entry in plan.review.entries:
+            result = results.get(entry.index)
+            counter, expected = (
+                result if result is not None else (None, (entry.current, entry.retained, None))
+            )
+            if (
+                _versions(
+                    final, entry.path, entry.parent_identity_hash, entry.retained_path, counter
+                )
+                != expected
+            ):
+                raise RollbackRejected("ROLLBACK_FINAL_STATE_CHANGED")
+        if final.identity_hash() != plan.source.plan.project_identity_hash:
+            raise RollbackRejected("ROLLBACK_FINAL_STATE_CHANGED")
+        operations.finish(key, "ROLLED_BACK")

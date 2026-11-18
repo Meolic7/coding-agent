@@ -27,8 +27,13 @@ class RollbackRejected(ValueError):
     """Fixed rollback diagnostics only."""
 
 
+def rollback_writer_available(plan: RollbackPlanType) -> bool:
+    platform = "win32" if plan.writer_contract == WINDOWS_ROLLBACK_WRITER else "linux"
+    return sys.platform == platform
+
+
 def require_rollback_writer(plan: RollbackPlanType) -> None:
-    if plan.writer_contract == WINDOWS_ROLLBACK_WRITER:
+    if not rollback_writer_available(plan):
         raise RollbackRejected("ROLLBACK_WRITER_PLATFORM_UNSUPPORTED")
 
 
@@ -521,6 +526,12 @@ class RollbackOperations:
             )
             return updated
 
+    def cancel_at_boundary(self, rollback_id: str) -> bool:
+        if not self.record(rollback_id).cancel_requested:
+            return False
+        self.finish(rollback_id, "ROLLBACK_CANCELLED", "ROLLBACK_CANCEL_CONFIRMED")
+        return True
+
     def _approval(self, operation: RollbackOperation) -> Approval:
         row = self.store.db.execute(
             "SELECT data FROM approvals WHERE approval_id=?", (operation.approval_id,)
@@ -557,8 +568,7 @@ class RollbackOperations:
                         "EXPIRED": "EXPIRED",
                         "CONSUMED": "CONSUMED_REQUIRES_ATTENTION",
                     }[gate.status],
-                    "execution_available": sys.platform == "linux"
-                    and operation.plan.writer_contract != WINDOWS_ROLLBACK_WRITER,
+                    "execution_available": rollback_writer_available(operation.plan),
                     "files_written": None
                     if operation.status == "WAITING_APPROVAL" and gate.status == "CONSUMED"
                     else operation.files_written,

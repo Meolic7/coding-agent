@@ -36,6 +36,7 @@ from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.types import content_hash, utc_now
 from coding_harness.evaluation.files import EvaluationDirectory
 from coding_harness.runtime.docker_client import BoundedProcess
+from coding_harness.runtime.windows_files import WindowsVersion
 from coding_harness.state.apply import ApplyOperationRejected, ApplyOperations
 from coding_harness.state.sqlite import SQLiteStore
 
@@ -192,15 +193,20 @@ def inspect_entry(
     )
 
 
-def windows_observed_file(observation: WindowsObservation) -> WindowsObservedFile:
-    version = observation.version
+def windows_version_observation(
+    digest: str | None, version: WindowsVersion | None
+) -> WindowsObservedFile:
     return WindowsObservedFile(
         platform="windows",
-        content_hash=observation.digest,
+        content_hash=digest,
         version_hash=content_hash(json.dumps(asdict(version), default=bytes.hex))
         if version is not None
         else None,
     )
+
+
+def windows_observed_file(observation: WindowsObservation) -> WindowsObservedFile:
+    return windows_version_observation(observation.digest, observation.version)
 
 
 def inspect_windows_entry(

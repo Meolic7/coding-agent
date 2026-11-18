@@ -1,8 +1,9 @@
-"""Prepare version-bound Windows rollback approvals with the writer still disabled."""
+"""Prepare version-bound Windows rollback approvals and enforce platform boundaries."""
 
 import os
 import shutil
 from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
@@ -16,6 +17,7 @@ from coding_harness.applying.rollback_execute import execute_rollback, rollback_
 from coding_harness.contracts.apply_recovery import WindowsObservedFile
 from coding_harness.contracts.rollback import WINDOWS_ROLLBACK_WRITER, RollbackPlan
 from coding_harness.policy.approvals import ApprovalService
+from coding_harness.state import rollback as rollback_state
 from coding_harness.state.rollback import RollbackOperations, RollbackRejected
 from coding_harness.state.sqlite import SQLiteStore
 
@@ -23,8 +25,9 @@ pytestmark = pytest.mark.contract
 
 
 async def test_windows_rollback_approval_binds_both_versions_without_dispatch(
-    tmp_path, windows_host
+    tmp_path, windows_host, monkeypatch
 ):
+    monkeypatch.setattr(rollback_state, "sys", SimpleNamespace(platform="linux"))
     state, project, _, source_id, slot = await applied(tmp_path)
     before = facts(state, source_id)
     pending = await rollback.prepare_rollback(state, source_id, project)
@@ -129,6 +132,6 @@ async def test_windows_rollback_plan_cannot_be_retagged_as_posix(tmp_path, windo
 async def test_native_windows_prepares_but_does_not_restore_files(tmp_path):
     state, project, _, source_id, slot = await applied(tmp_path)
     result = await rollback.prepare_rollback(state, source_id, project)
-    assert result.status == "WAITING_APPROVAL" and not result.execution_available
+    assert result.status == "WAITING_APPROVAL" and result.execution_available
     assert result.operation.plan.writer_contract == WINDOWS_ROLLBACK_WRITER
     assert slot.read_bytes() == b"old\r\n" and not (project / "delete.txt").exists()

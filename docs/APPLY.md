@@ -105,8 +105,8 @@ Windows 使用按项目文件身份命名的互斥量，并核对受影响路径
 刷盘后发布，已有同名文件会被保留。删除独占打开并复核原文件，通过原句柄把它移到同卷
 `.harness/APPLY_OPERATION_ID/NNNN.original`，保留同一文件 ID 和原内容。完成前核对目标与候选。
 中断时保留文件日志和已有备份，新建阶段可能遗留同目录临时文件。`inspect-apply` 可查看状态，
-`review-apply-recovery` 可核对当前文件和保留原件。`prepare-rollback` 可为确认的新建和删除
-生成独立审批。Windows 回滚执行及版本清理仍待适配。
+`review-apply-recovery` 可核对当前文件和保留原件。确认的新建和删除可准备独立回滚审批，
+经用户批准后再执行。版本清理仍待适配。
 
 控制器取得独立操作锁和项目根目录的 advisory flock，后者可协调不同状态目录指向同一
 项目 inode 的本产品写入器。重新验证完整来源、原项目根身份、所有文件内容和普通权限；
@@ -229,11 +229,11 @@ Windows 准备在持久化前重新打开项目和控制目录，核对规范项
 
 prepare-rollback 退出 3 表示待审批。approve 只记录决定，inspect-rollback 分别显示
 APPROVED_NOT_ROLLED_BACK、DENIED_NOT_ROLLED_BACK、EXPIRED 或 CONSUMED_REQUIRES_ATTENTION。
-准备/批准/查询不消费批准或写原项目，files_written=0；Linux 的 execution_available=true
-仅表示已提供执行适配，不替代实际原子能力检查。每次准备创建新请求，旧批准期限不续期。
+准备/批准/查询不消费批准或写原项目，files_written=0。`execution_available=true` 表示
+操作的写入契约与当前平台匹配，执行还需核对原子文件能力、审批和文件版本。每次准备创建新请求，
+旧批准期限不续期。
 元数据查询只读，不要求原项目/旧版本仍存在，不重新验证当前文件，也不自动迁移旧数据库。
-当前 Windows 回滚方案显示 `execution_available=false`。`rollback` 返回
-`ROLLBACK_WRITER_PLATFORM_UNSUPPORTED`、退出 4，审批未消费，原项目文件无变更。
+跨平台执行返回 `ROLLBACK_WRITER_PLATFORM_UNSUPPORTED`、退出 4，审批未消费，原项目文件无变更。
 
 schema 7 独立保存回滚计划/审计，不复用原回写表。版本 1–6 写入时事务升级，旧 Run/config/
 ApplyOperation JSON 保持原样；失败迁移不留下半张表。只读报告/记忆/审查兼容 schema 3–7，
@@ -241,18 +241,19 @@ ApplyOperation JSON 保持原样；失败迁移不留下半张表。只读报告
 读取平台退出 4，恢复条件/控制状态失败退出 6。中断回收读取进程，准备元数据可能已提交，
 可通过 approvals 查询独立操作 ID；准备阶段原项目文件没有写入。未决恢复派发和清理仍待实现。
 
-## 执行已批准回滚（Linux）
+## 执行已批准回滚
 
 ```sh
 harness --state-dir /CONTROL rollback ROLLBACK_ID --json
 ```
 
-固定可信 -I 工作进程在独立 rollback 锁和原项目根 inode flock 内执行，限时 60 秒、控制
-响应 64 KiB。原子能力缺失时拒绝，没有普通覆盖回退；不运行目标代码、模型或 Docker。
+固定可信 -I 工作进程在独立 rollback 锁和项目锁内执行，限时 60 秒、控制响应 64 KiB。Linux
+项目锁为根 inode flock，Windows 使用与回写相同的项目根身份互斥量。
+执行依赖原子文件能力，拒绝普通覆盖。进程无需运行目标代码、模型或 Docker。
 再次核对原控制证据、全原范围恢复观察（含版本 hash）、相关路径大小写及当前授权，再
 原子消费批准并记录 ROLLING_BACK。文件观察后改回相同字节，版本证据不同也会使旧方案失效。
 
-从原 apply 保留槽中有界复制已核对的旧字节，按原普通权限 stage/fsync；不移动或清理
+Linux 从原 apply 保留槽中有界复制已核对的旧字节，按原普通权限 stage/fsync；不移动或清理
 原保留 inode。使用 renameat2 no-replace 重建已删除文件、exchange 恢复更新，或把应删除
 的候选移动至独立 .harness/ROLLBACK_ID/序号.original。实际被替换的候选 inode 保留，
 编辑器旧句柄之后的写入仍能留在该版本中。原保留 inode 后续的编辑也保留在原位置，
@@ -264,6 +265,12 @@ harness --state-dir /CONTROL rollback ROLLBACK_ID --json
 最终再次核对全部原路径、原保留版本与回滚版本，并在结束事务内复核控制证据才记录
 ROLLED_BACK。多文件非事务，原 apply 的历史终态、计数、来源 run 和模型账本不改写。
 
+Windows 撤销新建时，把重新核对并独占打开的候选文件移到同卷回滚槽。撤销删除时，把已保留的
+原文件移回空闲目标，采用原文件句柄保留其文件 ID 和字节。原回写保留槽随之腾空。两类移动均禁止
+替换已有名称，效果前记录 `file.intent`。效果后及最终复核当前路径、原槽和回滚槽，再记录完成。
+历史回写的结果和日志继续可查，回滚生效后再次审查原回写会看到其文件已偏离当时记录的结果。
+Windows 的现有内容替换、回滚后只读恢复审查和续写仍待适配。
+
 冲突发生在消费前时记录 ROLLBACK_CONFLICT、零确认写入；开始后失败/中断为
 ROLLBACK_INCOMPLETE、files_written=null，未决 INTENT 保留。超时/取消先杀死并回收工作
 进程，再只在同一操作锁空闲时协调元数据，不重放文件操作。重复已完成操作返回原历史
@@ -274,8 +281,7 @@ rollback 退出 0 表示持久 ROLLED_BACK，3 待审批，4 派发前原子平�
 ROLLED_BACK 为当时观察，
 不宣称持续一致性或独立 grader 成功。schema 仍为 7，新生命周期字段有默认值且不进入
 身份 hash，旧待执行 JSON/审批兼容；日志与状态使用既有 rollback 表。进入意图后发生的
-原子能力或其他错误均保留未完成证据。未决恢复与保留版本清理仍待实现，Windows 写入仍需
-单独适配和真实验收。
+原子能力或其他错误均保留未完成证据。未决恢复与保留版本清理仍待实现，Windows 写入需实机验收。
 
 ## 取消回滚
 
@@ -291,7 +297,7 @@ cancellation_confirmed=false，不丢请求或声称已经停止。取消不要�
 执行器在审批消费和新文件意图的 SQL 事务边界再次检查停止标志。已提交意图的当前文件
 仍可完成，并在结果确认后停止后续派发；不会在效果与结果落库之间伪造安全边界。最终
 成功事务也尊重较早的取消，可能在所有文件已恢复后记录 ROLLBACK_CANCELLED，而不宣称
-整项回滚成功。已确认停止的 files_written 可能大于零，已恢复文件、原备份与回滚槽保留，
+整项回滚成功。已确认停止的 files_written 可能大于零，已恢复文件和尚存的版本均保留，
 effects_reversed=false：取消不会撤销此前已经完成的恢复。
 
 控制者已退出且操作锁空闲时，只有没有未决 INTENT 才确认停止。存在未决意图或“审批已
