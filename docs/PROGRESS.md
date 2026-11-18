@@ -9,7 +9,7 @@
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、显式清理和放弃、工具 ASK、审批续接、检查点重启、结果补记、续接、导出恢复及本地 OTLP 追踪 | 离线恢复、审批、取消、清理、检查点、结果补记、续接及本地追踪 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、脚本/显式实时批次、公开输入核对和只读汇总；真实模型批次验收待补齐 | 离线协议/评分/报告/登记/脚本与实时编排 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | COMPLETE：完整和近期视图、确定性证据压缩、结构化模型摘要、四类项目记忆及来源、失效和预算引用 | 离线 CTX01/CTX02 PASS；真实 Docker BLOCKED_ENVIRONMENT；模型质量与成本影响 NOT_RUN |
-| M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 回写/回滚、取消、完整版本核对与首代受控续写；保留原/被替换版本和日志，多代续写/未决决策/清理与 Windows 适配待实现 | Linux 文件/真实进程故障、取消/版本核对/回滚/首代续写 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
+| M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 回写/回滚、取消、完整版本核对与首代受控续写，PowerShell 验收入口；多代续写/未决决策/清理与 Windows 适配待实现 | Linux 文件故障、取消/版本核对/回滚/首代续写 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
 
 ## 已实现
 
@@ -1407,3 +1407,25 @@ Ruff、格式和 mypy（114 个源文件）通过。wheel 与 sdist 构建通过
 
 最终 wheel 从仓库外运行完整离线回归，**1430 passed / 32 deselected**。Ruff、格式与 mypy
 （115 个源文件）通过。wheel 与 sdist 构建通过，原开发规格、依赖锁和已固定执行镜像保持一致。
+
+## M5 PowerShell 验收入口
+
+`scripts/windows_acceptance.ps1` 调用已安装 CLI，保存平台和版本信息、每步退出码、输出与报告。
+离线模式检查 CLI、状态和追踪，接入 Windows CI。Docker 模式只运行新建的 CRLF 合成项目，
+覆盖冻结 diff、回写冲突、显式审批、回写与资源清理，可指定不同盘符的证据和项目父目录。
+
+取消模式区分活跃控制器协调和 Ctrl+C 后重新打开的检查。后者记录已实际运行的容器，核对
+原尝试、调用恢复与取消，并保留未确认状态。只有持久取消确认后才清理。Windows 原生文件适配
+和实机验证仍待完成。 [验收手册](WINDOWS.md)
+
+8 项离线契约覆盖 CLI 和保留证据、无 Docker 预检、参数校验、合成回写审批流程，以及恢复状态分支。
+从仓库外用 PowerShell 7.4.22 Linux 执行入口，Offline 退出 0，Docker、CancelActive 和
+CancelStart 均在真实 Docker 资源预检退出 4，缺少内存/PID/CPU 限制。CancelVerify 对非夹具目录退出 2。
+该执行环境保留 `windows_phase_status=NOT_RUN_PLATFORM`。本地未发起远程 CI 或真实模型请求。
+
+另从仓库外用安装版 CLI 和合成 Docker 传输运行完整 Docker 验收流程。Linux 文件真正执行
+冲突检查与原子回写，冲突退出 7，准备和未批准执行退出 3，批准后的回写退出 0、写入一项，
+宿主文件按预期保留 CRLF。资源清理和原 run 查询均返回 0，清理证据来自合成传输。
+
+最终 wheel 从仓库外运行完整离线回归，**1438 passed / 32 deselected**。Ruff、格式与 mypy
+（115 个源文件）通过。wheel 和 sdist 构建通过，验收脚本随 sdist 提供。

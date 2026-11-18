@@ -20,6 +20,11 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy src/coding_harness
       - run: uv run pytest -m "unit or contract"
-      - run: uv run harness --help
-      - run: uv run harness doctor --json
-      - run: uv run harness demo --json
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/windows_acceptance.ps1 -Phase Offline
+      - if: runner.os != 'Windows'
+        run: |
+          uv run harness --help
+          uv run harness doctor --json
+          uv run harness demo --json

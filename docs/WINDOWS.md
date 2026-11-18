@@ -1,31 +1,62 @@
-# Windows 离线验证
+# Windows PowerShell 验收
 
-状态：NOT_RUN_PLATFORM。已配置 GitHub Actions 的 windows-latest + Python 3.12 离线任务，
-本轮没有远程 CI 或 Windows 运行结果，不能据此声称 Windows/Docker Desktop 已兼容。
-
-PowerShell 可执行的 M0 验收步骤：
+Windows 实测状态为 `NOT_RUN_PLATFORM`。使用 Python 3.12、uv 和 PowerShell，先从仓库目录安装锁定依赖：
 
 ```powershell
 uv sync --locked --group dev
-uv run harness --help
-uv run harness doctor --json
-uv run ruff check .
-uv run mypy src/coding_harness
-uv run pytest -m "unit or contract"
-$state = Join-Path $env:TEMP 'coding-harness 中文 状态'
-$result = uv run harness --state-dir "$state" demo --json | ConvertFrom-Json
-uv run harness --state-dir "$state" status $result.run.run_id --json
-uv run harness --state-dir "$state" trace $result.run.run_id --format jsonl
+.\scripts\windows_acceptance.ps1 -Phase Offline
 ```
 
-状态持久化与中文/空格路径由离线测试覆盖，但本机测试是在 Linux 上进行。Python 版本、
-PowerShell 版本和上述实际退出码需由 Windows 验收者记录。
+`Offline` 验证已安装 CLI、环境诊断、离线演示、SQLite 状态和 JSONL 追踪。默认状态目录含中文和空格。
+GitHub Actions 的 Windows 离线任务运行同一入口和 unit/contract 套件。Docker Desktop 验收另行执行。
 
-M1 后真实项目计划通过 Docker Desktop 的 Linux 容器执行，需要先确认 memory/PID/CPU
-约束可用、固定镜像已准备。Windows 原生工具链、Ctrl+C、resume、导出与回写未验收，留到
-对应阶段；不使用 Windows 宿主 shell 作为 Docker 的替代执行方式。
+## Docker Desktop、导出和审批回写
 
-新增 review-apply 当前只提供 POSIX 的只读文件审查适配；缺 descriptor-relative 安全读取
-能力时退出 4，不将 Linux 测试解释为 Windows 支持。独立 ApplyOperation/审批准备与查询
-已接通；Linux 写入/保留旧版本/逐文件日志已实现，Windows 回写和部分应用恢复仍待实现。
-Windows 不以非原子覆盖替代 Linux 原语，见 [APPLY](APPLY.md)。
+Docker Desktop 使用 Linux 容器与 WSL2 后端。在当前 Docker context 准备好本地固定执行镜像后，
+将实际 image ID 或仓库 digest 传给脚本。 [镜像构建](../README.md)
+
+```powershell
+.\scripts\windows_acceptance.ps1 -Phase Docker -Image $ExecutionImage
+```
+
+此路径只操作新建的合成项目。脚本核对真实冻结 diff、原始宿主字节、冲突保留、审批等待、批准后
+精确写回 CRLF 文件，以及任务资源清理。为 WIN01 测试跨盘符，使用两个不同本地磁盘上的现有目录：
+
+```powershell
+.\scripts\windows_acceptance.ps1 -Phase Docker -Image $ExecutionImage `
+  -EvidenceParent 'C:\harness evidence' -ProjectParent 'D:\harness fixtures'
+```
+
+跨盘符参数在 Windows 上要求实际盘符不同。使用同盘默认目录时证据的 `cross_drive` 为 false。
+大小写碰撞、链接及 reparse point 的 Windows 实测另行记录。
+
+## 取消和重新打开终端后的恢复
+
+使用同一固定镜像运行 `CancelActive`，脚本观察原容器已实际运行后通过原控制器发起取消。
+它随后核对持久 `CANCELLED`、同一工具尝试及对应资源的清理回执：
+
+```powershell
+.\scripts\windows_acceptance.ps1 -Phase CancelActive -Image $ExecutionImage
+```
+
+WIN02 的 Ctrl+C 路径分两次运行。先启动负载，记下 `Evidence directory`；看到运行提示后按一次
+Ctrl+C。再在新 PowerShell 终端从同一仓库打开证据目录：
+
+```powershell
+.\scripts\windows_acceptance.ps1 -Phase CancelStart -Image $ExecutionImage
+.\scripts\windows_acceptance.ps1 -Phase CancelVerify -Evidence $EvidenceDirectory
+```
+
+`CancelVerify` 核对中断前记录的实际容器和持久尝试，必要时运行 `resume` 留下协调证据，再检查
+取消结果。确认停止后才执行清理；先前的启动状态仍不明时保留 `RECOVERY_REQUIRED`。
+每次恢复核对保存在新的证据子目录。
+
+## 保存结果
+
+脚本输出证据目录和 JSON 报告路径，保存 OS、Python、PowerShell、Docker 预检、原始步骤输出及退出码。
+默认在临时目录为本次运行创建唯一目录，可用 `-EvidenceParent` 指定父目录。
+退出 0 表示所选流程通过，2 表示参数错误，4 表示环境或平台能力阻塞，6 表示恢复待确认，130 表示
+中断入口需继续核对。其他失败可从阶段报告定位。证据目录包含合成项目或其路径，便于保留复查。
+
+当前原生 Windows 的安全快照、原子回写和恢复适配仍待实现。真实 Docker 入口沿用现有严格资源预检，
+在宿主缺安全文件原语时也会拒绝。Windows 原生工具链与 GUI 沙箱属于后续工作。 [回写边界](APPLY.md)
