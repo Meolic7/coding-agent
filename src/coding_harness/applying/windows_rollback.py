@@ -3,6 +3,7 @@
 from contextlib import ExitStack
 from dataclasses import replace
 
+from coding_harness.applying.rollback_recovery import observe_windows_ancestors
 from coding_harness.applying.windows_project import (
     WindowsProjectReader,
     windows_identity,
@@ -10,7 +11,7 @@ from coding_harness.applying.windows_project import (
     windows_version_observation,
 )
 from coding_harness.contracts.apply_recovery import WindowsObservedFile
-from coding_harness.contracts.rollback import RollbackChange, RollbackOperation, RollbackPlan
+from coding_harness.contracts.rollback import RollbackChange, RollbackOperation, RollbackScope
 from coding_harness.state.rollback import RollbackOperations, RollbackRejected
 
 _ABSENT = windows_version_observation(None, None)
@@ -37,6 +38,7 @@ def _move_one(
     operations: RollbackOperations,
     project: WindowsProjectReader,
     change: RollbackChange,
+    scope: RollbackScope,
     index: int,
     slots: ExitStack,
     private_directories: dict[str, int],
@@ -61,6 +63,7 @@ def _move_one(
         source = current if undo_create else original
         if source.handle is None or source.parent is None or source.version is None:
             raise RollbackRejected("ROLLBACK_MOVE_SOURCE_UNAVAILABLE")
+        _check_ancestors(reader, scope)
         operations.file_intent(key, index)
         if undo_create:
             destination = private_directories.get(parent)
@@ -73,6 +76,7 @@ def _move_one(
             destination_name = f"{index:04d}.original"
         else:
             destination, destination_name = current.parent, current.name
+        _check_ancestors(WindowsProjectReader(files, project.root), scope)
         try:
             files.move_file(
                 source.parent, source.handle, source.version, destination, destination_name
@@ -89,9 +93,10 @@ def _move_one(
         if undo_create
         else (moved_observation, _ABSENT, _ABSENT)
     )
+    after = WindowsProjectReader(files, project.root)
     if (
         _versions(
-            WindowsProjectReader(files, project.root),
+            after,
             change.path,
             change.parent_identity_hash,
             change.retained_path,
@@ -100,15 +105,23 @@ def _move_one(
         != expected
     ):
         raise RollbackRejected("ROLLBACK_POSTCONDITION_CHANGED")
+    _check_ancestors(after, scope)
     operations.file_restored(key, moved=moved_observation)
     return expected
+
+
+def _check_ancestors(reader: WindowsProjectReader, scope: RollbackScope) -> None:
+    if any(
+        not item.matches_plan for item in observe_windows_ancestors(reader, scope.ancestor_counters)
+    ):
+        raise RollbackRejected("ROLLBACK_ANCESTOR_COUNTER_CHANGED")
 
 
 def perform_windows_rollback(
     operation: RollbackOperation, operations: RollbackOperations, project: WindowsProjectReader
 ) -> None:
     plan, key = operation.plan, operation.rollback_id
-    assert isinstance(plan, RollbackPlan)
+    scope = plan.scope
     results: dict[int, tuple[str, WindowsVersions]] = {}
     private_directories: dict[str, int] = {}
     for index in range(len(plan.changes)):
@@ -121,24 +134,32 @@ def perform_windows_rollback(
             if operations.cancel_at_boundary(key):
                 return
             versions = _move_one(
-                operation, operations, project, change, index, slots, private_directories
+                operation,
+                operations,
+                project,
+                change,
+                scope[change.source_index],
+                index,
+                slots,
+                private_directories,
             )
             results[change.source_index] = (operation.slot_path(index), versions)
         if operations.cancel_at_boundary(key):
             return
         final = WindowsProjectReader(project.files, project.root)
-        for entry in plan.review.entries:
-            result = results.get(entry.index)
+        for entry in scope:
+            result = results.get(entry.source_index)
             counter, expected = (
-                result if result is not None else (None, (entry.current, entry.retained, None))
+                result if result is not None else (None, (entry.current, entry.original, None))
             )
             if (
                 _versions(
-                    final, entry.path, entry.parent_identity_hash, entry.retained_path, counter
+                    final, entry.path, entry.parent_identity_hash, entry.original_path, counter
                 )
                 != expected
             ):
                 raise RollbackRejected("ROLLBACK_FINAL_STATE_CHANGED")
+            _check_ancestors(final, entry)
         if final.identity_hash() != plan.source.plan.project_identity_hash:
             raise RollbackRejected("ROLLBACK_FINAL_STATE_CHANGED")
         operations.finish(key, "ROLLED_BACK")

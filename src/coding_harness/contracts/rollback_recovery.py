@@ -5,11 +5,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from coding_harness.contracts.apply_recovery import (
-    ApplyObservedFile,
-    RecoveryFileObservation,
-    WindowsObservedFile,
-)
+from coding_harness.contracts.apply_recovery import RecoveryFileObservation, WindowsObservedFile
 from coding_harness.contracts.types import Contract, content_hash
 
 
@@ -17,12 +13,12 @@ class RollbackCounterAnchor(Contract):
     rollback_id: str = Field(pattern=r"^rollback_[a-f0-9]{32}$")
     index: int = Field(ge=0, le=99)
     path: str = Field(min_length=1, max_length=1200)
-    expected: ApplyObservedFile
+    expected: RecoveryFileObservation
 
 
 class RollbackCounterObservation(Contract):
     anchor: RollbackCounterAnchor
-    current: ApplyObservedFile
+    current: RecoveryFileObservation
     matches_plan: bool
 
 
@@ -60,8 +56,11 @@ class RollbackRecoveryEntry(Contract):
                 item is not None and isinstance(item, WindowsObservedFile) != windows
                 for item in (self.original, self.counter)
             )
-            or windows
-            and self.ancestor_counters
+            or any(
+                isinstance(counter.anchor.expected, WindowsObservedFile) != windows
+                or isinstance(counter.current, WindowsObservedFile) != windows
+                for counter in self.ancestor_counters
+            )
             or not windows
             and self.assessment == "RECORDED_RESTORE_VERSION_UNKNOWN"
         ):

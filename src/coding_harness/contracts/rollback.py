@@ -29,16 +29,25 @@ ROLLBACK_POLICY = "host-rollback-v1"
 CONTINUATION_POLICY = "host-rollback-continue-v1"
 POSIX_ROLLBACK_WRITER: Literal["posix-text-rollback-v1"] = "posix-text-rollback-v1"
 WINDOWS_ROLLBACK_WRITER: Literal["windows-text-rollback-v1"] = "windows-text-rollback-v1"
+POSIX_CONTINUATION_WRITER: Literal["posix-text-rollback-continuation-v1"] = (
+    "posix-text-rollback-continuation-v1"
+)
+WINDOWS_CONTINUATION_WRITER: Literal["windows-text-rollback-continuation-v1"] = (
+    "windows-text-rollback-continuation-v1"
+)
 type RollbackWriter = Literal["posix-text-rollback-v1", "windows-text-rollback-v1"]
+type ContinuationWriter = Literal[
+    "posix-text-rollback-continuation-v1", "windows-text-rollback-continuation-v1"
+]
 
 
 class RollbackScope(Contract):
     source_index: int = Field(ge=0, le=99)
     path: str
     parent_identity_hash: str
-    current: ApplyObservedFile
+    current: RecoveryFileObservation
     original_path: str | None
-    original: ApplyObservedFile | None
+    original: RecoveryFileObservation | None
     ancestor_counters: list[RollbackCounterAnchor] = Field(default_factory=list, max_length=1)
 
 
@@ -157,12 +166,8 @@ class RollbackPlan(Contract):
 
     @property
     def scope(self) -> list[RollbackScope]:
-        if self.writer_contract != POSIX_ROLLBACK_WRITER:
-            raise ValueError("ROLLBACK_SCOPE_WRITER_UNSUPPORTED")
         scope = []
         for entry in self.review.entries:
-            assert isinstance(entry.current, ApplyObservedFile)
-            assert entry.retained is None or isinstance(entry.retained, ApplyObservedFile)
             scope.append(
                 RollbackScope(
                     source_index=entry.index,
@@ -179,8 +184,7 @@ class RollbackPlan(Contract):
 def continuation_changes(
     parent: RollbackPlan, review: RollbackRecoveryReview
 ) -> list[RollbackChange]:
-    if parent.writer_contract != POSIX_ROLLBACK_WRITER:
-        raise ValueError("ROLLBACK_CONTINUATION_WRITER_UNSUPPORTED")
+    windows = parent.writer_contract == WINDOWS_ROLLBACK_WRITER
     if (
         review.operation_status not in {"ROLLBACK_CANCELLED", "ROLLBACK_INCOMPLETE"}
         or not review.source_control_matches_plan
@@ -197,22 +201,34 @@ def continuation_changes(
         original = parent.review.entries[index]
         selected = mapping.get(index)
         if any(
-            isinstance(item, WindowsObservedFile)
+            item is not None and isinstance(item, WindowsObservedFile) != windows
             for item in (entry.current, entry.original, entry.counter)
         ):
             raise ValueError("ROLLBACK_CONTINUATION_WRITER_UNSUPPORTED")
+        vacated = (
+            windows
+            and selected is not None
+            and entry.journal_state == "RESTORED"
+            and parent.changes[selected].restore_hash is not None
+        )
+        original_matches = (
+            entry.original is not None and entry.original.content_hash is None
+            if vacated
+            else entry.original == original.retained
+        )
         if (
             entry.source_index != index
             or entry.path != original.path
             or entry.rollback_index != selected
             or entry.parent_identity_hash != original.parent_identity_hash
             or entry.original_path != original.retained_path
-            or entry.original != original.retained
             or entry.ancestor_counters
         ):
             raise ValueError("ROLLBACK_CONTINUATION_SCOPE_MISMATCH")
         if entry.journal_state == "INTENT":
             raise ValueError("ROLLBACK_CONTINUATION_UNRESOLVED_INTENT")
+        if not original_matches:
+            raise ValueError("ROLLBACK_CONTINUATION_SCOPE_MISMATCH")
         if selected is None:
             if (
                 entry.journal_state != "NOT_SELECTED"
@@ -233,7 +249,7 @@ def continuation_changes(
         if (
             entry.counter_path != slot
             or entry.counter is None
-            or entry.original_matches_plan is not True
+            or entry.original_matches_plan != (not vacated)
         ):
             raise ValueError("ROLLBACK_CONTINUATION_DIVERGED")
         if entry.journal_state == "RESTORED":
@@ -264,17 +280,23 @@ def continuation_changes(
     return changes
 
 
+def continuation_writer_for(parent: RollbackPlan) -> ContinuationWriter:
+    if parent.writer_contract == WINDOWS_ROLLBACK_WRITER:
+        return WINDOWS_CONTINUATION_WRITER
+    return POSIX_CONTINUATION_WRITER
+
+
 class RollbackContinuationPlan(Contract):
     schema_version: Literal["rollback-continuation-plan-v1"] = "rollback-continuation-plan-v1"
-    writer_contract: Literal["posix-text-rollback-continuation-v1"] = (
-        "posix-text-rollback-continuation-v1"
-    )
+    writer_contract: ContinuationWriter = POSIX_CONTINUATION_WRITER
     parent_plan: RollbackPlan
     review: RollbackRecoveryReview
     changes: list[RollbackChange] = Field(min_length=1, max_length=100)
 
     @model_validator(mode="after")
     def coherent_scope(self) -> RollbackContinuationPlan:
+        if self.writer_contract != continuation_writer_for(self.parent_plan):
+            raise ValueError("ROLLBACK_CONTINUATION_WRITER_UNSUPPORTED")
         if self.changes != continuation_changes(self.parent_plan, self.review):
             raise ValueError("ROLLBACK_CONTINUATION_PLAN_SCOPE_MISMATCH")
         return self
@@ -293,9 +315,7 @@ class RollbackContinuationPlan(Contract):
         for entry in self.review.entries:
             anchors = []
             if entry.rollback_index is not None:
-                assert (
-                    isinstance(entry.counter, ApplyObservedFile) and entry.counter_path is not None
-                )
+                assert entry.counter is not None and entry.counter_path is not None
                 anchors.append(
                     RollbackCounterAnchor(
                         rollback_id=self.review.rollback_id,
@@ -304,8 +324,6 @@ class RollbackContinuationPlan(Contract):
                         expected=entry.counter,
                     )
                 )
-            assert isinstance(entry.current, ApplyObservedFile)
-            assert entry.original is None or isinstance(entry.original, ApplyObservedFile)
             result.append(
                 RollbackScope(
                     source_index=entry.source_index,
@@ -327,6 +345,10 @@ class RollbackContinuationPlan(Contract):
 RollbackPlanType = Annotated[
     RollbackPlan | RollbackContinuationPlan, Field(discriminator="schema_version")
 ]
+
+
+def uses_windows_rollback(plan: RollbackPlanType) -> bool:
+    return plan.writer_contract in {WINDOWS_ROLLBACK_WRITER, WINDOWS_CONTINUATION_WRITER}
 
 
 class RollbackOperation(Contract):

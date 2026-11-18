@@ -13,18 +13,19 @@ from coding_harness.applying.project import ApplyReviewRejected, ProjectReader, 
 from coding_harness.applying.recovery import observed_file
 from coding_harness.applying.review import open_review_paths, windows_review_binding
 from coding_harness.applying.rollback_files import open_retained
-from coding_harness.applying.windows_project import WindowsProjectReader
-from coding_harness.contracts.apply_recovery import ApplyRecoveryEntry, WindowsObservedFile
+from coding_harness.applying.windows_project import WindowsProjectReader, windows_observed_file
+from coding_harness.contracts.apply_recovery import WindowsObservedFile
 from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.rollback import (
-    WINDOWS_ROLLBACK_WRITER,
     RollbackFileProgress,
     RollbackJournalEntry,
     RollbackOperation,
     RollbackScope,
     WindowsRollbackResult,
+    uses_windows_rollback,
 )
 from coding_harness.contracts.rollback_recovery import (
+    RollbackCounterAnchor,
     RollbackCounterObservation,
     RollbackRecoveryEntry,
     RollbackRecoveryReview,
@@ -184,18 +185,34 @@ def inspect_entry(
         )
 
 
+def observe_windows_ancestors(
+    reader: WindowsProjectReader, anchors: list[RollbackCounterAnchor]
+) -> list[RollbackCounterObservation]:
+    observations = []
+    for anchor in anchors:
+        with reader.observe(anchor.path, verify_on_exit=True) as checked:
+            current = windows_observed_file(checked)
+            observations.append(
+                RollbackCounterObservation(
+                    anchor=anchor, current=current, matches_plan=current == anchor.expected
+                )
+            )
+    return observations
+
+
 def inspect_windows_entry(
     reader: WindowsProjectReader,
     operation: RollbackOperation,
-    entry: ApplyRecoveryEntry,
+    entry: RollbackScope,
     rollback_index: int | None,
     record: RollbackJournalEntry | None,
 ) -> RollbackRecoveryEntry:
     counter_path = operation.slot_path(rollback_index) if rollback_index is not None else None
     try:
         parent, current, original, counter = reader.observe_versions(
-            entry.path, entry.retained_path, counter_path
+            entry.path, entry.original_path, counter_path
         )
+        ancestors = observe_windows_ancestors(reader, entry.ancestor_counters)
     except ApplyReviewRejected as exc:
         code = str(exc)
         if code == "APPLY_REVIEW_TARGET_CHANGED":
@@ -205,7 +222,7 @@ def inspect_windows_entry(
         raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_TARGET_UNAVAILABLE") from None
     if parent != entry.parent_identity_hash:
         raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_PARENT_IDENTITY_CHANGED")
-    original_matches = original == entry.retained if entry.retained_path is not None else None
+    original_matches = original == entry.original if entry.original_path is not None else None
     if rollback_index is None:
         current_state = "UNCHANGED" if current == entry.current else "OTHER"
         assessment = (
@@ -254,22 +271,28 @@ def inspect_windows_entry(
             assessment = (
                 "RECORDED_RESTORE_OBSERVED" if moved == record.windows_moved else "DIVERGED"
             )
+    if (
+        any(not ancestor.matches_plan for ancestor in ancestors)
+        and assessment != "UNRESOLVED_INTENT"
+    ):
+        assessment = "DIVERGED"
     return RollbackRecoveryEntry.model_validate(
         {
-            "source_index": entry.index,
+            "source_index": entry.source_index,
             "path": entry.path,
             "rollback_index": rollback_index,
             "journal_state": journal_state,
             "parent_identity_hash": parent,
             "current": current,
             "current_state": current_state,
-            "original_path": entry.retained_path,
+            "original_path": entry.original_path,
             "original": original,
             "original_matches_plan": original_matches,
             "counter_path": counter_path,
             "counter": counter,
             "counter_state": counter_state,
             "assessment": assessment,
+            "ancestor_counters": ancestors,
         }
     )
 
@@ -298,7 +321,7 @@ def _inspect_rollback_recovery(
     state: Path, rollback_id: str, project: Path, native: WindowsProjectReader | None
 ) -> RollbackRecoveryReview:
     operation, journal, control_hash, source_matches = read_control(state, rollback_id)
-    if (operation.plan.writer_contract == WINDOWS_ROLLBACK_WRITER) != (native is not None):
+    if uses_windows_rollback(operation.plan) != (native is not None):
         raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_SECURE_READ_UNSUPPORTED")
     plan = operation.plan.source.plan
     if str(project) != plan.project_root_ref or content_hash(str(project)) != plan.project_id:
@@ -316,8 +339,8 @@ def _inspect_rollback_recovery(
         root_hash = native.identity_hash()
         if root_hash != plan.project_identity_hash:
             raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_PROJECT_IDENTITY_CHANGED")
-        for source_entry in operation.plan.source_review.entries:
-            index = selected.get(source_entry.index)
+        for source_entry in operation.plan.scope:
+            index = selected.get(source_entry.source_index)
             record = journal[index] if index is not None and index < len(journal) else None
             entries.append(inspect_windows_entry(native, operation, source_entry, index, record))
         if native.identity_hash() != root_hash:

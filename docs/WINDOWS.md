@@ -110,6 +110,16 @@ harness --state-dir $State rollback $RollbackId --json
 harness --state-dir $State review-rollback-recovery $RollbackId --project $Project --json
 ```
 
-未决意图、版本偏离或没有版本证据的旧恢复记录返回退出码 6，原文件、审批和日志保留。完整运行、
-取消、恢复、审查、审批、文件回写和回滚仍待 Windows 实机验证。
+未决意图、版本偏离或没有版本证据的旧恢复记录返回退出码 6，原文件、审批和日志保留。
+原回滚确认了部分结果且还有未派发动作时，可为剩余动作取得独立续写审批。
+
+```powershell
+harness --state-dir $State prepare-rollback-continuation $RollbackId --project $Project --json
+harness --state-dir $State approve $RunId $ContinuationApprovalId --json
+harness --state-dir $State rollback $ContinuationId --json
+```
+
+用续写准备结果中的 `operation.rollback_id` 和 `operation.approval_id` 执行后两步。续写支持
+首代，保留前一操作的审批、文件版本及日志。完整运行、取消、恢复、审查、审批、文件回写和回滚
+仍待 Windows 实机验证。
 Windows 原生工具链与 GUI 沙箱属于后续工作。 [回写边界](APPLY.md)

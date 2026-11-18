@@ -1,7 +1,8 @@
 """Build an independent rollback request from fresh bounded read-only recovery evidence."""
 
 import asyncio
-from contextlib import ExitStack, closing
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 from coding_harness.applying.project import ApplyReviewRejected
@@ -15,6 +16,7 @@ from coding_harness.contracts.rollback import (
     RollbackPlan,
     changes_from_review,
     continuation_changes,
+    continuation_writer_for,
     rollback_writer_for,
 )
 from coding_harness.contracts.rollback_recovery import RollbackRecoveryReview
@@ -24,9 +26,10 @@ from coding_harness.state.rollback import RollbackOperations, RollbackRejected
 from coding_harness.state.sqlite import SQLiteStore
 
 
-def _persist(
-    state: Path, project: Path, review: ApplyRecoveryReview, ttl_seconds: int
-) -> RollbackOperationView:
+@contextmanager
+def _preparation_control(
+    state: Path, project: Path, review: ApplyRecoveryReview | RollbackRecoveryReview
+) -> Iterator[Path]:
     with ExitStack() as pins:
         if isinstance(review.entries[0].current, WindowsObservedFile):
             try:
@@ -40,6 +43,13 @@ def _persist(
                     raise RollbackRejected("ROLLBACK_PREPARATION_TARGET_CHANGED")
             except ApplyReviewRejected as exc:
                 raise RollbackRejected(str(exc)) from None
+        yield state
+
+
+def _persist(
+    state: Path, project: Path, review: ApplyRecoveryReview, ttl_seconds: int
+) -> RollbackOperationView:
+    with _preparation_control(state, project, review) as state:
         with closing(SQLiteStore.read_only(state / "state.sqlite3")) as reader:
             source, _, control_hash = ApplyOperations(reader).evidence(review.operation_id)
         if control_hash != review.control_evidence_hash:
@@ -66,33 +76,33 @@ async def prepare_rollback(
 
 
 def _persist_continuation(
-    state: Path, review: RollbackRecoveryReview, ttl_seconds: int
+    state: Path, project: Path, review: RollbackRecoveryReview, ttl_seconds: int
 ) -> RollbackOperationView:
-    reader = SQLiteStore.read_only(state / "state.sqlite3")
-    try:
-        parent, _, digest, matches = RollbackOperations(reader).recovery_evidence(
-            review.rollback_id
+    with _preparation_control(state, project, review) as state:
+        with closing(SQLiteStore.read_only(state / "state.sqlite3")) as reader:
+            parent, _, digest, matches = RollbackOperations(reader).recovery_evidence(
+                review.rollback_id
+            )
+        if not isinstance(parent.plan, RollbackPlan):
+            raise RollbackRejected("ROLLBACK_CONTINUATION_CHAIN_UNSUPPORTED")
+        if digest != review.control_evidence_hash or not matches:
+            raise RollbackRejected("ROLLBACK_CONTINUATION_PARENT_CHANGED")
+        try:
+            changes = continuation_changes(parent.plan, review)
+        except ValueError as exc:
+            raise RollbackRejected(str(exc)) from None
+        plan = RollbackContinuationPlan(
+            writer_contract=continuation_writer_for(parent.plan),
+            parent_plan=parent.plan,
+            review=review,
+            changes=changes,
         )
-    finally:
-        reader.close()
-    if not isinstance(parent.plan, RollbackPlan):
-        raise RollbackRejected("ROLLBACK_CONTINUATION_CHAIN_UNSUPPORTED")
-    if digest != review.control_evidence_hash or not matches:
-        raise RollbackRejected("ROLLBACK_CONTINUATION_PARENT_CHANGED")
-    try:
-        changes = continuation_changes(parent.plan, review)
-    except ValueError as exc:
-        raise RollbackRejected(str(exc)) from None
-    plan = RollbackContinuationPlan(parent_plan=parent.plan, review=review, changes=changes)
-    store = SQLiteStore(state / "state.sqlite3")
-    try:
-        return RollbackOperations(store).prepare(plan, ttl_seconds=ttl_seconds)
-    finally:
-        store.close()
+        with closing(SQLiteStore(state / "state.sqlite3")) as store:
+            return RollbackOperations(store).prepare(plan, ttl_seconds=ttl_seconds)
 
 
 async def prepare_rollback_continuation(
     state: Path, parent_id: str, project: Path, *, ttl_seconds: int = 900
 ) -> RollbackOperationView:
     review = await rollback_recovery_in_worker(state, parent_id, project)
-    return await asyncio.to_thread(_persist_continuation, state, review, ttl_seconds)
+    return await asyncio.to_thread(_persist_continuation, state, project, review, ttl_seconds)

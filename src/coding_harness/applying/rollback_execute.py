@@ -28,12 +28,12 @@ from coding_harness.applying.rollback_recovery import inspect_rollback_recovery
 from coding_harness.applying.windows_rollback import perform_windows_rollback
 from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.rollback import (
-    WINDOWS_ROLLBACK_WRITER,
     RollbackChange,
     RollbackContinuationPlan,
     RollbackOperation,
     RollbackOperationView,
     RollbackScope,
+    uses_windows_rollback,
 )
 from coding_harness.contracts.types import content_hash
 from coding_harness.evaluation.files import EvaluationDirectory
@@ -283,7 +283,7 @@ def execute_rollback(state: Path, rollback_id: str) -> RollbackOperationView:
                 atomic = None
                 root = None
                 native = None
-                if operation.plan.writer_contract == WINDOWS_ROLLBACK_WRITER:
+                if uses_windows_rollback(operation.plan):
                     state, project, native = locks.enter_context(open_review_paths(state, project))
                     if native is None:
                         raise RollbackRejected("ROLLBACK_WRITER_PLATFORM_UNSUPPORTED")
