@@ -84,7 +84,7 @@ if window == 'continue':
         ],
         final_reply,
     ]
-elif window in {'final_reply', 'frozen_export'}:
+elif window in {'final_reply', 'partial_export', 'frozen_export'}:
     turns.append(final_reply)
 script = ScriptDefinition(turns=turns)
 application, run, workspace = build_docker_run(
@@ -104,6 +104,13 @@ elif window == 'final_reply':
         if not message.tool_calls:
             crash()
     store.record_turn = crash_after_reply
+elif window == 'partial_export':
+    copy_out = workspace.runner.client.copy_out
+    async def crash_after_copy(arguments, destination, **kwargs):
+        await copy_out(arguments, destination, **kwargs)
+        if destination.name == 'candidate.tar':
+            crash()
+    workspace.runner.client.copy_out = crash_after_copy
 elif window == 'frozen_export':
     record_event = store.event
     def crash_after_export(run_id, kind, payload=None):
@@ -226,7 +233,15 @@ async def test_reconcile_container_creation_or_live_writer(docker_environment, t
 
 @pytest.mark.parametrize(
     "recovery_action",
-    ["baseline", "result", "workspace", "same_run", "final_reply", "frozen_export"],
+    [
+        "baseline",
+        "result",
+        "workspace",
+        "same_run",
+        "final_reply",
+        "partial_export",
+        "frozen_export",
+    ],
 )
 async def test_container_marker_is_not_repeated_after_controller_crashes_before_commit(
     docker_environment, tmp_path, recovery_action
@@ -234,7 +249,7 @@ async def test_container_marker_is_not_repeated_after_controller_crashes_before_
     env = docker_environment  # Enforces actual mandatory Docker preflight.
     root = tmp_path / "crashed-controller"
     config, preflight = env["runner"].config, env["runner"].report
-    reply_saved = recovery_action in {"final_reply", "frozen_export"}
+    reply_saved = recovery_action in {"final_reply", "partial_export", "frozen_export"}
     window = (
         recovery_action
         if reply_saved
@@ -292,17 +307,22 @@ async def test_container_marker_is_not_repeated_after_controller_crashes_before_
                 plan = RecoveredRuns(store).inspect(run_id, observation_hash(observed))
                 setup = load_setup(store, root, run_id)
                 original_usage = store.usages(run_id)
+                workspace_root = root / "runs" / run_id
+                partial_tar = None
+                if recovery_action == "partial_export":
+                    (previous,) = plan.export_attempts
+                    saved = workspace_root / "recovery-exports" / previous / "candidate.tar"
+                    partial_tar = saved.read_bytes()
                 if plan.frozen is not None:
                     assert recovery_action == "frozen_export"
                     summary = await finish_recovered_export(root, store, setup, plan)
-                    workspace_root = root / "runs" / run_id
                 else:
                     assert recovery_action != "frozen_export"
                     application, _, workspace = build_recovered_continuation(
                         root, setup, plan, lambda _: None, store, preflight
                     )
                     summary = await application.continue_recovered(run_id)
-                    workspace_root = workspace.root
+                    assert workspace.root == workspace_root
                 assert summary.run.run_id == run_id and summary.run.status == RunStatus.COMPLETED
                 assert summary.run.final_output == "Finished with the existing marker."
                 assert summary.attempts[0].result.stdout_preview == "MARKER_WRITTEN\n"
@@ -318,6 +338,13 @@ async def test_container_marker_is_not_repeated_after_controller_crashes_before_
                     workspace_root / "changes" / "blobs" / marker["new_hash"]
                 ).read_bytes() == b"M"
                 assert not (env["project"] / "marker.txt").exists()
+                if partial_tar is not None:
+                    assert saved.read_bytes() == partial_tar
+                    last = [e for e in store.events(run_id) if e.kind == "workspace.export_intent"][
+                        -1
+                    ]
+                    assert last.payload["retry_of"] == previous
+                    assert last.payload["preserved"] == ["candidate.tar"]
                 return
             observed = next(
                 e for e in reversed(store.events(run_id)) if e.kind == "recovery.observed"

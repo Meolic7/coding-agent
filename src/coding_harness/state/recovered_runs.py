@@ -17,6 +17,7 @@ from coding_harness.contracts.types import (
     ToolAttempt,
     content_hash,
 )
+from coding_harness.contracts.workspace import EXPORT_ATTEMPT_LAYOUT
 from coding_harness.models.budget import validate_profile_budget
 from coding_harness.state.sqlite import SQLiteStore
 
@@ -47,6 +48,7 @@ class RecoveredRun:
     final_message_id: str | None
     dispatch_live: bool
     frozen: RecoveredExport | None
+    export_attempts: tuple[str, ...]
 
 
 _CONTROLLER_START = {"run.started", "run.approval_continuing", "run.recovery_continuing"}
@@ -118,71 +120,124 @@ def _tool_boundary(attempts: list[ToolAttempt], events: list[Event]) -> tuple[in
     return failures, postcheck
 
 
-def _frozen_boundary(
+def _export_boundary(
     events: list[Event], observed: Event, report: RecoveryReport, final_message_id: str | None
-) -> RecoveredExport | None:
+) -> tuple[RecoveredExport | None, tuple[str, ...]]:
     intents = [event for event in events if event.kind == "workspace.export_intent"]
     exports = [event for event in events if event.kind == "workspace.exported"]
     if not intents and not exports:
-        return None
-    if final_message_id is None or len(intents) != 1 or len(exports) != 1:
+        return None, ()
+    if final_message_id is None or not intents or len(exports) > 1:
         raise RecoveredRunRejected("RECOVERY_WORKSPACE_HISTORY_CLOSED")
-    intent, exported = intents[0], exports[0]
+    exported = exports[0] if exports else None
     prepared = [event for event in events if event.kind == "workspace.prepared"]
-    completions = [
+    completed = [
         event
         for event in events
         if event.kind == "model.completed" and event.payload.get("message_id") == final_message_id
     ]
-    phases = [
-        event for event in events if event.kind == "run.phase_changed" and event.seq < intent.seq
-    ]
+    closed = (
+        "RECOVERY_FROZEN_EXPORT_AUDIT_MISMATCH"
+        if exported is not None
+        else "RECOVERY_WORKSPACE_HISTORY_CLOSED"
+    )
+    volume_name = f"harness-{report.run_id}"
     if (
         len(prepared) != 1
-        or len(completions) != 1
-        or not phases
-        or phases[-1].payload.get("phase") != "finalizing"
-        or not prepared[0].seq
-        < completions[0].seq
-        < phases[-1].seq
-        < intent.seq
-        < exported.seq
-        < observed.seq
-        or prepared[0].payload.get("volume_name") != f"harness-{report.run_id}"
-        or intent.payload.get("volume_name") != f"harness-{report.run_id}"
+        or len(completed) != 1
+        or prepared[0].seq >= completed[0].seq
+        or prepared[0].payload.get("volume_name") != volume_name
+        or any(item.state not in {"ABSENT", "STOPPED"} for item in report.observations)
+    ):
+        raise RecoveredRunRejected(closed)
+    if exported is not None and (
+        not intents[-1].seq < exported.seq < observed.seq
         or exported.payload.get("complete") is not True
         or exported.payload.get("reasons") != []
     ):
-        raise RecoveredRunRejected("RECOVERY_FROZEN_EXPORT_AUDIT_MISMATCH")
-    attempt_id = intent.payload.get("attempt_id")
-    helpers = [
-        event
-        for event in events
-        if event.kind == "workspace.execution_created"
-        and event.payload.get("attempt_id") == attempt_id
-    ]
-    if (
-        not isinstance(attempt_id, str)
-        or re.fullmatch(r"attempt_[a-f0-9]{32}", attempt_id) is None
-        or len(helpers) != 1
-        or not intent.seq < helpers[0].seq < exported.seq
-    ):
-        raise RecoveredRunRejected("RECOVERY_FROZEN_EXPORT_AUDIT_MISMATCH")
-    identity = ExecutionIdentity.model_validate(helpers[0].payload)
-    observed_helper = [item for item in report.observations if item.attempt_id == attempt_id]
-    if (
-        identity.backend != "docker"
-        or identity.run_id != report.run_id
-        or identity.container_name != f"harness-{attempt_id}"
-        or re.fullmatch(r"[a-f0-9]{64}", identity.execution_id) is None
-        or len(observed_helper) != 1
-        or observed_helper[0].state not in {"ABSENT", "STOPPED"}
-        or observed_helper[0].state == "STOPPED"
-        and observed_helper[0].identity != identity
-        or any(item.state not in {"ABSENT", "STOPPED"} for item in report.observations)
-    ):
-        raise RecoveredRunRejected("RECOVERY_FROZEN_EXPORT_AUDIT_MISMATCH")
+        raise RecoveredRunRejected(closed)
 
+    attempts: list[str] = []
+    created: list[Event] = []
+    activations = [event for event in events if event.kind == "run.recovery_continuing"]
+    for index, intent in enumerate(intents):
+        last = attempts[-1] if attempts else None
+        attempt_id = intent.payload.get("attempt_id")
+        preserved = intent.payload.get("preserved")
+        layout = intent.payload.get("layout")
+        phases = [
+            event
+            for event in events
+            if event.kind == "run.phase_changed" and event.seq < intent.seq
+        ]
+        if (
+            not isinstance(attempt_id, str)
+            or re.fullmatch(r"attempt_[a-f0-9]{32}", attempt_id) is None
+            or attempt_id in attempts
+            or intent.payload.get("retry_of") != last
+            or layout != EXPORT_ATTEMPT_LAYOUT
+            and (layout is not None or last is not None)
+            or last is None
+            and "preserved" in intent.payload
+            or last is not None
+            and preserved not in ([], ["candidate.tar"], ["changes"], ["candidate.tar", "changes"])
+            or intent.payload.get("volume_name") != volume_name
+            or not phases
+            or phases[-1].payload.get("phase") != "finalizing"
+            or not completed[0].seq < phases[-1].seq < intent.seq < observed.seq
+        ):
+            raise RecoveredRunRejected(closed)
+        if exported is None and layout is None:
+            raise RecoveredRunRejected("RECOVERY_LEGACY_EXPORT_RETRY_UNAVAILABLE")
+        if last is not None:
+            resumed = [event for event in activations if event.seq < phases[-1].seq]
+            if (
+                not resumed
+                or resumed[-1].seq <= intents[index - 1].seq
+                or resumed[-1].payload.get("export_attempts") != attempts
+                or resumed[-1].payload.get("final_message_id") != final_message_id
+                or resumed[-1].payload.get("dispatch_live") is not False
+            ):
+                raise RecoveredRunRejected(closed)
+        attempts.append(attempt_id)
+        cutoff = (
+            intents[index + 1].seq
+            if index + 1 < len(intents)
+            else (exported.seq if exported is not None else observed.seq)
+        )
+        helpers = [
+            event
+            for event in events
+            if event.kind == "workspace.execution_created"
+            and event.payload.get("attempt_id") == attempt_id
+        ]
+        matching = [item for item in report.observations if item.attempt_id == attempt_id]
+        needs_identity = exported is not None and index == len(intents) - 1
+        if len(helpers) > 1 or needs_identity and not helpers or len(matching) != 1:
+            raise RecoveredRunRejected(closed)
+        observation = matching[0]
+        if observation.state == "STOPPED" and (
+            observation.identity is None or observation.exit_code is not None
+        ):
+            raise RecoveredRunRejected(closed)
+        identity = observation.identity
+        if helpers:
+            created.append(helpers[0])
+            expected = ExecutionIdentity.model_validate(helpers[0].payload)
+            if not intent.seq < helpers[0].seq < cutoff or identity not in (None, expected):
+                raise RecoveredRunRejected(closed)
+            identity = expected
+        if identity is not None and (
+            identity.backend != "docker"
+            or identity.attempt_id != attempt_id
+            or identity.run_id != report.run_id
+            or identity.container_name != f"harness-{attempt_id}"
+            or re.fullmatch(r"[a-f0-9]{64}", identity.execution_id) is None
+        ):
+            raise RecoveredRunRejected(closed)
+
+    if exported is None:
+        return None, tuple(attempts)
     summaries = [
         event
         for event in events
@@ -214,7 +269,7 @@ def _frozen_boundary(
         json.dumps(
             [
                 event.model_dump_json()
-                for event in [prepared[0], intent, helpers[0], exported, *summaries]
+                for event in [prepared[0], *intents, *created, exported, *summaries]
             ]
         )
     )
@@ -225,7 +280,7 @@ def _frozen_boundary(
         changes,
         summary if isinstance(summary, str) else None,
         export_hash,
-    )
+    ), ()
 
 
 class RecoveredRuns:
@@ -300,7 +355,9 @@ class RecoveredRuns:
                 messages[-1] != final or pending or not final.content.strip()
             ):
                 raise RecoveredRunRejected("RECOVERY_FINAL_REPLY_INVALID")
-            frozen = _frozen_boundary(events, observed, report, final.message_id if final else None)
+            frozen, export_attempts = _export_boundary(
+                events, observed, report, final.message_id if final else None
+            )
             allowed_blockers = {"EXPLICIT_REPLAN_REQUIRED"}
             if frozen is not None and report.workspace == "MISSING":
                 allowed_blockers.add("WORKSPACE_MISSING")
@@ -339,7 +396,7 @@ class RecoveredRuns:
             if (
                 not attempts
                 and final is None
-                or frozen is not None
+                or (frozen is not None or export_attempts)
                 and postcheck is not None
                 or [a.result for a in attempts]
                 != [m.tool_result for m in messages if m.role == "tool"]
@@ -371,6 +428,7 @@ class RecoveredRuns:
                         [request.model_dump_json() for request in requests],
                         expected_observation,
                         frozen.export_hash if frozen else None,
+                        export_attempts,
                     ]
                 )
             )
@@ -385,6 +443,7 @@ class RecoveredRuns:
                 final.message_id if final is not None else None,
                 next_profile is not None,
                 frozen,
+                export_attempts,
             )
 
     def begin(self, expected: RecoveredRun, volume_hash: str) -> None:
@@ -421,6 +480,7 @@ class RecoveredRuns:
                     "postcheck_attempt_id": expected.postcheck_attempt_id,
                     "final_message_id": actual.final_message_id,
                     "dispatch_live": actual.dispatch_live,
+                    "export_attempts": list(actual.export_attempts),
                 },
             )
 

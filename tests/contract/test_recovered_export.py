@@ -96,14 +96,27 @@ def prohibit_runtime(monkeypatch):
     monkeypatch.setattr("coding_harness.models.scripted.ScriptedModel.stream", unexpected)
 
 
-@pytest.mark.parametrize("summary_saved", [False, True])
+@pytest.mark.parametrize(
+    ("summary_saved", "legacy"), [(False, False), (True, False), (False, True)]
+)
 def test_complete_export_finishes_without_docker_and_reuses_existing_summary(
-    tmp_path, monkeypatch, store, summary_saved
+    tmp_path, monkeypatch, store, summary_saved, legacy
 ):
     state, run_id, project, docker = interrupted_export(
         tmp_path, monkeypatch, store, summary_saved=summary_saved
     )
     old_summaries = summaries(store, run_id)
+    root = state / "runs" / run_id
+    intent = next(e for e in store.events(run_id) if e.kind == "workspace.export_intent")
+    archive = root / "recovery-exports" / intent.payload["attempt_id"] / "candidate.tar"
+    if legacy:
+        payload = {key: item for key, item in intent.payload.items() if key != "layout"}
+        changed = intent.model_copy(update={"payload": payload})
+        store.db.execute(
+            "UPDATE events SET data=? WHERE run_id=? AND seq=?",
+            (changed.model_dump_json(), run_id, intent.seq),
+        )
+        archive = archive.rename(root / "candidate.tar")
     if summary_saved:
         docker.volume_exists = False
     observation = reconcile(state, run_id, restore=False)
@@ -120,7 +133,6 @@ def test_complete_export_finishes_without_docker_and_reuses_existing_summary(
     prohibit_runtime(monkeypatch)
     before = len(docker.calls)
     messages, attempts, usage = store.messages(run_id), store.attempts(run_id), store.usages(run_id)
-    root = state / "runs" / run_id
     export_paths = [root / "changes" / filename for filename in ("changes.json", "changes.patch")]
     exports = [item.read_bytes() for item in export_paths]
     report = continue_run(state, run_id, observation["observation_hash"])
@@ -144,7 +156,7 @@ def test_complete_export_finishes_without_docker_and_reuses_existing_summary(
         assert summaries(store, run_id) == old_summaries
         assert old_artifact.read_bytes() == old_summary
     else:
-        assert (root / "candidate.tar").is_file()
+        assert archive.is_file()
     assert continue_run(state, run_id, observation["observation_hash"]).exit_code == 2
     assert len(summaries(store, run_id)) == 1
 

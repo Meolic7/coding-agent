@@ -6,6 +6,8 @@ from pydantic import Field, field_validator, model_validator
 
 from coding_harness.contracts.types import Contract
 
+EXPORT_ATTEMPT_LAYOUT = "attempt-v1"
+
 
 class WorkspaceLimits(Contract):
     max_file_bytes: int = Field(default=2 * 1024 * 1024, ge=1)

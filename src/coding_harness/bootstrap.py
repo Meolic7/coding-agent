@@ -284,7 +284,9 @@ class RecoveredContinuationPreparer:
         if self.plan.final_message_id is None and self.setup.provider == "scripted":
             load_saved_script(self.state_dir, self.setup, self.plan.run.model_turns)
         volume_hash = await self.workspace.reopen_recovered(
-            self.plan.observation, self.plan.postcheck_attempt_id
+            self.plan.observation,
+            self.plan.postcheck_attempt_id,
+            export_attempts=self.plan.export_attempts,
         )
         self.operations.begin(self.plan, volume_hash)
 

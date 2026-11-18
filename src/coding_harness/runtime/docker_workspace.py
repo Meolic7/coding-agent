@@ -20,7 +20,7 @@ from coding_harness.contracts.types import (
     content_hash,
     new_id,
 )
-from coding_harness.contracts.workspace import WorkspaceFingerprint
+from coding_harness.contracts.workspace import EXPORT_ATTEMPT_LAYOUT, WorkspaceFingerprint
 from coding_harness.runtime.docker_plan import create_plan
 from coding_harness.runtime.docker_recovery import (
     DockerReconciler,
@@ -28,6 +28,11 @@ from coding_harness.runtime.docker_recovery import (
     OwnershipMismatch,
 )
 from coding_harness.runtime.docker_runner import DockerRunner
+from coding_harness.runtime.export_recovery import (
+    prepare_export,
+    preserve_export,
+    publish_export,
+)
 from coding_harness.runtime.run_setup import SetupRejected, validate_snapshot
 from coding_harness.runtime.run_summary import completed_summary
 from coding_harness.runtime.workspace_jobs import checkpoint_directory, checkpoint_snapshot, run_job
@@ -44,6 +49,7 @@ class DockerWorkspace:
         self.cancel_requested = False
         self.control_uncertain = False
         self.volume_created = False
+        self.export_retry: tuple[str, tuple[str, ...]] | None = None
         self.exporter = DockerRunner(
             runner.config,
             runner.report,
@@ -198,33 +204,45 @@ class DockerWorkspace:
         self._reopened()
 
     async def reopen_recovered(
-        self, report: RecoveryReport, postcheck_attempt_id: str | None
+        self,
+        report: RecoveryReport,
+        postcheck_attempt_id: str | None,
+        *,
+        export_attempts: tuple[str, ...] = (),
     ) -> str:
-        """Adopt a settled volume and finish cleanup for durably recorded tool results."""
+        """Adopt a settled volume after verifying and retiring known containers."""
         run = self.store.read_run(self.runner.run_id)
         if run.status != RunStatus.RECOVERY_REQUIRED or report.run_id != run.run_id:
             raise SetupRejected("WORKSPACE_NOT_RECOVERED")
-        await self._validate_reopen(run)
+        await self._validate_reopen(run, allow_export_intent=bool(export_attempts))
         reconciler = DockerReconciler(self.runner.client)
         try:
-            before = await reconciler.workspace_inventory(report, set())
+            before = await reconciler.workspace_inventory(report, set(export_attempts))
             committed = [
                 attempt.execution_identity
                 for attempt in self.store.attempts(run.run_id)
                 if attempt.result is not None and attempt.status in {"SUCCEEDED", "FAILED"}
             ]
-            if any(identity not in committed for identity in before.attached):
-                raise ExecutionUncertain("Task volume has attached execution without a result")
+            if any(
+                identity not in committed and identity.attempt_id not in export_attempts
+                for identity in before.attached
+            ):
+                raise ExecutionUncertain("Task volume has an unverified attached execution")
             for identity in before.attached:
                 self.cancel_checkpoint()
                 payload: dict[str, object] = {"identity": identity.model_dump(mode="json")}
                 self.store.event(run.run_id, "workspace.recovery_remove_intent", payload)
                 removed = await self.runner.client.call(["rm", identity.execution_id], limit=4096)
                 if removed.returncode or removed.truncated:
-                    raise ExecutionUncertain("Committed execution removal could not be confirmed")
+                    raise ExecutionUncertain("Recovered execution removal could not be confirmed")
                 self.store.event(run.run_id, "workspace.recovery_removed_execution", payload)
             await self._verify_recovered_inventory(reconciler, report, before.volume_hash)
             await self._fingerprint_quiescent()
+            if export_attempts:
+                self.cancel_checkpoint()
+                last_attempt = export_attempts[-1]
+                kept = preserve_export(self.root, last_attempt)
+                self.export_retry = last_attempt, kept
             self._reopened()
             if postcheck_attempt_id is not None:
                 await self.check(run.run_id, postcheck_attempt_id, "after")
@@ -242,7 +260,7 @@ class DockerWorkspace:
         if current.attached or current.volume_hash != volume_hash:
             raise ExecutionUncertain("Recovered workspace changed before continuation")
 
-    async def _validate_reopen(self, run: Run) -> None:
+    async def _validate_reopen(self, run: Run, *, allow_export_intent: bool = False) -> None:
         self.cancel_checkpoint()
         if self.ready or run.purpose != "agent" or run.execution_mode != "docker":
             raise SetupRejected("WORKSPACE_REOPEN_SCOPE_INVALID")
@@ -254,7 +272,9 @@ class DockerWorkspace:
             or prepared[0].payload.get("volume_name") != self.volume_name
             or prepared[0].payload.get("image_id") != self.runner.report.image_id
             or any(
-                event.kind in {"workspace.export_intent", "workspace.exported", "workspace.cleaned"}
+                event.kind in {"workspace.exported", "workspace.cleaned"}
+                or event.kind == "workspace.export_intent"
+                and not allow_export_intent
                 for event in events
             )
         ):
@@ -318,26 +338,31 @@ class DockerWorkspace:
         await self._verify_volume()
         readonly = self.exporter
         request = self._helper_request(["true"])
-        self.store.event(
-            self.runner.run_id,
-            "workspace.export_intent",
-            {
-                "attempt_id": request.attempt_id,
-                "volume_name": self.volume_name,
-            },
-        )
+        intent: dict[str, object] = {
+            "attempt_id": request.attempt_id,
+            "volume_name": self.volume_name,
+            "layout": EXPORT_ATTEMPT_LAYOUT,
+        }
+        if self.export_retry is not None:
+            previous, kept = self.export_retry
+            intent.update(retry_of=previous, preserved=list(kept))
+        self.store.event(self.runner.run_id, "workspace.export_intent", intent)
+        staging = prepare_export(self.root, request.attempt_id)
         identity = await readonly.prepare_execution(request)
         self.store.event(self.runner.run_id, "workspace.execution_created", identity.model_dump())
-        archive = self.root / "candidate.tar"
+        archive = staging / "candidate.tar"
         await self.runner.client.copy_out(
             ["cp", f"{identity.execution_id}:/workspace/.", "-"], archive
         )
         self.cancel_checkpoint()
-        result = await run_job("export", archive, self.root / "snapshot", self.root / "changes")
+        result = await run_job("export", archive, self.root / "snapshot", staging / "changes")
+        self.cancel_checkpoint()
+        publish_export(self.root, staging)
         self.cancel_checkpoint()
         self.store.event(self.runner.run_id, "workspace.exported", result)
         await readonly.result_committed(identity)
         archive.unlink()
+        staging.rmdir()
         return result
 
     async def _fingerprint_quiescent(self) -> None:
@@ -636,8 +661,11 @@ class DockerWorkspace:
     async def stopped(self, run_id: str, status: RunStatus, error: ErrorInfo | None) -> None:
         if run_id != self.runner.run_id or not self.ready or status == RunStatus.RECOVERY_REQUIRED:
             return
-        if any(event.kind == "workspace.exported" for event in self.store.events(run_id)):
-            return  # Preserve already frozen output from an unsuccessful finalization.
+        if any(
+            event.kind in {"workspace.export_intent", "workspace.exported"}
+            for event in self.store.events(run_id)
+        ):
+            return  # Leave evidence from the original export attempt intact.
         code = error.code if error else "RUN_STOPPED"
         if code.startswith("WORKSPACE_"):
             reason_file = self.root / "blocked-export.json"

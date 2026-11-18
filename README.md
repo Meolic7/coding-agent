@@ -108,7 +108,8 @@ uv run harness --state-dir PATH resume RUN_ID --json
 若控制器已完整捕获原工具结果，可用 `resume RUN_ID --recover-results --json` 补记结果与审计事件。
 脚本运行的工具结果齐全时，可用 `continue-recovered RUN_ID --observation-hash OBSERVED_HASH`
 在原任务卷继续处理尚未发出的调用。实时模型续接加上 `--live`，沿用原模型和剩余预算。
-最终回复已经入库时，同一命令可开始导出，或从已完整提交的导出产物完成收尾。[恢复说明](docs/RECOVERY.md)
+最终回复已经入库时，同一命令可开始导出、重新执行中断的只读导出，或从已完整提交的产物完成收尾。
+[恢复说明](docs/RECOVERY.md)
 
 仅接受 Docker 模式的 RUNNING / RECOVERY_REQUIRED，并先取得同一 run 锁。核对容器 ID、
 名称和持久化归属记录后，停止观察到的遗留执行。缺少可信结果的 attempt 记为 UNKNOWN。
