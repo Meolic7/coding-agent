@@ -1,6 +1,7 @@
 """Read-only retained-version inventory and separately approved cleanup plans."""
 
 from datetime import datetime
+from pathlib import PurePosixPath
 from typing import Literal
 
 from pydantic import Field, JsonValue, model_validator
@@ -17,6 +18,7 @@ from coding_harness.contracts.types import (
 
 VERSION_CLEANUP_POLICY = "host-version-cleanup-v1"
 OPERATION_ID_PATTERN = r"^(?:apply|rollback)_[a-f0-9]{32}$"
+CLEANUP_ID_PATTERN = r"^version_cleanup_[a-f0-9]{32}$"
 
 
 class RetainedVersion(Contract):
@@ -92,10 +94,19 @@ class VersionCleanupPlan(Contract):
 
 
 class VersionCleanupOperation(Contract):
-    cleanup_id: str = Field(pattern=r"^version_cleanup_[a-f0-9]{32}$")
+    cleanup_id: str = Field(pattern=CLEANUP_ID_PATTERN)
     plan: VersionCleanupPlan
     approval_id: str = Field(pattern=r"^approval_[a-f0-9]{32}$")
     created_at: datetime
+
+    @property
+    def quarantine_path(self) -> str:
+        return str(
+            PurePosixPath(self.plan.version.project_path).parent
+            / ".harness"
+            / self.cleanup_id
+            / "0000.original"
+        )
 
     @property
     def action(self) -> ProposedAction:
@@ -126,5 +137,8 @@ class VersionCleanupOperation(Contract):
 class VersionCleanupView(Contract):
     operation: VersionCleanupOperation
     approval: ApprovalGate
-    execution_available: Literal[False] = False
-    files_removed: Literal[0] = 0
+    status: Literal["NOT_STARTED", "CLEANING", "CLEANED", "CLEANUP_INCOMPLETE"] = "NOT_STARTED"
+    execution_available: bool = False
+    files_removed: Literal[0, 1] | None = 0
+    error_code: str | None = None
+    quarantine_path: str | None = None

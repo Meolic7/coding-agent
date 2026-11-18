@@ -117,6 +117,10 @@ class ApplyOperations:
         if not isinstance(plan, ResumedApplyPlan):
             return
         from coding_harness.state.apply_recovery import ApplyRecoveryDecisions
+        from coding_harness.state.version_cleanup import (
+            VersionCleanupRejected,
+            require_unclaimed_versions,
+        )
 
         recovery = plan.recovery
         try:
@@ -161,6 +165,17 @@ class ApplyOperations:
                 )
             ):
                 raise ApplyOperationRejected("APPLY_RESUME_JOURNAL_MISMATCH")
+        slots = {
+            entry.retained_path
+            for entry in recovery.entries
+            if entry.retained_path is not None
+            and entry.retained is not None
+            and entry.retained.content_hash is not None
+        }
+        try:
+            require_unclaimed_versions(self.store, plan.source_run_id, slots)
+        except VersionCleanupRejected as exc:
+            raise ApplyOperationRejected(str(exc)) from None
 
     def record(self, operation_id: str) -> ApplyOperation:
         with self._snapshot():

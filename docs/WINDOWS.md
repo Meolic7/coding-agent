@@ -135,6 +135,8 @@ harness --state-dir $State rollback $ContinuationId --json
 批准后用 `apply` 执行新操作 ID。已接受或确认的结果保持原位，原回写的日志和保留件继续可查。
 
 `review-version-cleanup` 可核对回写保留件及回滚候选槽的原生版本，并列出仍依赖这些版本的操作。
-`prepare-version-cleanup` 可为选定版本保存审批请求，当前仅开放审查和审批。Windows 实机证据仍待运行。
+`prepare-version-cleanup` 为选定版本保存审批请求。批准后，`execute-version-cleanup` 通过独占句柄
+重新核对并清理同卷槽中的一个保留件，`inspect-version-cleanup` 展示结果和审批消费记录。Windows 句柄
+模拟已覆盖执行路径，原生端到端用例仍待实机运行。 [操作步骤](APPLY.md#审查并清理已批准的保留版本)
 
 Windows 原生工具链与 GUI 沙箱属于后续工作。 [回写边界](APPLY.md)

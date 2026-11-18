@@ -2,7 +2,7 @@
 
 当前提供 POSIX 和 Windows 的只读审查及方案准备。经显式审批，Linux 可进行文本回写和独立回滚，
 Windows 可新建、删除并回滚文本文件。恢复核对、取消和多代续写保留已确认结果及逐文件日志。
-版本清理已提供审查与审批，清理执行及 Windows 原子替换仍待实现。
+保留版本可独立审查、审批与清理。Windows 原子替换仍待实现。
 
 ```sh
 harness --state-dir /CONTROL review-apply RUN_ID --project /ORIGINAL/PROJECT --json
@@ -106,7 +106,7 @@ Windows 使用按项目文件身份命名的互斥量，并核对受影响路径
 `.harness/APPLY_OPERATION_ID/NNNN.original`，保留同一文件 ID 和原内容。完成前核对目标与候选。
 中断时保留文件日志和已有备份，新建阶段可能遗留同目录临时文件。`inspect-apply` 可查看状态，
 `review-apply-recovery` 可核对当前文件和保留原件。确认的新建和删除可准备独立回滚审批，
-经用户批准后再执行。保留版本可独立审查和审批，清理执行仍待适配。
+经用户批准后再执行。保留版本清理有独立的审查、审批和执行入口。
 
 控制器取得独立操作锁和项目根目录的 advisory flock，后者可协调不同状态目录指向同一
 项目 inode 的本产品写入器。重新验证完整来源、原项目根身份、所有文件内容和普通权限；
@@ -336,7 +336,7 @@ rollback 退出 0 表示持久 ROLLED_BACK，3 待审批，4 派发前原子平�
 ROLLED_BACK 为当时观察，
 不宣称持续一致性或独立 grader 成功。schema 仍为 7，新生命周期字段有默认值且不进入
 身份 hash，旧待执行 JSON/审批兼容；日志与状态使用既有 rollback 表。进入意图后发生的
-原子能力或其他错误均保留未完成证据。回滚未决恢复与保留版本清理执行仍待实现，Windows 写入需实机验收。
+原子能力或其他错误均保留未完成证据。回滚未决效果仍需人工核对。Windows 写入需实机验收。
 
 ## 取消回滚
 
@@ -404,7 +404,7 @@ continuation_authorized=false、files_written=0，未来续写仍需独立方案
 
 退出 0 表示观察完成且未发现上述偏离，6 为未完成/未知/偏离或核对失败，4 为平台不支持，
 2 为缺失/错误 ID。中断回收可信读取进程并退出 130，原文件和日志不变。读取结果本身不
-授权续写；回滚未决效果的人工决策与版本清理执行仍待实现，Windows 与真实 Docker 链路继续待验证。
+授权续写。回滚未决效果的人工决策、Windows 实机和真实 Docker 链路仍待验收。
 
 ## 续写已确认的部分回滚
 
@@ -445,12 +445,14 @@ SQL schema 仍为 7，计划由 schema_version 区分，旧 v1 执行 JSON、身
 只读观察仍为 `continuation_authorized=false`。参数或缺失 ID 退出 2，条件、控制或载荷失败退出
 6，平台不支持退出 4。原始 source run、模型账本和目标 Docker 工具边界不变。
 
-## 保留版本清理审查与审批
+## 审查并清理已批准的保留版本
 
 ```sh
 harness --state-dir /CONTROL review-version-cleanup APPLY_OR_ROLLBACK_ID --project /ORIGINAL/PROJECT --json
 harness --state-dir /CONTROL prepare-version-cleanup APPLY_OR_ROLLBACK_ID --project /ORIGINAL/PROJECT \
   --index VERSION_INDEX --review-hash REVIEW_HASH --json
+harness --state-dir /CONTROL approve SOURCE_RUN_ID APPROVAL_ID --json
+harness --state-dir /CONTROL execute-version-cleanup SOURCE_RUN_ID CLEANUP_ID --json
 harness --state-dir /CONTROL inspect-version-cleanup SOURCE_RUN_ID CLEANUP_ID --json
 ```
 
@@ -458,12 +460,21 @@ harness --state-dir /CONTROL inspect-version-cleanup SOURCE_RUN_ID CLEANUP_ID --
 `ELIGIBLE` 表示已完成的操作中，有一个与记录匹配且暂无活跃引用的保留件。空槽为 `MISSING`。
 偏离或缺少必要的版本证据为 `VERSION_CHANGED`。未完成或部分停止操作保留其恢复证据，
 对应 `RECOVERY_REQUIRED`。待审批或仍能执行的回滚、续跑和部分恢复列入 `referenced_by`，
-已完成操作中的相关槽位会标为 `IN_USE`。拒绝或已过期的待批请求无需继续阻塞。
+已完成操作中的相关槽位会标为 `IN_USE`。拒绝或已过期的待批请求释放引用。已启动的清理
+会在源运行的审计中声明该槽，避免后续回滚或续跑引用已被清理的版本。
 
 从审查中显式选择一个 `index`，并传入完整 `review_hash`。申请重做审查，并在事务内复查来源和
 所选槽位的引用。申请绑定实际版本、源操作及保留路径，返回独立清理 ID 和 `host.version-cleanup`
-审批。审批可用 `approve SOURCE_RUN_ID APPROVAL_ID` 记录，查询显示批准状态。
-当前 `execution_available=false` 和 `files_removed=0`，项目文件及所有保留件均可继续使用。
+审批。申请返回退出码 3，后续使用 `operation.approval_id` 批准，使用 `operation.cleanup_id` 执行或查询。
+执行时重新核对项目、父目录、精确文件版本和仍活跃的引用。Linux 要求文件系统支持读租约，既有可写
+句柄会导致清理拒绝。确认版本后将该版本捕获到本操作的私有槽，经复核再删除并确认不存在。
+Windows 代码使用排除共享访问的原生句柄标记精确版本，关闭句柄后核对原槽的文件已不存在。
+
+`CLEANED` 返回 0 和 `files_removed=1`，重复执行返回已有结果。未审批返回 3，平台或必需文件系统能力
+不可用返回 4，无效或缺失 ID 返回 2，冲突和未完成返回 6。审批消费与 `CLEANING` 记录同事务提交。
+清理启动后若执行中断，`inspect-version-cleanup` 可查看进度和 Linux 的 `quarantine_path`。
+确认控制进程已退出后再次调用执行入口会记录 `CLEANUP_INCOMPLETE`，`files_removed=null`，保留现场供核对。
+命令中断返回 130。真实 Windows 删除验收待运行。
 
 ## 验证边界
 

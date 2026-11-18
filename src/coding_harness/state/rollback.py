@@ -46,6 +46,11 @@ class RollbackOperations:
         self.store, self.clock = store, clock
 
     def prepare(self, plan: RollbackPlanType, *, ttl_seconds: int = 900) -> RollbackOperationView:
+        from coding_harness.state.version_cleanup import (
+            VersionCleanupRejected,
+            require_unclaimed_versions,
+        )
+
         encoded = plan.model_dump_json()
         if len(encoded.encode()) > 1024 * 1024:
             raise RollbackRejected("ROLLBACK_PLAN_SIZE_LIMIT")
@@ -67,6 +72,24 @@ class RollbackOperations:
             self._require_recovery_decision(plan)
             if isinstance(plan, RollbackContinuationPlan):
                 self._continuation_unchanged(plan)
+            scope = plan.scope
+            slots = {
+                entry.original_path
+                for entry in scope
+                if entry.original_path is not None
+                and entry.original is not None
+                and entry.original.content_hash is not None
+            }
+            slots.update(
+                anchor.path
+                for entry in scope
+                for anchor in entry.ancestor_counters
+                if anchor.expected.content_hash is not None
+            )
+            try:
+                require_unclaimed_versions(self.store, source.plan.source_run_id, slots)
+            except VersionCleanupRejected as exc:
+                raise RollbackRejected(str(exc)) from None
             operation = RollbackOperation(
                 rollback_id=new_id("rollback"),
                 plan=plan,

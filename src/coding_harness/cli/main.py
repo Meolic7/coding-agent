@@ -35,6 +35,7 @@ from coding_harness.applying.version_cleanup import (
     prepare_version_cleanup,
     review_version_cleanup,
 )
+from coding_harness.applying.version_cleanup_execute import cleanup_version_in_worker
 from coding_harness.bootstrap import (
     DemoScenario,
     build_approval_continuation,
@@ -2148,7 +2149,7 @@ def inspect_rollback_command(
 
 
 @contextmanager
-def _version_cleanup_errors(as_json: bool) -> Iterator[None]:
+def _version_cleanup_errors(as_json: bool, *, executing: bool = False) -> Iterator[None]:
     try:
         yield
     except KeyError:
@@ -2172,9 +2173,12 @@ def _version_cleanup_errors(as_json: bool) -> Iterator[None]:
             "VERSION_CLEANUP_SOURCE_ID_INVALID",
             "VERSION_CLEANUP_ID_INVALID",
             "VERSION_CLEANUP_REVIEW_HASH_INVALID",
+            "VERSION_CLEANUP_OPERATION_NOT_FOUND",
             "APPLY_OPERATION_NOT_FOUND",
             "ROLLBACK_OPERATION_NOT_FOUND",
         }
+        if code == "WAITING_APPROVAL":
+            raise typer.Exit(3) from None
         raise typer.Exit(2 if invalid else 4 if code.endswith("UNSUPPORTED") else 6) from None
     except (OSError, sqlite3.Error, ValueError):
         output(
@@ -2183,7 +2187,10 @@ def _version_cleanup_errors(as_json: bool) -> Iterator[None]:
         )
         raise typer.Exit(6) from None
     except KeyboardInterrupt:
-        output({"status": "VERSION_CLEANUP_INTERRUPTED", "files_removed": 0}, as_json=as_json)
+        output(
+            {"status": "VERSION_CLEANUP_INTERRUPTED", "files_removed": None if executing else 0},
+            as_json=as_json,
+        )
         raise typer.Exit(130) from None
 
 
@@ -2240,10 +2247,27 @@ def inspect_version_cleanup_command(
     cleanup_id: str,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """Read a cleanup proposal and its approval from the source run audit."""
+    """Read the proposal, approval, and cleanup outcome from the source run audit."""
     with _version_cleanup_errors(as_json):
         result = inspect_version_cleanup(options(ctx).state_dir, source_run_id, cleanup_id)
         output(result.model_dump(mode="json"), as_json=as_json)
+
+
+@app.command(name="execute-version-cleanup")
+def execute_version_cleanup_command(
+    ctx: typer.Context,
+    source_run_id: str,
+    cleanup_id: str,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Remove the one exact retained version approved for this cleanup."""
+    with _version_cleanup_errors(as_json, executing=True):
+        result = asyncio.run(
+            cleanup_version_in_worker(options(ctx).state_dir, source_run_id, cleanup_id)
+        )
+        output(result.model_dump(mode="json"), as_json=as_json)
+        if result.status != "CLEANED":
+            raise typer.Exit(6)
 
 
 @app.command(name="review-apply-recovery")

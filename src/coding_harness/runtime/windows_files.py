@@ -563,6 +563,13 @@ class WindowsFiles:
             self._checked_child(parent, handle, directory=False)
             self._mark_delete(handle)
 
+    def remove_open_file(self, parent: int, handle: int, expected: WindowsVersion) -> None:
+        """Mark the verified exclusive retained file for deletion when its handle closes."""
+        self._checked_child(parent, handle, directory=False)
+        if self.version(handle) != expected:
+            raise OSError("WINDOWS_CONTROL_FILE_DELETE_VERSION_CHANGED")
+        self._mark_delete(handle)
+
     def _information(self, handle: int, kind: int, layout: struct.Struct) -> tuple[object, ...]:
         result = ctypes.create_string_buffer(layout.size)
         if not self.info(handle, kind, result, len(result)):

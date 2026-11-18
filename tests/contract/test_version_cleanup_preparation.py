@@ -67,7 +67,8 @@ async def test_cli_review_and_approval_keep_the_exact_version_and_source_history
     assert result.exit_code == 3, result.output
     prepared = json.loads(result.output)
     operation = prepared["operation"]
-    assert not prepared["execution_available"] and prepared["files_removed"] == 0
+    assert prepared["execution_available"] and prepared["status"] == "NOT_STARTED"
+    assert prepared["files_removed"] == 0
     assert operation["plan"]["review"]["versions"][1] == selected
     assert prepared["approval"]["approval"]["baseline_hash"] == reviewed["review_hash"]
     assert prepared["approval"]["approval"]["operation"] == "host.version-cleanup"
