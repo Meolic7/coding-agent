@@ -67,7 +67,7 @@ def open_review_paths(
         yield state_dir, project, reader
 
 
-def _windows_binding(state_dir: Path, project: Path) -> tuple[str, str]:
+def windows_review_binding(state_dir: Path, project: Path) -> tuple[str, str]:
     with open_review_paths(state_dir, project) as (_, canonical, native):
         assert native is not None
         return content_hash(str(canonical)), native.identity_hash()
@@ -244,7 +244,7 @@ async def review_in_worker(state_dir: Path, run_id: str, project: Path) -> Apply
         expected_project = content_hash(str(project))
         if os.name == "nt":
             expected_project, project_identity = await asyncio.to_thread(
-                _windows_binding, state_dir, project
+                windows_review_binding, state_dir, project
             )
             if review.project_identity_hash != project_identity:
                 raise ApplyReviewRejected("APPLY_REVIEW_WORKER_BINDING_MISMATCH")

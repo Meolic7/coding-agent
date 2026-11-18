@@ -115,7 +115,9 @@ class WindowsProjectReader:
             return observed.digest, observed.size, False if observed.digest is not None else None
 
     @contextmanager
-    def observe(self, path: str, *, move: bool = False) -> Iterator[WindowsObservation]:
+    def observe(
+        self, path: str, *, move: bool = False, verify_on_exit: bool = False
+    ) -> Iterator[WindowsObservation]:
         parts = path.split("/")
         try:
             for part in parts:
@@ -160,5 +162,10 @@ class WindowsProjectReader:
                 for handle, before in opened.items():
                     self._check_version(handle, before)
                 yield observation
+                if verify_on_exit:
+                    if observation.handle is not None and observation.version is not None:
+                        self._check_version(observation.handle, observation.version)
+                    for handle, before in opened.items():
+                        self._check_version(handle, before)
         except WindowsReparsePoint:
             raise ApplyReviewRejected("APPLY_REVIEW_TARGET_TYPE_INVALID") from None

@@ -7,12 +7,21 @@ import os
 import re
 import stat
 import sys
+from contextlib import ExitStack
+from dataclasses import asdict
 from pathlib import Path
 
 from coding_harness.applying.filesystem import Observation, Parent, observe, open_parent
-from coding_harness.applying.project import identity
+from coding_harness.applying.project import ApplyReviewRejected, identity
+from coding_harness.applying.review import open_review_paths, windows_review_binding
+from coding_harness.applying.windows_project import (
+    WindowsObservation,
+    WindowsProjectReader,
+    windows_identity,
+)
 from coding_harness.contracts.apply_operation import (
     POSIX_APPLY_WRITER,
+    WINDOWS_APPLY_WRITER,
     ApplyFileProgress,
     ApplyOperation,
 )
@@ -20,6 +29,8 @@ from coding_harness.contracts.apply_recovery import (
     ApplyObservedFile,
     ApplyRecoveryEntry,
     ApplyRecoveryReview,
+    RecoveryFileObservation,
+    WindowsObservedFile,
 )
 from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.types import content_hash, utc_now
@@ -90,17 +101,18 @@ def observed_file(observation: Observation) -> ApplyObservedFile:
     )
 
 
-def inspect_entry(
-    operation: ApplyOperation, record: ApplyFileProgress | None, index: int, parent: Parent
+def describe_entry(
+    operation: ApplyOperation,
+    record: ApplyFileProgress | None,
+    index: int,
+    parent_hash: str,
+    current: RecoveryFileObservation,
+    retained: RecoveryFileObservation | None,
 ) -> ApplyRecoveryEntry:
     entry = operation.plan.entries[index]
-    parent_hash = content_hash(json.dumps(identity(os.fstat(parent.descriptor))))
-    if record and record.parent_identity_hash not in {None, parent_hash}:
-        raise ApplyRecoveryRejected("APPLY_RECOVERY_PARENT_IDENTITY_CHANGED")
-    current = observe(parent.descriptor, parent.leaf)
     baseline = (entry.current_hash, entry.current_mode)
     desired = (entry.new_hash, operation.plan.target_modes[entry.path])
-    actual = (current.digest, current.mode)
+    actual = (current.content_hash, current.mode)
     current_state = (
         "BASELINE_AND_RESULT"
         if actual == baseline == desired
@@ -111,16 +123,15 @@ def inspect_entry(
         else "OTHER"
     )
     slot_path = operation.slot_path(index) if record else None
-    retained = retained_observation(parent, operation.operation_id, index) if slot_path else None
     slot_state = (
         "NOT_REFERENCED"
         if retained is None
         else "MISSING"
-        if retained.digest is None
+        if retained.content_hash is None
         else "BASELINE"
-        if (retained.digest, retained.mode) == baseline
+        if (retained.content_hash, retained.mode) == baseline
         else "CANDIDATE"
-        if (retained.digest, retained.mode) == desired
+        if (retained.content_hash, retained.mode) == desired
         else "OTHER"
     )
     journal_state = record.state if record else "NOT_DISPATCHED"
@@ -140,9 +151,6 @@ def inspect_entry(
             and record.parent_identity_hash is not None
             else "DIVERGED"
         )
-    if observe(parent.descriptor, parent.leaf) != current:
-        raise ApplyRecoveryRejected("APPLY_RECOVERY_FILE_CHANGED_DURING_REVIEW")
-    parent.verify()
     return ApplyRecoveryEntry.model_validate(
         {
             "index": index,
@@ -152,14 +160,84 @@ def inspect_entry(
             "parent_matches_journal": parent_hash == record.parent_identity_hash
             if record and record.parent_identity_hash is not None
             else None,
-            "current": observed_file(current),
+            "current": current,
             "current_state": current_state,
             "retained_path": slot_path,
-            "retained": observed_file(retained) if retained else None,
+            "retained": retained,
             "retained_state": slot_state,
             "assessment": assessment,
         }
     )
+
+
+def inspect_entry(
+    operation: ApplyOperation, record: ApplyFileProgress | None, index: int, parent: Parent
+) -> ApplyRecoveryEntry:
+    parent_hash = content_hash(json.dumps(identity(os.fstat(parent.descriptor))))
+    if record and record.parent_identity_hash not in {None, parent_hash}:
+        raise ApplyRecoveryRejected("APPLY_RECOVERY_PARENT_IDENTITY_CHANGED")
+    current = observe(parent.descriptor, parent.leaf)
+    slot = operation.slot_path(index) if record else None
+    retained = retained_observation(parent, operation.operation_id, index) if slot else None
+    if observe(parent.descriptor, parent.leaf) != current:
+        raise ApplyRecoveryRejected("APPLY_RECOVERY_FILE_CHANGED_DURING_REVIEW")
+    parent.verify()
+    return describe_entry(
+        operation,
+        record,
+        index,
+        parent_hash,
+        observed_file(current),
+        observed_file(retained) if retained is not None else None,
+    )
+
+
+def windows_observed_file(observation: WindowsObservation) -> WindowsObservedFile:
+    version = observation.version
+    return WindowsObservedFile(
+        platform="windows",
+        content_hash=observation.digest,
+        version_hash=content_hash(json.dumps(asdict(version), default=bytes.hex))
+        if version is not None
+        else None,
+    )
+
+
+def inspect_windows_entry(
+    operation: ApplyOperation,
+    record: ApplyFileProgress | None,
+    index: int,
+    reader: WindowsProjectReader,
+) -> ApplyRecoveryEntry:
+    try:
+        with ExitStack() as observations:
+            current = observations.enter_context(
+                reader.observe(operation.plan.entries[index].path, verify_on_exit=True)
+            )
+            if current.parent_version is None:
+                raise ApplyRecoveryRejected("APPLY_RECOVERY_PARENT_IDENTITY_CHANGED")
+            parent_hash = windows_identity(current.parent_version)
+            if record and record.parent_identity_hash not in {None, parent_hash}:
+                raise ApplyRecoveryRejected("APPLY_RECOVERY_PARENT_IDENTITY_CHANGED")
+            slot = operation.slot_path(index) if record else None
+            retained = None
+            if slot is not None:
+                retained = observations.enter_context(reader.observe(slot, verify_on_exit=True))
+            return describe_entry(
+                operation,
+                record,
+                index,
+                parent_hash,
+                windows_observed_file(current),
+                windows_observed_file(retained) if retained is not None else None,
+            )
+    except ApplyReviewRejected as exc:
+        code = str(exc)
+        if code == "APPLY_REVIEW_TARGET_CHANGED":
+            code = "APPLY_RECOVERY_FILE_CHANGED_DURING_REVIEW"
+        raise ApplyRecoveryRejected(code) from None
+    except OSError:
+        raise ApplyRecoveryRejected("APPLY_RECOVERY_TARGET_UNAVAILABLE") from None
 
 
 def inspect_recovery(state: Path, operation_id: str, project: Path) -> ApplyRecoveryReview:
@@ -168,11 +246,25 @@ def inspect_recovery(state: Path, operation_id: str, project: Path) -> ApplyReco
         raise ApplyRecoveryRejected("APPLY_RECOVERY_DIRECTORY_INVALID")
     if state.is_relative_to(project) or project.is_relative_to(state):
         raise ApplyRecoveryRejected("APPLY_RECOVERY_CONTROL_OVERLAP")
+    if sys.platform == "win32":
+        try:
+            with open_review_paths(state, project) as (control, canonical, native):
+                assert native is not None
+                return _inspect_recovery(control, operation_id, canonical, native)
+        except ApplyReviewRejected as exc:
+            raise ApplyRecoveryRejected(str(exc)) from None
     if sys.platform != "linux":
         raise ApplyRecoveryRejected("APPLY_RECOVERY_SECURE_READ_UNSUPPORTED")
+    return _inspect_recovery(state, operation_id, project, None)
+
+
+def _inspect_recovery(
+    state: Path, operation_id: str, project: Path, native: WindowsProjectReader | None
+) -> ApplyRecoveryReview:
     operation, journal, control_hash = read_control(state, operation_id)
     plan = operation.plan
-    if plan.writer_contract != POSIX_APPLY_WRITER:
+    expected_writer = WINDOWS_APPLY_WRITER if native is not None else POSIX_APPLY_WRITER
+    if plan.writer_contract != expected_writer:
         raise ApplyRecoveryRejected("APPLY_RECOVERY_SECURE_READ_UNSUPPORTED")
     if plan.project_root_ref != str(project) or plan.project_id != content_hash(str(project)):
         raise ApplyRecoveryRejected("APPLY_RECOVERY_PROJECT_MISMATCH")
@@ -180,24 +272,40 @@ def inspect_recovery(state: Path, operation_id: str, project: Path) -> ApplyReco
         raise ApplyRecoveryRejected("APPLY_RECOVERY_OPERATION_NOT_SETTLED")
     if len(plan.entries) > 100:
         raise ApplyRecoveryRejected("APPLY_RECOVERY_ENTRY_LIMIT")
-    with EvaluationDirectory(project) as directory:
-        assert directory.descriptor is not None
-        root = directory.descriptor
-        root_hash = content_hash(json.dumps(identity(os.fstat(root))))
+    if native is not None:
+        root_hash = native.identity_hash()
         if root_hash != plan.project_identity_hash:
             raise ApplyRecoveryRejected("APPLY_RECOVERY_PROJECT_IDENTITY_CHANGED")
-        entries = []
-        for index, entry in enumerate(plan.entries):
-            with open_parent(root, project, root_hash, entry.path) as parent:
-                entries.append(
-                    inspect_entry(
-                        operation, journal[index] if index < len(journal) else None, index, parent
-                    )
-                )
-        with EvaluationDirectory(project) as reopened:
-            assert reopened.descriptor is not None
-            if identity(os.fstat(root)) != identity(os.fstat(reopened.descriptor)):
+        entries = [
+            inspect_windows_entry(
+                operation, journal[index] if index < len(journal) else None, index, native
+            )
+            for index in range(len(plan.entries))
+        ]
+        if native.identity_hash() != root_hash:
+            raise ApplyRecoveryRejected("APPLY_RECOVERY_PROJECT_IDENTITY_CHANGED")
+    else:
+        with EvaluationDirectory(project) as directory:
+            assert directory.descriptor is not None
+            root = directory.descriptor
+            root_hash = content_hash(json.dumps(identity(os.fstat(root))))
+            if root_hash != plan.project_identity_hash:
                 raise ApplyRecoveryRejected("APPLY_RECOVERY_PROJECT_IDENTITY_CHANGED")
+            entries = []
+            for index, entry in enumerate(plan.entries):
+                with open_parent(root, project, root_hash, entry.path) as parent:
+                    entries.append(
+                        inspect_entry(
+                            operation,
+                            journal[index] if index < len(journal) else None,
+                            index,
+                            parent,
+                        )
+                    )
+            with EvaluationDirectory(project) as reopened:
+                assert reopened.descriptor is not None
+                if identity(os.fstat(root)) != identity(os.fstat(reopened.descriptor)):
+                    raise ApplyRecoveryRejected("APPLY_RECOVERY_PROJECT_IDENTITY_CHANGED")
     if read_control(state, operation_id)[2] != control_hash:
         raise ApplyRecoveryRejected("APPLY_RECOVERY_CONTROL_CHANGED_DURING_REVIEW")
     return ApplyRecoveryReview.model_validate(
@@ -248,9 +356,17 @@ async def recovery_review_in_worker(
         review = ApplyRecoveryReview.model_validate_json(json.dumps(payload["review"]))
         if (
             review.operation_id != operation_id
-            or review.project_id != content_hash(str(project))
             or payload["observation_hash"] != review.observation_hash
         ):
+            raise ApplyRecoveryRejected("APPLY_RECOVERY_WORKER_BINDING_MISMATCH")
+        expected_project = content_hash(str(project))
+        if sys.platform == "win32":
+            expected_project, root_identity = await asyncio.to_thread(
+                windows_review_binding, state, project
+            )
+            if review.project_identity_hash != root_identity:
+                raise ApplyRecoveryRejected("APPLY_RECOVERY_WORKER_BINDING_MISMATCH")
+        if review.project_id != expected_project:
             raise ApplyRecoveryRejected("APPLY_RECOVERY_WORKER_BINDING_MISMATCH")
         return review
     except ApplyRecoveryRejected:

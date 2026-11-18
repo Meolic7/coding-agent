@@ -3,6 +3,7 @@
 import json
 import os
 import stat
+import sys
 from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 from test_apply_review import source
 
-from coding_harness.applying import prepare, review
+from coding_harness.applying import prepare, recovery, review
 from coding_harness.applying.execute import apply_in_worker, execute_apply
 from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.policy.approvals import ApprovalService
@@ -61,8 +62,11 @@ class FilesystemHandles:
     def version(self, handle):
         data = self.paths[handle].lstat()
         directory = stat.S_ISDIR(data.st_mode)
+        attributes = 0x10 if directory else 0x20
+        if stat.S_ISLNK(data.st_mode):
+            attributes |= 0x400
         return WindowsVersion(
-            0x10 if directory else 0x20,
+            attributes,
             data.st_dev,
             data.st_ino.to_bytes(16, "little"),
             data.st_size,
@@ -136,6 +140,9 @@ def windows_host(monkeypatch):
     monkeypatch.setattr(review, "os", host)
     monkeypatch.setattr(review, "WindowsFiles", lambda: files)
     monkeypatch.setattr(apply, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(
+        recovery, "sys", SimpleNamespace(platform="win32", executable=sys.executable)
+    )
 
     async def local_worker(_, args, **kwargs):
         if args[2] == "coding_harness.applying.review":
@@ -143,6 +150,12 @@ def windows_host(monkeypatch):
             payload = {
                 "review": reviewed.model_dump(mode="json"),
                 "review_hash": reviewed.review_hash,
+            }
+        elif args[2] == "coding_harness.applying.recovery":
+            recovered = recovery.inspect_recovery(Path(args[3]), args[4], Path(args[5]))
+            payload = {
+                "review": recovered.model_dump(mode="json"),
+                "observation_hash": recovered.observation_hash,
             }
         else:
             assert args[2] == "coding_harness.applying.execute" and kwargs["timeout_seconds"] == 60

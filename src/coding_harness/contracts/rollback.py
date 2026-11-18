@@ -12,6 +12,7 @@ from coding_harness.contracts.apply_operation import POSIX_APPLY_WRITER, ApplyOp
 from coding_harness.contracts.apply_recovery import (
     ApplyObservedFile,
     ApplyRecoveryReview,
+    WindowsObservedFile,
 )
 from coding_harness.contracts.rollback_recovery import RollbackCounterAnchor, RollbackRecoveryReview
 from coding_harness.contracts.types import (
@@ -71,6 +72,10 @@ def changes_from_review(
         original = source.plan.entries[index]
         if entry.index != index or entry.path != original.path:
             raise ValueError("ROLLBACK_REVIEW_SCOPE_MISMATCH")
+        if isinstance(entry.current, WindowsObservedFile) or isinstance(
+            entry.retained, WindowsObservedFile
+        ):
+            raise ValueError("ROLLBACK_REVIEW_WRITER_MISMATCH")
         if entry.journal_state == "INTENT" or entry.assessment in {"DIVERGED", "UNRESOLVED_INTENT"}:
             raise ValueError("ROLLBACK_REQUIRES_CONFIRMED_UNCHANGED_FILES")
         if entry.journal_state != "APPLIED":
@@ -138,17 +143,21 @@ class RollbackPlan(Contract):
 
     @property
     def scope(self) -> list[RollbackScope]:
-        return [
-            RollbackScope(
-                source_index=e.index,
-                path=e.path,
-                parent_identity_hash=e.parent_identity_hash,
-                current=e.current,
-                original_path=e.retained_path,
-                original=e.retained,
+        scope = []
+        for entry in self.review.entries:
+            assert isinstance(entry.current, ApplyObservedFile)
+            assert entry.retained is None or isinstance(entry.retained, ApplyObservedFile)
+            scope.append(
+                RollbackScope(
+                    source_index=entry.index,
+                    path=entry.path,
+                    parent_identity_hash=entry.parent_identity_hash,
+                    current=entry.current,
+                    original_path=entry.retained_path,
+                    original=entry.retained,
+                )
             )
-            for e in self.review.entries
-        ]
+        return scope
 
 
 def continuation_changes(

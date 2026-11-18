@@ -2,7 +2,7 @@
 
 当前提供 POSIX 和 Windows 的只读审查及方案准备。经显式审批，Linux 可进行文本回写和独立回滚，
 Windows 可新建和删除文本文件。Linux 的取消、恢复核对与首代受控续写保留原版本和逐文件日志。
-未决决策、多代续写、版本清理及 Windows 替换和恢复仍待实现。
+未决决策、多代续写、版本清理及 Windows 替换和回滚仍待实现。
 
 ```sh
 harness --state-dir /CONTROL review-apply RUN_ID --project /ORIGINAL/PROJECT --json
@@ -104,8 +104,8 @@ Linux 使用 renameat2 原子 exchange/no-replace，缺原语的环境拒绝执�
 Windows 使用按项目文件身份命名的互斥量，并核对受影响路径。新建在目标父目录写入同目录临时文件，
 刷盘后发布，已有同名文件会被保留。删除独占打开并复核原文件，通过原句柄把它移到同卷
 `.harness/APPLY_OPERATION_ID/NNNN.original`，保留同一文件 ID 和原内容。完成前核对目标与候选。
-中断时保留文件日志和已有备份，新建阶段可能遗留同目录临时文件。`inspect-apply` 可查看状态，Windows
-恢复审查、回滚及版本清理仍待适配。
+中断时保留文件日志和已有备份，新建阶段可能遗留同目录临时文件。`inspect-apply` 可查看状态，
+`review-apply-recovery` 可核对当前文件和保留原件。Windows 回滚及版本清理仍待适配。
 
 控制器取得独立操作锁和项目根目录的 advisory flock，后者可协调不同状态目录指向同一
 项目 inode 的本产品写入器。重新验证完整来源、原项目根身份、所有文件内容和普通权限；
@@ -177,12 +177,13 @@ rollback_performed=false，原文件结果、实际旧版本和日志保留；�
 harness --state-dir /CONTROL review-apply-recovery APPLY_OPERATION_ID --project /ORIGINAL/PROJECT --json
 ```
 
-当前仅支持 Linux，必须显式指定原项目，核对方案记录的项目根身份。仅接受已终结的
+Linux 和 Windows 均须显式指定原项目，并核对方案的平台和项目根身份。仅接受已终结的
 APPLIED、CANCELLED、CONFLICT 或 APPLY_INCOMPLETE；活动/尚待执行操作拒绝，不争抢写入器
 的锁，也不代为终止进程。中断控制者须先退出并通过既有协调入口记录未完成状态。
 
-报告分别展示持久 journal_state、当前内容/权限与结果/基线的关系，以及保留槽的实际
-内容/权限。保留槽路径只从已核对方案与序号计算，逐层 O_NOFOLLOW 打开并验证私有目录。
+报告展示持久 journal_state、当前文件与结果/基线的关系，以及保留槽的观察。保留槽路径从已核对方案
+与序号计算。Linux 通过 O_NOFOLLOW 打开并验证私有目录。Windows 保持原生目录句柄，同卷读取目标和
+保留文件，结束前复核版本。Windows 文件观察标记 `platform=windows`，POSIX 权限字段为空。
 有父目录身份记录时必须匹配；旧记录缺少父身份时不能把保留内容当作已核实的恢复基础。
 链接、硬链接、特殊文件、不支持的所有权/元数据与读取竞争拒绝，不输出文件正文或原始异常。
 

@@ -86,5 +86,12 @@ harness --state-dir $State prepare-apply $RunId --project $Project --json
 `prepare-apply` 保存 `windows-text-apply-v1` 审批方案，绑定当前文件和冻结候选，返回退出码 3。
 经 `approve` 后，`apply` 可执行新建和删除，删除的原件保留在同卷 `.harness` 目录。需要原子替换
 现有文件的方案在消费审批前退出 4，当前 PowerShell Docker 验收中的更新案例仍待实现。
+回写中断并确认控制器退出后，可核对日志、当前路径和同卷保留原件：
+
+```powershell
+harness --state-dir $State review-apply-recovery $ApplyOperationId --project $Project --json
+```
+
+该命令为只读审查，未决操作返回退出码 6，Windows 回滚仍待实现。
 完整运行、取消、恢复、审查、审批和文件回写仍待 Windows 实机验证。
 Windows 原生工具链与 GUI 沙箱属于后续工作。 [回写边界](APPLY.md)
