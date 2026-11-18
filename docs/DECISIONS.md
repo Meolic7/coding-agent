@@ -989,3 +989,13 @@ Windows 续写使用 `windows-text-rollback-continuation-v1`。恢复审查中�
 更新回滚的 `file.restored` 同时保存 `windows_moved`（恢复到项目的原件）和 `windows_displaced`
 （移入回滚槽的候选）。恢复审查和续写逐一核对，清理仅接受匹配候选日志的精确版本。既有新建、删除
 回滚的日志形状、审批及数据库 schema 保留。事务后、结果落库前中断仍为未决 INTENT。
+
+## 未决回滚的人工决定写入独立审计事件
+
+`decision_evidence_hash` 绑定完整回滚观察并排除观察时间。固定工作进程在项目锁内重新核对原路径、
+保留件和各代回滚槽。允许接受已观察到的回滚前状态或恢复后状态，要求当前文件及两个槽各自符合
+Linux 或 Windows 的已有写入边界。
+
+SQLite 仍使用 schema 7。事务验证原计划、身份、最后一个未决意图、审计及观察 hash，追加
+`rollback.recovery_decided`。相同登记返回原事件。原日志、审批和已知或未知的写入数保留，
+记录不带续写授权。

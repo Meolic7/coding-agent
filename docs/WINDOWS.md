@@ -114,6 +114,8 @@ harness --state-dir $State review-rollback-recovery $RollbackId --project $Proje
 ```
 
 未决意图、版本偏离或没有版本证据的旧恢复记录返回退出码 6，原文件、审批和日志保留。
+若报告提供 `decision_evidence_hash`，可用 `record-rollback-recovery` 登记对未决意图的显式选择。
+Windows 验证当前、原件和候选槽的实际观察，原写入结果继续保留为未知。 [操作与查询命令](APPLY.md#登记未决回滚的观察决定)
 原回滚确认了部分结果且还有未派发动作时，可为剩余动作取得独立续写审批。
 
 ```powershell

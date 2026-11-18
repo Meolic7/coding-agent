@@ -30,6 +30,10 @@ from coding_harness.applying.rollback_recovery import (
     RollbackRecoveryRejected,
     rollback_recovery_in_worker,
 )
+from coding_harness.applying.rollback_recovery_decision import (
+    read_rollback_decision,
+    rollback_decision_in_worker,
+)
 from coding_harness.applying.version_cleanup import (
     inspect_version_cleanup,
     prepare_version_cleanup,
@@ -66,6 +70,7 @@ from coding_harness.contracts.errors import (
 from coding_harness.contracts.evaluation import FixtureValidation
 from coding_harness.contracts.recovery import RecoveryDecisionRejected, observation_hash
 from coding_harness.contracts.registry import TrialReference
+from coding_harness.contracts.rollback_recovery import RollbackRecoveryChoice
 from coding_harness.contracts.types import Budget, Run, RunStatus, content_hash, utc_now
 from coding_harness.evaluation.batch import (
     BatchRejected,
@@ -109,6 +114,7 @@ from coding_harness.state.checkpoints import Checkpoints
 from coding_harness.state.locks import run_lock
 from coding_harness.state.recovered_runs import RecoveredRunRejected, RecoveredRuns
 from coding_harness.state.rollback import RollbackOperations, RollbackRejected
+from coding_harness.state.rollback_recovery_decision import RollbackRecoveryDecisionRejected
 from coding_harness.state.sqlite import SQLiteStore
 from coding_harness.state.trials import RegistryRejected, TrialRegistry
 from coding_harness.state.version_cleanup import VersionCleanupRejected
@@ -1881,8 +1887,11 @@ def review_rollback_recovery_command(
         raise typer.Exit(2)
     try:
         review = asyncio.run(rollback_recovery_in_worker(settings.state_dir, rollback_id, project))
+        hashes = {"observation_hash": review.observation_hash}
+        if review.pending_decision is not None:
+            hashes["decision_evidence_hash"] = review.decision_evidence_hash
         output(
-            {"review": review.model_dump(mode="json"), "observation_hash": review.observation_hash},
+            {"review": review.model_dump(mode="json"), **hashes},
             as_json=as_json,
         )
         if review.status == "REQUIRES_ATTENTION":
@@ -1902,6 +1911,89 @@ def review_rollback_recovery_command(
             {"status": "ROLLBACK_RECOVERY_REVIEW_INTERRUPTED", "files_written": 0}, as_json=as_json
         )
         raise typer.Exit(130) from None
+
+
+@contextmanager
+def _rollback_decision_errors(as_json: bool) -> Iterator[None]:
+    try:
+        yield
+    except KeyError:
+        output(
+            {"status": "INVALID_INPUT", "error_code": "ROLLBACK_OPERATION_NOT_FOUND"},
+            as_json=as_json,
+        )
+        raise typer.Exit(2) from None
+    except (RollbackRecoveryDecisionRejected, RollbackRejected, ApprovalRejected) as exc:
+        code = str(exc)
+        output(
+            {"status": "ROLLBACK_RECOVERY_DECISION_REJECTED", "error_code": code}, as_json=as_json
+        )
+        invalid = code in {
+            "ROLLBACK_OPERATION_NOT_FOUND",
+            "ROLLBACK_OPERATION_ID_INVALID",
+            "ROLLBACK_RECOVERY_DECISION_HASH_INVALID",
+        }
+        raise typer.Exit(2 if invalid else 4 if code.endswith("UNSUPPORTED") else 6) from None
+    except (OSError, sqlite3.Error, ValueError):
+        output(
+            {
+                "status": "ROLLBACK_RECOVERY_DECISION_REJECTED",
+                "error_code": "CONTROL_STATE_UNAVAILABLE",
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    except KeyboardInterrupt:
+        output(
+            {
+                "status": "ROLLBACK_RECOVERY_DECISION_INTERRUPTED",
+                "decision_may_be_recorded": True,
+                "files_written": 0,
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(130) from None
+
+
+@app.command(name="record-rollback-recovery")
+def record_rollback_recovery(
+    ctx: typer.Context,
+    rollback_id: str,
+    project: Annotated[Path, typer.Option(help="Original project directory.")],
+    evidence_hash: Annotated[
+        str, typer.Option("--decision-evidence-hash", help="Hash from review-rollback-recovery.")
+    ],
+    choice: Annotated[
+        RollbackRecoveryChoice,
+        typer.Option(help="Accept the observed state of the unresolved file."),
+    ],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Record an explicit rollback observation without writing project files."""
+    with _rollback_decision_errors(as_json):
+        decision = asyncio.run(
+            rollback_decision_in_worker(
+                options(ctx).state_dir, rollback_id, project, evidence_hash, choice
+            )
+        )
+        output(decision.model_dump(mode="json"), as_json=as_json)
+
+
+@app.command(name="inspect-rollback-recovery-decision")
+def inspect_rollback_recovery_decision(
+    ctx: typer.Context,
+    rollback_id: str,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Read an audit decision without opening the original project."""
+    with _rollback_decision_errors(as_json):
+        decision = read_rollback_decision(options(ctx).state_dir, rollback_id)
+        output(
+            decision.model_dump(mode="json")
+            if decision is not None
+            else {"status": "NO_DECISION_RECORDED", "rollback_id": rollback_id},
+            as_json=as_json,
+        )
 
 
 @app.command(name="cancel-rollback")

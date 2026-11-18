@@ -20,8 +20,13 @@ from coding_harness.applying.execute import apply_in_worker
 from coding_harness.applying.rollback import prepare_rollback, prepare_rollback_continuation
 from coding_harness.applying.rollback_execute import rollback_in_worker
 from coding_harness.applying.rollback_recovery import rollback_recovery_in_worker
+from coding_harness.applying.rollback_recovery_decision import (
+    record_rollback_decision,
+    rollback_decision_in_worker,
+)
 from coding_harness.applying.version_cleanup import review_version_cleanup
 from coding_harness.contracts.rollback import WindowsRollbackExchangeResult
+from coding_harness.contracts.rollback_recovery import RollbackRecoveryChoice
 from coding_harness.state.rollback import RollbackOperations, RollbackRejected
 
 pytestmark = pytest.mark.contract
@@ -140,6 +145,15 @@ async def test_native_windows_keeps_both_versions_after_exit_before_journal(tmp_
     assert not (project / original.slot_path(0)).exists()
     review = await rollback_recovery_in_worker(state, rollback.rollback_id, project)
     assert review.entries[0].assessment == "UNRESOLVED_INTENT"
+    decision = await rollback_decision_in_worker(
+        state,
+        rollback.rollback_id,
+        project,
+        review.decision_evidence_hash,
+        RollbackRecoveryChoice.ACCEPT_RESTORED,
+    )
+    assert decision.entry == review.entries[0] and decision.files_written == 0
+    assert inspect_rollback(state, rollback.rollback_id) == interrupted
 
 
 async def test_windows_replacement_rollback_checks_capability_before_approval(
@@ -184,6 +198,45 @@ async def test_atomic_rollback_controller_loss_keeps_the_two_versions_and_unknow
     assert not (project / original.slot_path(0)).exists()
     report = await rollback_recovery_in_worker(state, rollback.rollback_id, project)
     assert report.entries[0].assessment == "UNRESOLVED_INTENT"
+    decision = record_rollback_decision(
+        state,
+        rollback.rollback_id,
+        project,
+        report.decision_evidence_hash,
+        RollbackRecoveryChoice.ACCEPT_RESTORED,
+    )
+    assert (
+        decision.entry == report.entries[0]
+        and inspect_rollback(state, rollback.rollback_id) == result
+    )
+
+
+async def test_windows_records_a_decision_before_a_transaction_commits(tmp_path, atomic_rollback):
+    state, project, original = await approved_update(tmp_path)
+    rollback = (await prepare_rollback(state, original.operation_id, project)).operation
+    approve_rollback(state, rollback)
+
+    class ControllerLost(BaseException):
+        pass
+
+    def lose_controller():
+        raise ControllerLost
+
+    atomic_rollback.before_exchange = lose_controller
+    with pytest.raises(ControllerLost):
+        await rollback_in_worker(state, rollback.rollback_id)
+    report = await rollback_recovery_in_worker(state, rollback.rollback_id, project)
+    decision = record_rollback_decision(
+        state,
+        rollback.rollback_id,
+        project,
+        report.decision_evidence_hash,
+        RollbackRecoveryChoice.ACCEPT_BEFORE,
+    )
+    assert decision.entry == report.entries[0]
+    assert (project / "src/数据.txt").read_bytes() == b"new\r\n"
+    assert (project / original.slot_path(0)).read_bytes() == b"old\r\n"
+    assert not (project / rollback.slot_path(0)).exists()
 
 
 async def test_late_edit_during_atomic_rollback_is_preserved(tmp_path, atomic_rollback):

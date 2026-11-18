@@ -340,7 +340,7 @@ rollback 退出 0 表示持久 ROLLED_BACK，3 待审批，4 派发前原子平�
 ROLLED_BACK 为当时观察，
 不宣称持续一致性或独立 grader 成功。schema 仍为 7，新生命周期字段有默认值且不进入
 身份 hash，旧待执行 JSON/审批兼容；日志与状态使用既有 rollback 表。进入意图后发生的
-原子能力或其他错误均保留未完成证据。回滚未决效果仍需人工核对。Windows 写入需实机验收。
+原子能力或其他错误均保留未完成证据。回滚未决效果可独立登记人工决定。Windows 写入需实机验收。
 
 ## 取消回滚
 
@@ -409,7 +409,25 @@ continuation_authorized=false、files_written=0，未来续写仍需独立方案
 
 退出 0 表示观察完成且未发现上述偏离，6 为未完成/未知/偏离或核对失败，4 为平台不支持，
 2 为缺失/错误 ID。中断回收可信读取进程并退出 130，原文件和日志不变。读取结果本身不
-授权续写。回滚未决效果的人工决策、Windows 实机和真实 Docker 链路仍待验收。
+授权续写。Windows 实机和真实 Docker 链路仍待验收。
+
+## 登记未决回滚的观察决定
+
+未决报告会带有 `decision_evidence_hash`。用同一份报告中的 hash，明确接受实际文件处于回滚前状态
+或已恢复状态。登记时持有项目写入锁并重做观察，事务内核对原日志、项目身份和保留版本。
+
+```sh
+harness --state-dir /CONTROL record-rollback-recovery ROLLBACK_ID --project /ORIGINAL/PROJECT \
+  --decision-evidence-hash HASH --choice accept-before --json
+harness --state-dir /CONTROL inspect-rollback-recovery-decision ROLLBACK_ID --json
+```
+
+`accept-before` 要求当前文件与批准回滚时的版本一致，原件仍在保留槽。Linux 可保留当次生成的
+恢复暂存件。`accept-restored` 核对恢复后的目标和被移走的候选，Linux 复查原件仍在原槽，Windows
+核对原槽已腾空。观察变化、文件偏离或选择与观察不符时拒绝登记。
+
+决定作为独立审计事件保存，原 `ROLLBACK_INCOMPLETE`、`INTENT` 和未知写入数继续可查。
+登记返回 `files_written=0`，续写授权仍需独立处理。相同决定可重试取得原记录，查询只读取控制库。
 
 ## 续写已确认的部分回滚
 
