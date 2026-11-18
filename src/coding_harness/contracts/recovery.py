@@ -9,8 +9,10 @@ from pydantic import Field
 from coding_harness.contracts.types import (
     Contract,
     Event,
+    ExecutionIdentity,
     RecoveryReport,
     ToolAttempt,
+    ToolResult,
     content_hash,
 )
 
@@ -52,3 +54,16 @@ def attempts_hash(attempts: list[ToolAttempt]) -> str:
     return content_hash(
         json.dumps([attempt.model_dump(mode="json") for attempt in attempts], sort_keys=True)
     )
+
+
+class CapturedResult(Contract):
+    """Bound result saved by the controller after a complete Docker attach."""
+
+    schema_version: Literal["captured-tool-result-v1"] = "captured-tool-result-v1"
+    identity: ExecutionIdentity
+    arguments_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    result: ToolResult
+
+    @property
+    def digest(self) -> str:
+        return content_hash(self.model_dump_json())

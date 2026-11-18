@@ -19,6 +19,7 @@ from coding_harness.policy.workspace import WorkspacePolicy
 from coding_harness.runtime.docker_client import DockerOutput
 from coding_harness.runtime.docker_runner import DockerRunner
 from coding_harness.runtime.doctor import DockerReport
+from coding_harness.runtime.result_capture import DockerResultCapture
 from coding_harness.state.artifacts import LocalArtifacts
 from coding_harness.tools.executor import Gateway
 from coding_harness.tools.schema import normalize
@@ -61,6 +62,7 @@ class FakeDocker:
         self.remove_check = lambda: None
         self.command = []
         self.exec_result = DockerOutput(0, b'{"bytes":10,"entries":1}', b"")
+        self.attach_exit_override = None
 
     async def call(self, arguments, *, input_bytes=None, **kwargs):
         self.calls.append(arguments)
@@ -134,7 +136,11 @@ class FakeDocker:
                 )
             else:
                 output = b"preset output"
-            return DockerOutput(0, output, b"preset stderr")
+            return DockerOutput(
+                self.exit_code if self.attach_exit_override is None else self.attach_exit_override,
+                output,
+                b"preset stderr",
+            )
         if operation in {"kill", "stop"}:
             if not self.fail_stop:
                 self.status, self.exit_code = "exited", 137
@@ -182,6 +188,8 @@ async def test_gateway_orders_intent_identity_start_result_and_removal(system, s
     _, _, _, run = system([])
     store.transition(run.run_id, RunStatus.RUNNING)
     runner, transport = build_runner(tmp_path, run.run_id)
+    capture = DockerResultCapture(tmp_path / "runs")
+    commit = store.finish_attempt
 
     def created():
         assert store.attempts(run.run_id)[0].status == "PREPARED"
@@ -192,7 +200,14 @@ async def test_gateway_orders_intent_identity_start_result_and_removal(system, s
         assert attempt.execution_identity.execution_id == CONTAINER
 
     def removed():
-        assert store.attempts(run.run_id)[0].result.status == "succeeded"
+        attempt = store.attempts(run.run_id)[0]
+        assert attempt.result.status == "succeeded"
+        assert capture.read(attempt.execution_identity) is None
+
+    def finish(attempt_id, result):
+        attempt = store.attempts(run.run_id)[0]
+        assert capture.read(attempt.execution_identity).result == result
+        commit(attempt_id, result)
 
     transport.create_check, transport.start_check, transport.remove_check = (
         created,
@@ -205,9 +220,10 @@ async def test_gateway_orders_intent_identity_start_result_and_removal(system, s
         tool_name="run_command",
         arguments={"argv": ["pytest", "-q"]},
     )
-    result = await Gateway(runner, WorkspacePolicy(), store, guard=NoopGuard()).execute(
-        call, PolicyContext(run_id=run.run_id, revision=run.policy_revision)
-    )
+    store.finish_attempt = finish
+    result = await Gateway(
+        runner, WorkspacePolicy(), store, guard=NoopGuard(), result_capture=capture
+    ).execute(call, PolicyContext(run_id=run.run_id, revision=run.policy_revision))
     assert result.exit_code == 0 and result.stdout_preview == "preset output"
     assert len(result.artifact_refs) == 2 and transport.status == "removed"
 
@@ -262,6 +278,17 @@ async def test_existing_execution_cannot_be_replayed(tmp_path):
     await runner.execute(request)
     with pytest.raises(ExecutionUncertain, match="replay"):
         await runner.execute(request)
+
+
+async def test_attach_disagreement_cannot_produce_a_completed_result(tmp_path):
+    run_id = new_id("run")
+    runner, transport = build_runner(tmp_path, run_id)
+    request = execution(run_id)
+    await runner.prepare_execution(request)
+    transport.attach_exit_override = 125
+    with pytest.raises(ExecutionUncertain, match="attach and exited state did not agree"):
+        await runner.execute(request)
+    assert transport.status == "exited"
     assert sum(args[0] == "start" for args in transport.calls) == 1
 
 

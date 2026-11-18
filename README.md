@@ -105,9 +105,12 @@ Docker 预检在凭据解析之前。每次请求先预留完整声明输入窗�
 uv run harness --state-dir PATH resume RUN_ID --json
 ```
 
+若控制器已完整捕获原工具结果，可用 `resume RUN_ID --recover-results --json` 补记结果与审计事件。
+运行保留 `RECOVERY_REQUIRED` 状态，等待本地调用者选择下一步。见 [恢复说明](docs/RECOVERY.md)。
+
 仅接受 Docker 模式的 RUNNING / RECOVERY_REQUIRED，并先取得同一 run 锁。核对容器 ID、
-名称和持久化归属记录后，停止观察到的遗留执行。结果未落库的 attempt 记为 UNKNOWN，
-已有结果保持不变；保留容器与任务卷以便检查。归属不匹配的资源不被操作。
+名称和持久化归属记录后，停止观察到的遗留执行。缺少可信结果的 attempt 记为 UNKNOWN。
+已提交的结果、容器和任务卷保留供检查。归属不匹配的资源不被操作。
 
 该版本协调后保持 RECOVERY_REQUIRED（退出 6），不重放工具、不请求模型、不导出不确定
 工作区。查看 resume 返回的 observation_hash 后，可显式记录放弃决定：

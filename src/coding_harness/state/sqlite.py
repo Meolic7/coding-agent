@@ -9,10 +9,16 @@ from datetime import date, datetime
 from decimal import Decimal, localcontext
 from pathlib import Path
 
-from coding_harness.contracts.errors import ApprovalRejected, CancellationRequested, HarnessError
+from coding_harness.contracts.errors import (
+    ApprovalRejected,
+    CancellationRequested,
+    ExecutionUncertain,
+    HarnessError,
+)
 from coding_harness.contracts.history import history_hash, pending_tool_calls
 from coding_harness.contracts.memory import ProjectMemory
 from coding_harness.contracts.recovery import (
+    CapturedResult,
     RecoveryDecision,
     RecoveryDecisionRejected,
     attempts_hash,
@@ -759,23 +765,30 @@ class SQLiteStore:
             raise ValueError("Unknown execution requires an explicit recovery decision")
         if result.status in {"succeeded", "failed", "cancelled"} and attempt.status != "STARTED":
             raise ValueError("Execution result without started attempt")
+        self._record_attempt_result(attempt, result)
+
+    def _record_attempt_result(self, attempt: ToolAttempt, result: ToolResult) -> None:
         self._save_attempt(
             attempt.model_copy(
                 update={
                     "status": result.status.upper(),
                     "result": result,
+                    "recovery_reason": None,
                 }
             )
         )
         self._message(Message(run_id=attempt.run_id, role="tool", tool_result=result))
         run = self.read_run(attempt.run_id)
-        if run.approval_checkpoint is not None and run.approval_checkpoint.attempt_id == attempt_id:
+        if (
+            run.approval_checkpoint is not None
+            and run.approval_checkpoint.attempt_id == attempt.attempt_id
+        ):
             self._save_run(run.model_copy(update={"approval_checkpoint": None}))
         self._event(
             attempt.run_id,
             "tool.completed" if result.status == "succeeded" else f"tool.{result.status}",
             {
-                "attempt_id": attempt_id,
+                "attempt_id": attempt.attempt_id,
                 "tool_call_id": result.tool_call_id,
                 "status": result.status,
                 "exit_code": result.exit_code,
@@ -792,8 +805,88 @@ class SQLiteStore:
             )
         ]
 
-    def record_recovery(self, report: RecoveryReport) -> Run:
-        """Commit observations and uncertainty together; never synthesize a tool result."""
+    def _restore_captured_result(
+        self, run: Run, report: RecoveryReport, attempt: ToolAttempt, captured: CapturedResult
+    ) -> bool:
+        result, identity = captured.result, captured.identity
+        if (
+            run.execution_mode != "docker"
+            or run.purpose != "agent"
+            or run.cancel_requested
+            or self.recovery_decision(run.run_id) is not None
+            or attempt.status not in {"STARTED", "UNKNOWN"}
+            or attempt.result is not None
+            or identity.backend != "docker"
+            or identity.run_id != run.run_id
+            or identity.attempt_id != attempt.attempt_id
+            or attempt.execution_identity != identity
+            or attempt.decision.effect != "ALLOW"
+            or attempt.decision.policy_revision != run.policy_revision
+            or attempt.decision.action_hash != captured.arguments_hash
+            or action_hash(attempt.action.tool_name, attempt.action.arguments)
+            != captured.arguments_hash
+            or attempt.action.arguments_hash != captured.arguments_hash
+            or result.tool_call_id != attempt.tool_call_id
+            or result.status not in {"succeeded", "failed"}
+            or result.error is not None
+            or result.truncated
+            or (
+                attempt.action.tool_name == "run_command"
+                and (
+                    result.exit_code is None
+                    or (result.exit_code == 0) != (result.status == "succeeded")
+                )
+            )
+        ):
+            return False
+        observations = [o for o in report.observations if o.attempt_id == attempt.attempt_id]
+        expected_exit = result.exit_code if attempt.action.tool_name == "run_command" else 0
+        if (
+            len(observations) != 1
+            or observations[0].state != "STOPPED"
+            or observations[0].identity != identity
+            or observations[0].result_persisted
+            or observations[0].exit_code != expected_exit
+            or "CONFLICTING_RESOURCE_RECORD" in report.blockers
+        ):
+            return False
+        events = self.events(run.run_id)
+        stopped_attempts = {
+            o.attempt_id
+            for e in events
+            if e.kind == "recovery.observed"
+            for o in RecoveryReport.model_validate(e.payload).observations
+            if o.state == "STOPPED_BY_RECOVERY"
+        }
+        starts = [
+            e
+            for e in events
+            if e.kind == "tool.started" and e.payload.get("attempt_id") == attempt.attempt_id
+        ]
+        if (
+            attempt.attempt_id in stopped_attempts
+            or len(starts) != 1
+            or starts[0].payload.get("execution_identity") != identity.model_dump()
+        ):
+            return False
+        try:
+            _, pending = pending_tool_calls(self.messages(run.run_id), run.run_id)
+        except ExecutionUncertain:
+            return False
+        if pending[0].tool_call_id != attempt.tool_call_id:
+            return False
+        self._event(
+            run.run_id,
+            "tool.result_recovered",
+            {"attempt_id": attempt.attempt_id, "capture_hash": captured.digest},
+        )
+        self._record_attempt_result(attempt, result)
+        return True
+
+    def record_recovery(
+        self, report: RecoveryReport, captured: CapturedResult | None = None
+    ) -> Run:
+        """Commit observations, uncertainty and any verified controller result."""
         with self.transaction():
             run = self.read_run(report.run_id)
             if run.status not in {
@@ -826,6 +919,14 @@ class SQLiteStore:
                     identities[attempt.attempt_id] = identity
             for attempt in known.values():
                 if attempt.result is not None:
+                    continue
+                if (
+                    captured is not None
+                    and captured.identity.attempt_id == attempt.attempt_id
+                    and self._restore_captured_result(run, report, attempt, captured)
+                ):
+                    # Completing an approved tool may have cleared its checkpoint.
+                    run = self.read_run(run.run_id)
                     continue
                 if attempt.status not in {"PREPARED", "STARTED", "NOT_EXECUTED", "UNKNOWN"}:
                     raise ValueError("Invalid unresolved attempt")

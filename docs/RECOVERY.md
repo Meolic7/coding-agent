@@ -29,6 +29,24 @@ harness --state-dir PATH resume RUN_ID --json
 因此当前入口始终返回 REPLAN_REQUIRED / 退出 6。它不创建/启动容器，不执行命令/模型，
 不自动导出可能漂移的工作区，也不删除容器或任务卷证据。
 
+## 补记已捕获的工具结果
+
+```sh
+harness --state-dir PATH resume RUN_ID --recover-results --json
+```
+
+Docker 执行的 attach 返回后，控制器核对同一容器的退出状态和退出码。对已完整取得的正常工具结果，
+网关在 SQLite 结果事务前保存一份临时记录，内含执行身份、规范化动作哈希和原始 `ToolResult`。
+正常事务完成后移除临时记录。记录位于控制目录，并校验输出产物的大小和哈希。
+
+显式 `--recover-results` 在原运行锁内重新核对已退出容器、原 `tool.started` 事件、待配对调用、
+动作及产物。匹配时同一事务补记原 attempt 的结果、工具消息和 `tool.result_recovered` 审计事件，
+JSON 的 `attempts` 字段展示提交后的结果，`recovery.observations` 保存提交前的 Docker 观察。
+重复调用只保留一个结果。缺少记录、输出截断、身份或退出码不符、容器曾由恢复命令强制停止、
+没有原始启动事件或已经取消的运行继续保留 `UNKNOWN`。
+
+命令仍返回 6 和 `RECOVERY_REQUIRED`。后续任务由本地调用者选择，当前可从原始检查点开启新运行。
+
 ## 显式放弃
 
 先阅读 resume 的恢复观察、attempt 和 blocker；返回值 observation_hash 绑定本次完整观察事件，
@@ -84,7 +102,7 @@ harness --state-dir PATH restart-checkpoint RUN_ID --checkpoint-hash HASH \
 占用或控制证据异常退出 6。新运行执行时使用常规运行退出码。
 
 检查点仅代表原始文件基线。原运行是否已停止及资源能否清理仍由原运行的观察决定。此入口
-当前支持显式脚本。完整结果补记与从中断后的当前工作区重新规划待实现。
+当前支持显式脚本。从中断后的当前工作区重新规划待实现。
 
 WAITING_APPROVAL 的工具批次可显式 continue；该入口拒绝 UNKNOWN/RUNNING/RECOVERY_REQUIRED，
 不作为恢复未知副作用的替代路径。配置与重组边界见 APPROVALS。

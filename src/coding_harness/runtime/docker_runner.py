@@ -318,13 +318,26 @@ class DockerRunner:
             raise ExecutionUncertain("Execution interrupted; inspect before continuing") from exc
         finally:
             self.active.pop(request.attempt_id, None)
-        if not await self._stop(identity):
-            raise ExecutionUncertain("Container stop was not confirmed")
+        cancelled = request.attempt_id in self.cancelled_attempts
+        if error is not None or cancelled:
+            if not await self._stop(identity):
+                raise ExecutionUncertain("Container stop was not confirmed")
         state = await self._inspect(identity)
         code = state.get("ExitCode")
         if type(code) is not int:
             raise ExecutionUncertain("Container exit code was not confirmed")
-        cancelled = request.attempt_id in self.cancelled_attempts
+        if (
+            error is None
+            and not cancelled
+            and (
+                state.get("Status") != "exited"
+                or state.get("Running") is not False
+                or state.get("Paused") is not False
+                or code != output.returncode
+            )
+        ):
+            await self._stop(identity)
+            raise ExecutionUncertain("Docker attach and exited state did not agree")
         if cancelled:
             error = CancellationRequested().error
         refs = [

@@ -45,6 +45,7 @@ from coding_harness.runtime.docker_recovery import DockerReconciler
 from coding_harness.runtime.docker_runner import DockerRunner
 from coding_harness.runtime.docker_workspace import DockerWorkspace
 from coding_harness.runtime.doctor import DockerReport
+from coding_harness.runtime.result_capture import DockerResultCapture
 from coding_harness.runtime.run_setup import (
     RunSetup,
     SetupRejected,
@@ -520,6 +521,7 @@ def _assemble_docker(
         approval_binder=DockerApprovalBinder(workspace)
         if config.policy.profile == "ask_writes" or continuation is not None
         else None,
+        result_capture=DockerResultCapture(state_dir / "runs"),
     )
     application = Application(
         model,
@@ -630,6 +632,7 @@ def build_recovery(state_dir: Path, store: SQLiteStore) -> RecoveryCoordinator:
         store,
         DockerReconciler(DockerCLI()),
         lambda run_id: run_lock(state_dir / "locks", run_id),
+        DockerResultCapture(state_dir / "runs"),
     )
 
 

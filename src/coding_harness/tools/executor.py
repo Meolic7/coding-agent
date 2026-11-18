@@ -9,11 +9,13 @@ from coding_harness.contracts.errors import (
 )
 from coding_harness.contracts.interfaces import (
     PolicyEngine,
+    ResultCapture,
     Runner,
     StateStore,
     ToolApprovalBinder,
     WorkspaceGuard,
 )
+from coding_harness.contracts.recovery import CapturedResult
 from coding_harness.contracts.types import (
     Decision,
     ErrorInfo,
@@ -41,6 +43,7 @@ class Gateway:
         guard: WorkspaceGuard | None = None,
         approval_binder: ToolApprovalBinder | None = None,
         approval_service: ApprovalService | None = None,
+        result_capture: ResultCapture | None = None,
     ) -> None:
         if runner.workspace_guard_required and guard is None:
             raise ValueError("Docker execution requires a workspace guard")
@@ -49,6 +52,7 @@ class Gateway:
         self.store = store
         self.guard = guard
         self.approval_binder = approval_binder
+        self.result_capture = result_capture
         self.approvals = approval_service or ApprovalService(store)
         if self.approvals.store is not store:
             raise ValueError("Approval state must use the gateway store")
@@ -259,7 +263,22 @@ class Gateway:
             raise ExecutionUncertain("Runner failed after execution intent") from exc
         if result.tool_call_id != call.tool_call_id:
             raise ExecutionUncertain("Runner returned a mismatched tool result")
+        capture = self.result_capture
+        captured = (
+            capture is not None
+            and identity.backend == "docker"
+            and result.status in {"succeeded", "failed"}
+            and result.error is None
+            and not result.truncated
+            and capture.save(
+                CapturedResult(
+                    identity=identity, arguments_hash=action.arguments_hash, result=result
+                )
+            )
+        )
         self.store.finish_attempt(attempt_id, result)
+        if captured and capture is not None:
+            capture.discard(identity)
         try:
             await self.runner.result_committed(identity)
         except Exception:

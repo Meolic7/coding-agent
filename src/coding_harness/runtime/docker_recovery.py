@@ -132,12 +132,14 @@ class DockerReconciler:
                 or state.get("Status") not in {"created", "exited", "dead"}
             ):
                 raise ObservationUnavailable
+            code = state.get("ExitCode")
             return RecoveryObservation(
                 attempt_id=attempt_id,
                 identity=identity,
                 state="STOPPED_BY_RECOVERY" if stopped_here else "STOPPED",
                 reason="RESULT_PERSISTED" if persisted else "RESULT_OR_START_OUTCOME_UNCONFIRMED",
                 result_persisted=persisted,
+                exit_code=code if state.get("Status") == "exited" and type(code) is int else None,
             )
         except OwnershipMismatch:
             return RecoveryObservation(

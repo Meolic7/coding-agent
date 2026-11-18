@@ -1,8 +1,10 @@
-"""REC01 acceptance: a real container side effect precedes a controller process crash."""
+"""Real container recovery after a controller dies during creation, execution or commit."""
 
 import asyncio
 import json
+import sqlite3
 import sys
+from contextlib import closing
 
 import pytest
 
@@ -23,13 +25,14 @@ from coding_harness.runtime.docker_client import DockerCLI
 from coding_harness.runtime.docker_recovery import DockerReconciler
 from coding_harness.runtime.docker_runner import DockerRunner
 from coding_harness.runtime.docker_workspace import DockerWorkspace
+from coding_harness.runtime.result_capture import DockerResultCapture
 from coding_harness.state.artifacts import LocalArtifacts
 from coding_harness.state.locks import run_lock
 from coding_harness.state.sqlite import SQLiteStore
 
 pytestmark = pytest.mark.docker
 
-_CONTROLLER = """
+_CONTROLLER = r"""
 import asyncio, os, sys
 from pathlib import Path
 from coding_harness.bootstrap import _tool, build_docker_run
@@ -38,18 +41,31 @@ from coding_harness.models.scripts import ScriptDefinition
 from coding_harness.runtime.doctor import docker_report
 from coding_harness.state.sqlite import SQLiteStore
 root, project, image = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+window = sys.argv[4] if len(sys.argv) > 4 else 'result'
 config = Config.model_validate({'sandbox':{'image':image}})
 store = SQLiteStore(root/'state.sqlite3')
+payload = "with open('marker.txt','a') as stream: stream.write('M')"
+if window == 'active':
+    payload = (
+        "import time\nwith open('marker.txt','a') as stream:\n"
+        "    for index in range(300):\n"
+        "        stream.write('M')\n        stream.flush()\n"
+        "        if index == 0: print('MARKER_WRITTEN', flush=True)\n"
+        "        time.sleep(0.2)\n"
+    )
 script = ScriptDefinition(turns=[_tool('run_command', {'argv':[
-    'python','-c', "with open('marker.txt','a') as stream: stream.write('M')"
+    'python','-c', payload
 ]})])
 application, run, workspace = build_docker_run(
     root, config, script, project, 'REC01 append marker', lambda _:None,
     store, docker_report(config.sandbox),
 )
-def crash_before_result_commit(*args):
+def crash(*args):
     os._exit(91)
-store.finish_attempt = crash_before_result_commit
+if window == 'result':
+    store.finish_attempt = crash
+elif window == 'create':
+    store.start_attempt = crash
 asyncio.run(application.execute(run.run_id))
 """
 
@@ -86,8 +102,86 @@ async def cleanup_owned(root, config, preflight):
         store.close()
 
 
+@pytest.mark.parametrize("window", ["create", "active"], ids=["REC02", "REC03"])
+async def test_reconcile_container_creation_or_live_writer(docker_environment, tmp_path, window):
+    env = docker_environment
+    root = tmp_path / "interrupted-controller"
+    config, preflight = env["runner"].config, env["runner"].report
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-I",
+        "-c",
+        _CONTROLLER,
+        str(root),
+        str(env["project"]),
+        config.image,
+        window,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    database = root / "state.sqlite3"
+    client = DockerCLI()
+    try:
+        if window == "create":
+            async with asyncio.timeout(150):
+                stdout, stderr = await process.communicate()
+            assert process.returncode == 91, (stdout, stderr)
+        else:
+            # Wait until stdout confirms that the first marker was written by the running tool.
+            async with asyncio.timeout(150):
+                while True:
+                    assert process.returncode is None
+                    if database.is_file():
+                        try:
+                            with closing(SQLiteStore.read_only(database)) as reader:
+                                row = reader.db.execute("SELECT run_id FROM runs").fetchone()
+                                attempts = reader.attempts(row[0]) if row else []
+                        except (OSError, ValueError, sqlite3.Error):
+                            attempts = []
+                        if attempts and attempts[0].execution_identity:
+                            identity = attempts[0].execution_identity
+                            logs = await client.call(["logs", identity.execution_id], limit=4096)
+                            if logs.returncode == 0 and b"MARKER_WRITTEN" in logs.stdout:
+                                break
+                    await asyncio.sleep(0.2)
+            process.kill()
+            await process.communicate()
+        with closing(SQLiteStore(database)) as store:
+            (run_id,) = store.db.execute("SELECT run_id FROM runs").fetchone()
+            original = store.attempts(run_id)[0]
+            assert original.status == ("PREPARED" if window == "create" else "STARTED")
+            coordinator = RecoveryCoordinator(
+                store,
+                DockerReconciler(client),
+                lambda key: run_lock(root / "locks", key),
+                DockerResultCapture(root / "runs"),
+            )
+            report = await coordinator.reconcile(run_id, recover_results=True)
+            observed = next(o for o in report.observations if o.attempt_id == original.attempt_id)
+            assert observed.identity is not None
+            assert observed.state == ("STOPPED" if window == "create" else "STOPPED_BY_RECOVERY")
+            inspect = ["inspect", "--format", "{{json .State}}", observed.identity.execution_id]
+            first = await client.call(inspect)
+            assert first.returncode == 0
+            assert json.loads(first.stdout)["Status"] == (
+                "created" if window == "create" else "exited"
+            )
+            await coordinator.reconcile(run_id, recover_results=True)
+            assert await client.call(inspect) == first
+            (stored,) = store.attempts(run_id)
+            assert stored.status == "UNKNOWN" and stored.result is None
+            assert stored.execution_identity == observed.identity
+            assert not (env["project"] / "marker.txt").exists()
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.communicate()
+        await cleanup_owned(root, config, preflight)
+
+
+@pytest.mark.parametrize("restore_result", [False, True])
 async def test_container_marker_is_not_repeated_after_controller_crashes_before_commit(
-    docker_environment, tmp_path
+    docker_environment, tmp_path, restore_result
 ):
     env = docker_environment  # Enforces actual mandatory Docker preflight.
     root = tmp_path / "crashed-controller"
@@ -121,6 +215,7 @@ async def test_container_marker_is_not_repeated_after_controller_crashes_before_
                 store,
                 DockerReconciler(DockerCLI()),
                 lambda identity: run_lock(root / "locks", identity),
+                DockerResultCapture(root / "runs"),
             )
             for _ in range(2):
                 report = await coordinator.reconcile(run_id)
@@ -147,6 +242,22 @@ async def test_container_marker_is_not_repeated_after_controller_crashes_before_
             assert (workspace.root / "changes" / "blobs" / marker["new_hash"]).read_bytes() == b"M"
             assert not (env["project"] / "marker.txt").exists()
             assert sum(event.kind == "tool.unknown" for event in store.events(run_id)) == 1
+
+            if restore_result:
+                identity = store.attempts(run_id)[0].execution_identity
+                captured = DockerResultCapture(root / "runs").read(identity)
+                assert captured is not None and captured.result.exit_code == 0
+                client = DockerCLI()
+                inspect = ["inspect", "--format", "{{json .State}}", identity.execution_id]
+                before = await client.call(inspect)
+                for _ in range(2):
+                    await coordinator.reconcile(run_id, recover_results=True)
+                assert store.attempts(run_id)[0].result == captured.result
+                assert sum(e.kind == "tool.result_recovered" for e in store.events(run_id)) == 1
+                after = await client.call(inspect)
+                assert before == after and after.returncode == 0
+                assert json.loads(after.stdout)["Status"] == "exited"
+                return
 
             decision = await coordinator.abandon(
                 run_id, observation_hash(observed), "Abandon this crashed REC01 test run"

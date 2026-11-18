@@ -1,12 +1,12 @@
 # 开发进度
 
-更新：2026-11-17（UTC）。当前交付 `0.1.0a0`。
+更新：2026-11-18（UTC）。当前交付 `0.1.0a0`。
 
 | 阶段 | implementation_status | verification_status |
 | --- | --- | --- |
 | M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，未实测 |
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
-| M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、显式放弃、工具 ASK、范围指纹、审批续接与从原始检查点启动新脚本运行；当前工作区重新规划和结果补记待实现 | 离线恢复/审批/取消/检查点 PASS；真实验收受环境阻塞 |
+| M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、显式放弃、工具 ASK、范围指纹、审批续接、原始检查点重启与已捕获结果补记；当前工作区重新规划和同一运行续接待实现 | 离线恢复/审批/取消/检查点及结果补记 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、脚本/显式实时批次、公开输入核对和只读汇总；真实模型批次验收待补齐 | 离线协议/评分/报告/登记/脚本与实时编排 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、确定性证据压缩、测试和构建命令记忆、失效管理及预算内引用；语义模型摘要/其他记忆类型待实现 | 离线视图/证据/记忆/引用 PASS；真实质量/成本影响 NOT_RUN |
 | M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 回写/回滚、取消、完整版本核对与首代受控续写；保留原/被替换版本和日志，多代续写/未决决策/清理与 Windows 适配待实现 | Linux 文件/真实进程故障、取消/版本核对/回滚/首代续写 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
@@ -59,11 +59,11 @@ wheel hash 见 [image-build.json](../docker/image-build.json)。
 
 ## 下一步
 
-继续 M2 的当前工作区重新规划、完整结果补记及故障窗口验收。M1 在支持 cgroup 内存/CPU/PID
+继续 M2 的当前工作区重新规划、结果补记后的续接及故障窗口验收。M1 在支持 cgroup 内存/CPU/PID
 控制的环境补真实 Docker F01/F04、超时、输出和隔离验收。无需因这一已知阻塞迁移整个开发。
 
 M3 的实时入口预算、独立 grader、十项夹具、来源绑定、本地登记/分配、脚本/显式实时批次、公开输入核对与只读报告已实现，后续补真实模型批次验收；
-未知执行后基于当前工作区的重新规划和结果补记、M4 模型摘要与其他记忆类型、M5 回写恢复、清理与 Windows 适配仍待实现。
+未知执行后基于当前工作区的重新规划、M4 模型摘要与其他记忆类型、M5 回写恢复、清理与 Windows 适配仍待实现。
 Windows 离线 CI 仅已配置，完整 Windows/Docker Desktop 保持 NOT_RUN_PLATFORM。
 数据库当前 schema=7，事务升级既有 schema=1/2/3/4/5/6；未知版本或缺失迁移链拒绝打开。
 
@@ -1122,3 +1122,21 @@ wheel/sdist 与源码一致，核对镜像构建记录、依赖哈希和原规�
 新执行镜像实际重建。安装后 `doctor --require-docker` 退出 4，镜像可用，协议和指纹版本
 均为 1，环境仍缺内存、PID、CPU 限制。显式选择已有真实 Docker 记忆用例在预检阶段退出 1，
 主体 NOT_RUN_BLOCKED_PREFLIGHT。真实构建命令记忆、Windows 和付费模型保持待验证。
+
+## M2 中断后补记已捕获的工具结果
+
+新增 `resume --recover-results`。Docker attach 与同一容器的退出状态、退出码一致时，
+网关可在 SQLite 结果事务前保存已完整取得的原结果。捕获记录由控制器写入私有目录。
+显式补记核对结果校验和、规范化动作、原启动事件、容器与退出码、待配对调用和输出产物。
+工具结果、消息、审计及恢复观察在同一事务提交，重复调用不重复补记。
+缺少完整证据的旧工具仍为 UNKNOWN，补记后的运行仍等待续接决定。操作见 [RECOVERY](RECOVERY.md)。
+
+仓库外安装最终 wheel 后，恢复、审批、检查点、Docker 传输、独立评分、CLI 与批次相关
+验证 **160 passed**。实现版完整离线回归 **1269 passed / 19 deselected**。此后新增的退出码
+不匹配和补记事务回滚两项通过仓库外安装回归。Ruff、格式和 mypy（106 个源文件）通过。
+真实测试包含 REC01 的普通协调和显式补记，以及 REC02 创建窗口、REC03 活动写入窗口。
+四项均在预检处退出 1，测试主体 NOT_RUN_BLOCKED_PREFLIGHT。
+
+wheel/sdist 和执行镜像实际构建，固定镜像 ID 和 wheel 哈希见
+[image-build.json](../docker/image-build.json)。已安装 doctor 确认镜像 AVAILABLE，协议和
+指纹版本均为 1，严格预检退出 4，缺内存、PID 和 CPU 限制。Windows 和真实付费模型待验证。

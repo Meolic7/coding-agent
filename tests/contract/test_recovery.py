@@ -10,6 +10,7 @@ from filelock import Timeout
 from typer.testing import CliRunner
 
 from coding_harness.cli.main import app
+from coding_harness.contracts.recovery import CapturedResult
 from coding_harness.contracts.types import (
     Budget,
     Decision,
@@ -27,6 +28,8 @@ from coding_harness.core.application import Application
 from coding_harness.core.recovery import RecoveryCoordinator
 from coding_harness.runtime.docker_client import DockerOutput
 from coding_harness.runtime.docker_recovery import DockerReconciler
+from coding_harness.runtime.result_capture import DockerResultCapture
+from coding_harness.state.artifacts import LocalArtifacts
 from coding_harness.state.locks import run_lock
 from coding_harness.state.sqlite import SQLiteStore
 from coding_harness.tools.schema import normalize
@@ -77,6 +80,7 @@ class RecoveryDocker:
                 "Status": status,
                 "Running": status == "running",
                 "Paused": status == "paused",
+                "ExitCode": 0,
             },
         }
 
@@ -372,6 +376,7 @@ from coding_harness.contracts.types import Budget, ExecutionIdentity
 from coding_harness.core.application import Application
 from coding_harness.models.scripted import ScriptedModel
 from coding_harness.policy.workspace import WorkspacePolicy
+from coding_harness.runtime.result_capture import DockerResultCapture
 from coding_harness.state.locks import run_lock
 from coding_harness.state.sqlite import SQLiteStore
 from coding_harness.testing import InMemoryRunner
@@ -390,12 +395,15 @@ class MarkerRunner(InMemoryRunner):
         marker.write_bytes((marker.read_bytes() if marker.exists() else b'')+b'M')
         return await super().execute(request)
 runner = MarkerRunner({}, {('append-marker',):(0,'appended','')})
+capture = DockerResultCapture(root/'runs') if len(sys.argv) > 2 else None
 application = Application(
     ScriptedModel([_tool('run_command', {'argv':['append-marker']})]),
-    HistoryContext(store), Gateway(runner, WorkspacePolicy(), store), store,
+    HistoryContext(store), Gateway(runner, WorkspacePolicy(), store, result_capture=capture), store,
     lambda run_id: run_lock(root/'locks',run_id), lambda _:None,
 )
 run = Application.initialize_run(store,'fixture',Budget(),'script','fixture','docker')
+if capture:
+    (root/'runs'/run.run_id).mkdir(parents=True)
 def crash_before_result_commit(*args):
     os._exit(91)
 store.finish_attempt = crash_before_result_commit
@@ -414,6 +422,7 @@ def test_real_controller_crash_and_cli_reopen_do_not_repeat_offline_marker(tmp_p
     )
     assert result.returncode == 91, result.stderr
     assert (state / "marker").read_bytes() == b"M"
+
     store = SQLiteStore(state / "state.sqlite3")
     try:
         run_id = store.db.execute("SELECT run_id FROM runs").fetchone()[0]
@@ -451,3 +460,146 @@ def test_real_controller_crash_and_cli_reopen_do_not_repeat_offline_marker(tmp_p
         assert choice["decision"]["unknown_results_resolved"] is False
         assert choice["run"]["status"] == "RECOVERY_REQUIRED"
     assert (state / "marker").read_bytes() == b"M"
+
+
+def test_resume_restores_controller_capture_after_process_exit(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    child = subprocess.run(
+        [sys.executable, "-I", "-c", _CRASH, str(state), "capture"],
+        capture_output=True,
+        timeout=15,
+        check=False,
+        cwd=tmp_path,
+    )
+    assert child.returncode == 91, child.stderr
+    store = SQLiteStore(state / "state.sqlite3")
+    try:
+        run_id = store.db.execute("SELECT run_id FROM runs").fetchone()[0]
+        attempt = store.attempts(run_id)[0]
+        transport = RecoveryDocker(run_id, [attempt])
+        monkeypatch.setattr("coding_harness.bootstrap.DockerCLI", lambda: transport)
+        identity = attempt.execution_identity
+        capture = DockerResultCapture(state / "runs")
+        receipt = capture.read(identity)
+        assert attempt.status == "STARTED" and receipt.result.stdout_preview == "appended"
+        cli = CliRunner()
+        args = ["--state-dir", str(state), "resume", run_id, "--json"]
+        first = cli.invoke(app, args)
+        assert (
+            first.exit_code == 6 and json.loads(first.stdout)["attempts"][0]["status"] == "UNKNOWN"
+        )
+        for _ in range(2):
+            recovered = cli.invoke(app, [*args, "--recover-results"])
+            assert recovered.exit_code == 6, recovered.output
+            report = json.loads(recovered.stdout)
+            assert report["attempts"][0]["result"] == receipt.result.model_dump(mode="json")
+            assert report["run"]["status"] == "RECOVERY_REQUIRED"
+        assert capture.read(identity) is None
+        results = [m.tool_result for m in store.messages(run_id) if m.role == "tool"]
+        assert results == [receipt.result]
+        recovered_events = [e for e in store.events(run_id) if e.kind == "tool.result_recovered"]
+        assert [e.payload for e in recovered_events] == [
+            {"attempt_id": attempt.attempt_id, "capture_hash": receipt.digest}
+        ]
+        assert [
+            args[0] for args in transport.calls if args[0] not in {"inspect", "ps", "volume"}
+        ] == []
+        assert (state / "marker").read_bytes() == b"M"
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "corrupt_capture",
+        "corrupt_artifact",
+        "wrong_action",
+        "wrong_exit",
+        "live",
+        "cancelled",
+        "no_start",
+    ],
+)
+async def test_recovery_keeps_unknown_when_capture_evidence_is_incomplete(store, tmp_path, failure):
+    run, attempt = interrupted(store, started=failure != "no_start")
+    transport = RecoveryDocker(run.run_id, [attempt])
+    identity = attempt.execution_identity or ExecutionIdentity(
+        backend="docker",
+        execution_id=transport.containers[f"harness-{attempt.attempt_id}"]["id"],
+        run_id=run.run_id,
+        attempt_id=attempt.attempt_id,
+        container_name=f"harness-{attempt.attempt_id}",
+    )
+    artifacts = LocalArtifacts(tmp_path / "runs", run.run_id)
+    ref = artifacts.save("stdout", b"original output")
+    receipt = CapturedResult(
+        identity=identity,
+        arguments_hash="0" * 64 if failure == "wrong_action" else attempt.action.arguments_hash,
+        result=ToolResult(
+            tool_call_id=attempt.tool_call_id,
+            status="succeeded",
+            exit_code=0,
+            artifact_refs=[ref],
+        ),
+    )
+    capture = DockerResultCapture(tmp_path / "runs")
+    assert capture.save(receipt)
+    assert capture.read(identity) == receipt
+    if failure == "corrupt_capture":
+        location = artifacts.root.parent / f"result-{attempt.attempt_id}.json"
+        location.write_bytes(location.read_bytes().replace(b'"exit_code":0', b'"exit_code":1'))
+    if failure == "corrupt_artifact":
+        (artifacts.root / ref).write_bytes(b"modified output")
+    if failure == "live":
+        transport.add(attempt.attempt_id, identity, status="running")
+    if failure == "wrong_exit":
+        transport.containers[f"harness-{attempt.attempt_id}"]["state"]["ExitCode"] = 1
+    if failure == "cancelled":
+        store.request_cancel(run.run_id)
+    coordinator = RecoveryCoordinator(
+        store, DockerReconciler(transport), lambda key: run_lock(tmp_path / "locks", key), capture
+    )
+    # After plain resume sources without a STARTED event may have an adopted container ID.
+    if failure == "no_start":
+        await coordinator.reconcile(run.run_id)
+    await coordinator.reconcile(run.run_id, recover_results=True)
+    if failure == "live":
+        # A later matching exit status cannot erase the earlier forced stop observation.
+        transport.add(attempt.attempt_id, identity)
+        await coordinator.reconcile(run.run_id, recover_results=True)
+    assert store.attempts(run.run_id)[0].status == "UNKNOWN"
+    assert all(e.kind != "tool.result_recovered" for e in store.events(run.run_id))
+    assert all(m.role != "tool" for m in store.messages(run.run_id))
+
+
+async def test_capture_remains_available_after_rollback_of_result_commit(
+    store, tmp_path, monkeypatch
+):
+    run, attempt = interrupted(store)
+    transport = RecoveryDocker(run.run_id, [attempt])
+    capture = DockerResultCapture(tmp_path / "runs")
+    LocalArtifacts(tmp_path / "runs", run.run_id)
+    receipt = CapturedResult(
+        identity=attempt.execution_identity,
+        arguments_hash=attempt.action.arguments_hash,
+        result=ToolResult(tool_call_id=attempt.tool_call_id, status="succeeded", exit_code=0),
+    )
+    assert capture.save(receipt)
+    coordinator = RecoveryCoordinator(
+        store, DockerReconciler(transport), lambda key: run_lock(tmp_path / "locks", key), capture
+    )
+
+    def fail(_):
+        raise OSError("synthetic control write failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_message", fail)
+        with pytest.raises(OSError, match="synthetic control write failure"):
+            await coordinator.reconcile(run.run_id, recover_results=True)
+    assert capture.read(attempt.execution_identity) == receipt
+    assert store.attempts(run.run_id)[0] == attempt
+    assert all(e.kind != "tool.result_recovered" for e in store.events(run.run_id))
+    await coordinator.reconcile(run.run_id, recover_results=True)
+    assert store.attempts(run.run_id)[0].result == receipt.result
+    assert capture.read(attempt.execution_identity) is None

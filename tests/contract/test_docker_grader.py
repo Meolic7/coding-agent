@@ -68,7 +68,7 @@ class GradingDocker(VolumeDocker):
                 self.volume["grader/results.xml"] = xml.encode()
             if self.tamper:
                 self.volume["grader/test_case.py"] += b"\n# untrusted runtime modification\n"
-            return DockerOutput(0, b"synthetic stdout is not a grading decision", b"")
+            return DockerOutput(self.exit_code, b"synthetic stdout is not a grading decision", b"")
         return await super().call(arguments, **kwargs)
 
 

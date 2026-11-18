@@ -327,6 +327,7 @@ class RecoveryObservation(Contract):
     state: Literal["ABSENT", "STOPPED", "STOPPED_BY_RECOVERY", "UNAVAILABLE", "UNTRUSTED"]
     reason: str
     result_persisted: bool = False
+    exit_code: int | None = None
 
 
 class RecoveryReport(Contract):

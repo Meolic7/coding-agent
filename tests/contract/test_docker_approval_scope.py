@@ -176,7 +176,10 @@ async def test_failed_or_truncated_execution_does_not_become_a_fingerprint(
         {"schema_version": 1, "manifest_hash": "0" * 64, "bytes": 0, "files": 0, "entries": 0}
     ).encode()
     client.fingerprint_output = DockerOutput(
-        0, body, b"unexpected" if fault == "stderr" else b"", truncated=fault == "truncated"
+        7 if fault == "exit" else 0,
+        body,
+        b"unexpected" if fault == "stderr" else b"",
+        truncated=fault == "truncated",
     )
     if fault == "exit":
         client.after_fingerprint = lambda: setattr(client, "exit_code", 7)

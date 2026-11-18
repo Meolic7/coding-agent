@@ -1233,6 +1233,10 @@ def resume(
     ctx: typer.Context,
     run_id: str,
     as_json: Annotated[bool, typer.Option("--json")] = False,
+    recover_results: Annotated[
+        bool,
+        typer.Option(help="Restore a complete result saved by the original Docker controller."),
+    ] = False,
 ) -> None:
     """Reconcile an interrupted Docker run. Never replays tools or resumes model requests."""
     settings = options(ctx)
@@ -1243,7 +1247,11 @@ def resume(
     try:
         store = SQLiteStore(settings.state_dir / "state.sqlite3")
         store.read_run(run_id)
-        report = asyncio.run(build_recovery(settings.state_dir, store).reconcile(run_id))
+        report = asyncio.run(
+            build_recovery(settings.state_dir, store).reconcile(
+                run_id, recover_results=recover_results
+            )
+        )
         observed = next(e for e in reversed(store.events(run_id)) if e.kind == "recovery.observed")
         decision = store.recovery_decision(run_id)
         output(
