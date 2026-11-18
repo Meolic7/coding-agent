@@ -54,7 +54,7 @@ harness --state-dir PATH resume RUN_ID --recover-results --json
 harness --state-dir PATH continue-recovered RUN_ID --observation-hash OBSERVED_HASH --json
 ```
 
-该入口支持常规 Docker 脚本运行，使用原脚本、镜像、任务卷、会话和预算。最近的模型工具轮次需
+工具轮次续接支持常规 Docker 脚本运行，使用原脚本、镜像、任务卷、会话和预算。最近的模型工具轮次需
 已经提交，所有已发出的工具调用需有持久结果及对应消息。同一轮尚未发出的调用可继续交给统一
 工具网关。完整工具轮次从原脚本的下一轮继续。付费模型、登记评测试次和已分配检查点后继的
 运行需要各自的恢复流程。
@@ -66,6 +66,14 @@ harness --state-dir PATH continue-recovered RUN_ID --observation-hash OBSERVED_H
 
 预算不足退出 5，状态或脚本证据不符退出 2，环境预检阻塞退出 4，锁占用或资源核对失败退出 6。
 容器清理响应中断后可重新 `resume` 观察。若续接进程退出，先通过 `status` 检查原运行状态。
+
+### 最终回复已入库时收尾
+
+最近一条助手消息已在 SQLite 提交为最终回复且尚未开始导出时，可用同一条 `continue-recovered`
+命令从原工作卷导出变更、生成报告并完成原运行。它直接使用原回复文本，即使模型轮数已用尽
+也可在剩余活动时间预算内完成。此路径支持脚本及用量账本已结清的实时模型运行，无需 API Key。
+模型用量未知时保留原账本采用的保守计数。导出已开始或存在未结清模型请求时会拒绝收尾，保留
+已有记录和产物供检查。
 
 ## 显式放弃
 

@@ -1,13 +1,14 @@
-"""Authorize same-run continuation from a settled tool boundary in SQLite."""
+"""Authorize same-run recovery from settled model and tool history in SQLite."""
 
 import json
 from dataclasses import dataclass
 
-from coding_harness.contracts.errors import ExecutionUncertain
+from coding_harness.contracts.errors import ExecutionUncertain, HarnessError
 from coding_harness.contracts.history import history_hash, partition_history
 from coding_harness.contracts.recovery import attempts_hash, observation_hash
 from coding_harness.contracts.types import (
     Event,
+    ModelBudgetProfile,
     RecoveryReport,
     Run,
     RunStatus,
@@ -30,6 +31,7 @@ class RecoveredRun:
     elapsed: float
     failures: int
     postcheck_attempt_id: str | None
+    final_message_id: str | None
 
 
 _CONTROLLER_START = {"run.started", "run.approval_continuing", "run.recovery_continuing"}
@@ -94,8 +96,9 @@ def _tool_boundary(attempts: list[ToolAttempt], events: list[Event]) -> tuple[in
 
 
 class RecoveredRuns:
-    def __init__(self, store: SQLiteStore) -> None:
+    def __init__(self, store: SQLiteStore, model_profile: ModelBudgetProfile | None = None) -> None:
         self.store = store
+        self.model_profile = model_profile
 
     def inspect(self, run_id: str, expected_observation: str) -> RecoveredRun:
         with self.store.snapshot():
@@ -143,23 +146,51 @@ class RecoveredRuns:
                 raise RecoveredRunRejected("RECOVERY_HISTORY_INVALID") from None
             assistants = [message for message in messages if message.role == "assistant"]
             started = [e.payload.get("model_turn_id") for e in events if e.kind == "model.started"]
-            completed = [e.payload.get("message_id") for e in events if e.kind == "model.completed"]
+            completed = [
+                (e.payload.get("message_id"), e.payload.get("tool_count"))
+                for e in events
+                if e.kind == "model.completed"
+            ]
             usages = self.store.usages(run_id)
+            requests = self.store.model_requests(run_id)
             if (
                 not assistants
-                or not assistants[-1].tool_calls
                 or len(assistants) != run.model_turns
                 or len(usages) != run.model_turns
                 or started != [message.model_turn_id for message in assistants]
-                or completed != [message.message_id for message in assistants]
-                or self.store.model_requests(run_id)
+                or completed != [(m.message_id, len(m.tool_calls)) for m in assistants]
             ):
                 raise RecoveredRunRejected("RECOVERY_MODEL_HISTORY_UNSETTLED")
+            final = assistants[-1] if not assistants[-1].tool_calls else None
+            if final is not None and (
+                messages[-1] != final or pending or not final.content.strip()
+            ):
+                raise RecoveredRunRejected("RECOVERY_FINAL_REPLY_INVALID")
+            if self.model_profile is None:
+                if requests:
+                    raise RecoveredRunRejected("RECOVERY_MODEL_HISTORY_UNSETTLED")
+            elif final is None:
+                raise RecoveredRunRejected("RECOVERY_SCRIPTED_RUN_REQUIRED")
+            elif len(requests) != run.model_turns or any(
+                request.run_id != run_id
+                or request.model_turn_id != message.model_turn_id
+                or request.status != "SETTLED"
+                or request.error_code is not None
+                or request.reservation.profile != self.model_profile
+                or request.usage != usage
+                for request, message, usage in zip(requests, assistants, usages, strict=True)
+            ):
+                raise RecoveredRunRejected("RECOVERY_MODEL_HISTORY_UNSETTLED")
+            try:
+                self.store.check_model_budget(run_id)
+            except HarnessError:
+                raise RecoveredRunRejected("RECOVERY_BUDGET_EXHAUSTED") from None
 
             attempts = self.store.attempts(run_id)
             failures, postcheck = _tool_boundary(attempts, events)
             if (
                 not attempts
+                and final is None
                 or [a.result for a in attempts]
                 != [m.tool_result for m in messages if m.role == "tool"]
                 or {a.tool_call_id for a in attempts}.intersection(c.tool_call_id for c in pending)
@@ -167,10 +198,11 @@ class RecoveredRuns:
             ):
                 raise RecoveredRunRejected("RECOVERY_TOOL_HISTORY_INVALID")
             elapsed = _recovered_elapsed(run, events, observed)
+            needed_turns = run.model_turns + int(final is None)
             if (
                 elapsed >= run.budget.max_active_seconds
                 or failures >= run.budget.max_repeated_failures
-                or run.model_turns >= run.budget.max_model_turns
+                or needed_turns > run.budget.max_model_turns
                 or run.tool_calls + len(pending) > run.budget.max_tool_calls
             ):
                 raise RecoveredRunRejected("RECOVERY_BUDGET_EXHAUSTED")
@@ -181,12 +213,20 @@ class RecoveredRuns:
                         history_hash(messages),
                         attempts_hash(attempts),
                         [usage.model_dump_json() for usage in usages],
+                        [request.model_dump_json() for request in requests],
                         expected_observation,
                     ]
                 )
             )
             return RecoveredRun(
-                run, report, expected_observation, digest, elapsed, failures, postcheck
+                run,
+                report,
+                expected_observation,
+                digest,
+                elapsed,
+                failures,
+                postcheck,
+                final.message_id if final is not None else None,
             )
 
     def begin(self, expected: RecoveredRun, volume_hash: str) -> None:
@@ -219,5 +259,6 @@ class RecoveredRuns:
                     "elapsed_seconds": actual.elapsed,
                     "repeated_tool_failures": actual.failures,
                     "postcheck_attempt_id": expected.postcheck_attempt_id,
+                    "final_message_id": actual.final_message_id,
                 },
             )

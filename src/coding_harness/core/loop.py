@@ -1,5 +1,6 @@
 import asyncio
 import time
+from collections.abc import Callable
 
 from coding_harness.contracts.errors import (
     ApprovalRejected,
@@ -71,15 +72,22 @@ class AgentLoop:
         active_tool = False
         active_model: str | None = None
         active_call: ToolCall | None = None
+        saved_final: str | None = None
         try:
             if approval_continuation:
                 _, pending = pending_tool_calls(self.store.messages(run_id), run_id)
             elif recovery_continuation:
-                _, pending = partition_history(self.store.messages(run_id), run_id)
+                groups, pending = partition_history(self.store.messages(run_id), run_id)
+                last = groups[-1][0]
+                if last.role == "assistant" and not last.tool_calls:
+                    saved_final = last.content
             remaining = run.budget.max_active_seconds - base_elapsed
             if remaining <= 0:
                 raise self._budget("ACTIVE_TIME_BUDGET")
             async with asyncio.timeout(remaining):
+                if saved_final is not None:
+                    self.store.check_model_budget(run_id)
+                    return await self._complete(run_id, saved_final, elapsed, failures)
                 while True:
                     run = self.store.read_run(run_id)
                     if run.cancel_requested:
@@ -123,27 +131,7 @@ class AgentLoop:
                         if self.store.read_run(run_id).cancel_requested:
                             raise CancellationRequested()
                         if reason == StopReason.END:
-                            self.store.set_phase(run_id, "finalizing")
-                            if self.finalizer is not None:
-                                await self.finalizer.finalize(run_id, message.content)
-                            elif run.execution_mode == "docker":
-                                raise HarnessError(
-                                    ErrorInfo(
-                                        code="FINALIZER_REQUIRED",
-                                        layer="environment",
-                                        message="Docker runs require change export",
-                                    )
-                                )
-                            if self.store.read_run(run_id).cancel_requested:
-                                raise CancellationRequested()
-                            return self.store.transition(
-                                run_id,
-                                RunStatus.COMPLETED,
-                                phase="done",
-                                final_output=message.content,
-                                active_seconds_elapsed=elapsed(),
-                                repeated_tool_failures=failures,
-                            )
+                            return await self._complete(run_id, message.content, elapsed, failures)
                     self.store.set_phase(run_id, "tools")
                     while pending:
                         if self.store.read_run(run_id).cancel_requested:
@@ -264,6 +252,34 @@ class AgentLoop:
                 elapsed(),
                 failures,
             )
+
+    async def _complete(
+        self, run_id: str, output: str, elapsed: Callable[[], float], failures: int
+    ) -> Run:
+        run = self.store.read_run(run_id)
+        if run.cancel_requested:
+            raise CancellationRequested()
+        self.store.set_phase(run_id, "finalizing")
+        if self.finalizer is not None:
+            await self.finalizer.finalize(run_id, output)
+        elif run.execution_mode == "docker":
+            raise HarnessError(
+                ErrorInfo(
+                    code="FINALIZER_REQUIRED",
+                    layer="environment",
+                    message="Docker runs require change export",
+                )
+            )
+        if self.store.read_run(run_id).cancel_requested:
+            raise CancellationRequested()
+        return self.store.transition(
+            run_id,
+            RunStatus.COMPLETED,
+            phase="done",
+            final_output=output,
+            active_seconds_elapsed=elapsed(),
+            repeated_tool_failures=failures,
+        )
 
     def _stop(
         self,

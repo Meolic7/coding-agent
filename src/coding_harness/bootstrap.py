@@ -281,7 +281,8 @@ class RecoveredContinuationPreparer:
             raise RecoveredRunRejected("RECOVERY_STATE_CHANGED")
         if load_setup(self.operations.store, self.state_dir, run_id) != self.setup:
             raise SetupRejected("CONTINUATION_SETUP_CHANGED")
-        load_saved_script(self.state_dir, self.setup, self.plan.run.model_turns)
+        if self.plan.final_message_id is None:
+            load_saved_script(self.state_dir, self.setup, self.plan.run.model_turns)
         volume_hash = await self.workspace.reopen_recovered(
             self.plan.observation, self.plan.postcheck_attempt_id
         )
@@ -574,7 +575,11 @@ def _assemble_docker(
         if continuation is not None and recovered is None
         else None,
         recovery_preparer=RecoveredContinuationPreparer(
-            workspace, state_dir, continuation, RecoveredRuns(store), recovered
+            workspace,
+            state_dir,
+            continuation,
+            RecoveredRuns(store, continuation.model_profile),
+            recovered,
         )
         if continuation is not None and recovered is not None
         else None,
@@ -646,18 +651,22 @@ def build_recovered_continuation(
     client: DockerTransport | None = None,
 ) -> tuple[Application, Run, DockerWorkspace]:
     run = plan.run
-    if setup.provider != "scripted" or setup.run_id != run.run_id:
-        raise SetupRejected("RECOVERY_SCRIPTED_RUN_REQUIRED")
+    if setup.run_id != run.run_id:
+        raise SetupRejected("CONTINUATION_RUN_MISMATCH")
     config = setup.config.model_copy(
         update={"sandbox": setup.config.sandbox.model_copy(update={"image": setup.image_id})}
     )
     validate_run_preflight(config, report)
     if report.image_id != setup.image_id:
         raise SetupRejected("CONTINUATION_IMAGE_MISMATCH")
-    script = load_saved_script(state_dir, setup, run.model_turns)
-    remaining = script.turns[run.model_turns :]
-    if not remaining:
-        raise SetupRejected("RECOVERY_SCRIPT_EXHAUSTED")
+    remaining: list[list[ModelEvent]] = []
+    if plan.final_message_id is None:
+        if setup.provider != "scripted":
+            raise SetupRejected("RECOVERY_SCRIPTED_RUN_REQUIRED")
+        script = load_saved_script(state_dir, setup, run.model_turns)
+        remaining = script.turns[run.model_turns :]
+        if not remaining:
+            raise SetupRejected("RECOVERY_SCRIPT_EXHAUSTED")
     return _assemble_docker(
         state_dir,
         config,

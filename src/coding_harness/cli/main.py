@@ -1244,7 +1244,7 @@ def continue_recovered_command(
     ],
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """Continue the saved script after a reconciled and fully accounted tool boundary."""
+    """Continue a settled script or export a final reply already recorded in a run."""
     settings = options(ctx)
     database = settings.state_dir / "state.sqlite3"
     try:
@@ -1257,9 +1257,9 @@ def continue_recovered_command(
             raise KeyError(run_id)
         with closing(SQLiteStore.read_only(database)) as reader:
             setup = load_setup(reader, settings.state_dir, run_id)
-            if setup.provider != "scripted":
-                raise RecoveredRunRejected("RECOVERY_SCRIPTED_RUN_REQUIRED")
-            plan = RecoveredRuns(reader).inspect(run_id, expected_observation_hash)
+            plan = RecoveredRuns(reader, setup.model_profile).inspect(
+                run_id, expected_observation_hash
+            )
         if settings.config_path is not None and settings.config() != setup.config:
             raise SetupRejected("CONTINUATION_CONFIGURATION_OVERRIDE")
         effective_config = setup.config.model_copy(
