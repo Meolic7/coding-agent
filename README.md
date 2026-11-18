@@ -55,6 +55,9 @@ uv run harness --state-dir /tmp/harness-f01-state run \
 7 模型/协议或任务准备失败、130 已确认取消。
 
 `resume` 提供保守协调入口，`cleanup --run` 可清理已结束运行的 Docker 资源。
+用 `harness diff RUN_ID` 查看已提交的变更清单和补丁，`--json` 返回结构化结果。
+任务卷清理后仍可审阅原有产物。[变更审阅说明](docs/WORKSPACES.md#审阅已提交的变更)
+
 POSIX 上可显式运行 `review-apply RUN_ID --project /ORIGINAL/PROJECT --json`，只核对冻结改动
 与当前文件并报告冲突，不授予写入权限，见 [APPLY](docs/APPLY.md)。
 `prepare-apply` 可保存独立方案和待审批请求，`inspect-apply` 查询其记录；批准后仍显示

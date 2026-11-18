@@ -68,3 +68,20 @@ complete=false 与原因，不推断删除。未知执行状态保留证据，�
 默认镜像填充改变空卷。导入归档明确带根目录及 UID/GID；空卷所有权与指纹稳定性新增独立
 Docker 用例，未在资源不满足的环境冒充通过。旧镜像不强制具备新指纹能力，审批 binder
 会检查单独的 workspace-fingerprint=1 能力声明。详见 [APPROVALS](APPROVALS.md)。
+
+## 审阅已提交的变更
+
+```sh
+harness --state-dir PATH diff RUN_ID
+harness --state-dir PATH diff RUN_ID --json
+```
+
+从本地状态目录读取已提交的导出。文本显示变更类型、路径、原因及补丁，JSON 包含完整
+变更清单与原补丁文本。完整导出返回 FROZEN_DIFF。不完整导出返回 INCOMPLETE_DIFF，
+保留枚举失败或补丁截断的原因及可核实的内容。
+
+读取使用现有 POSIX 安全目录接口。变更和快照清单分别限制为 8 MiB，补丁上限 1 MiB。
+固定子进程核对发生变更的文件内容并重新生成补丁，随后与 SQLite 事件及命令读取的
+产物比对。缺少已提交的导出或核对失败时退出 6，缺少安全读取能力的平台退出 4。
+
+命令只读取本地证据。移走原项目或清理 Docker 资源后仍可查看。

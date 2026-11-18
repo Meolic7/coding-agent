@@ -85,6 +85,7 @@ from coding_harness.memory.sources import MemoryRejected
 from coding_harness.models.scripts import load_script
 from coding_harness.policy.approvals import ApprovalService
 from coding_harness.runtime.checkpoints import inspect_checkpoint
+from coding_harness.runtime.diff import DiffRejected, read_run_diff
 from coding_harness.runtime.docker_cleanup import CleanupBlocked
 from coding_harness.runtime.docker_plan import SandboxUnavailable
 from coding_harness.runtime.doctor import DockerReport, doctor
@@ -956,6 +957,51 @@ def status(
     finally:
         if store is not None:
             store.close()
+
+
+@app.command()
+def diff(
+    ctx: typer.Context,
+    run_id: str,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Display the committed change set and patch for one run."""
+    try:
+        view = asyncio.run(read_run_diff(options(ctx).state_dir, run_id))
+    except KeyError:
+        output({"status": "INVALID_INPUT", "error_code": "RUN_NOT_FOUND"}, as_json=as_json)
+        raise typer.Exit(2) from None
+    except DiffRejected as exc:
+        code = str(exc)
+        if code in {"RUN_ID_INVALID", "DIFF_NOT_DOCKER"}:
+            status, exit_code = "INVALID_INPUT", 2
+        elif code == "DIFF_SECURE_READ_UNSUPPORTED":
+            status, exit_code = "BLOCKED_ENVIRONMENT", 4
+        else:
+            status, exit_code = "DIFF_UNAVAILABLE", 6
+        output({"status": status, "error_code": code}, as_json=as_json)
+        raise typer.Exit(exit_code) from None
+    except (KeyboardInterrupt, OSError, sqlite3.Error, ValueError) as exc:
+        code = (
+            "DIFF_INTERRUPTED"
+            if isinstance(exc, KeyboardInterrupt)
+            else "CONTROL_STATE_UNAVAILABLE"
+        )
+        output({"status": "DIFF_UNAVAILABLE", "error_code": code}, as_json=as_json)
+        raise typer.Exit(6) from None
+    if as_json:
+        output(view.model_dump(mode="json"), as_json=True)
+        return
+    typer.echo(f"{view.run_id}  {view.status}")
+    for reason in view.changeset.reasons:
+        typer.echo(safe_text(reason))
+    if not view.changeset.changes:
+        typer.echo("No recorded file changes.")
+    for change in view.changeset.changes:
+        typer.echo(safe_text(f"{change.operation:6}  {change.path}"))
+    if view.patch:
+        typer.echo()
+        typer.echo(safe_text(view.patch), nl=False)
 
 
 @app.command()

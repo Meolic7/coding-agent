@@ -57,6 +57,12 @@ async def test_cleanup_removes_only_the_selected_run_volume(docker_environment, 
             assert store.read_run(run.run_id) == brief.model_copy(
                 update={"cleanup_status": "CLEANED"}
             )
+            review = await asyncio.to_thread(
+                CliRunner().invoke, app, ["--state-dir", str(root), "diff", run.run_id, "--json"]
+            )
+            assert review.exit_code == 0, (review.output, review.exception)
+            view = json.loads(review.stdout)
+            assert view["status"] == "FROZEN_DIFF" and view["patch"].encode() == patch
 
             repeat = await asyncio.to_thread(CliRunner().invoke, app, arguments)
             assert repeat.exit_code == 0

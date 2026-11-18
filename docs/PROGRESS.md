@@ -5,7 +5,7 @@
 | 阶段 | implementation_status | verification_status |
 | --- | --- | --- |
 | M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，未实测 |
-| M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
+| M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出、变更审阅和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、显式清理和放弃、工具 ASK、审批续接、两类检查点重启、结果补记、同运行续接、未提交导出重试和完整导出后的本地收尾 | 离线恢复、审批、取消、清理、检查点、结果补记、续接及导出 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、脚本/显式实时批次、公开输入核对和只读汇总；真实模型批次验收待补齐 | 离线协议/评分/报告/登记/脚本与实时编排 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、确定性证据压缩、测试和构建命令记忆、失效管理及预算内引用；语义模型摘要/其他记忆类型待实现 | 离线视图/证据/记忆/引用 PASS；真实质量/成本影响 NOT_RUN |
@@ -59,7 +59,7 @@ wheel hash 见 [image-build.json](../docker/image-build.json)。
 
 ## 下一步
 
-继续补齐 v0.1 的产物审阅入口与剩余验收。M1 在支持 cgroup 内存/CPU/PID 控制的环境补
+继续补齐 v0.1 的剩余验收。M1 在支持 cgroup 内存/CPU/PID 控制的环境补
 真实 Docker F01/F04、超时、输出和隔离验收。云端仍可继续独立开发。
 
 M3 的实时入口预算、独立 grader、十项夹具、来源绑定、本地登记/分配、脚本/显式实时批次、公开输入核对与只读报告已实现，后续补真实模型批次验收；
@@ -1291,3 +1291,21 @@ daemon 缺内存、PID、CPU 限制，主体尚未运行。
 
 最终 wheel 从仓库外运行完整离线回归，**1361 passed / 29 deselected**。Ruff、格式和
 mypy（112 个源文件）通过，wheel 与 sdist 构建通过。真实预检沿用已固定的执行镜像。
+
+## M1 只读审阅冻结变更
+
+`harness diff RUN_ID` 读取已提交的变更、补丁和原快照。固定子进程核对发生变更的
+文件内容并重建预期补丁，命令再对照 SQLite 事件和读取的产物。输出标明完整、未完整枚举
+或补丁截断状态。移走原项目或清理 Docker 资源后仍可通过本地证据查看。
+
+新增 15 项离线契约，覆盖实际脚本导出后的审阅、空导出、不完整变更、补丁截断、
+旧事件绑定、篡改、链接和文本控制字符。全部使用本地工件或模拟 Docker。
+
+仓库外安装后的 CLI 在可执行文件搜索路径为空、原项目目录已移走的情况下，成功读取完整、
+工作区超限及补丁截断三类本地导出。SQLite 主库和两项导出文件的内容哈希保持一致。
+Linux 上另验证了中文路径、CRLF 和二进制变更提示。
+真实 Docker 用例已加入清理后的审阅步骤，当前严格预检仍缺内存、PID 和 CPU 限制，
+在 fixture 阶段退出 1，测试主体尚未运行。
+
+最终 wheel 从仓库外运行完整离线回归，**1376 passed / 29 deselected**。Ruff、格式和
+mypy（113 个源文件）通过。wheel 和 sdist 构建通过，真实预检沿用已固定的执行镜像。

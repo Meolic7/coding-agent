@@ -1,19 +1,21 @@
-"""Shared bounded verification of complete frozen exports; no project code or patch execution."""
+"""Bounded verification of frozen exports without executing project code or patches."""
 
 import hashlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from pathlib import Path
 
 from coding_harness.contracts.types import content_hash
 from coding_harness.contracts.workspace import (
     ChangeSet,
+    FileChange,
     FileEntry,
     WorkspaceLimits,
     WorkspaceSnapshot,
 )
 from coding_harness.evaluation.candidates import manifest_hash
 from coding_harness.evaluation.files import EvaluationDirectory
-from coding_harness.runtime.workspaces import PathInventory, excluded, patch_lines
+from coding_harness.runtime.workspaces import PathInventory, _newline, excluded, patch_lines
 from coding_harness.tools.schema import relative_path
 
 
@@ -35,6 +37,76 @@ def _blob(blobs: EvaluationDirectory, entry: FileEntry, limits: WorkspaceLimits)
     if len(data) != entry.size or hashlib.sha256(data).hexdigest() != entry.content_hash:
         raise FrozenExportRejected("FROZEN_SOURCE_BLOB_MISMATCH")
     return data
+
+
+def _validate_metadata(
+    snapshot: WorkspaceSnapshot, changes: ChangeSet, limits: WorkspaceLimits, *, max_changes: int
+) -> None:
+    if (
+        snapshot.schema_version != 1
+        or changes.schema_version != 1
+        or snapshot.snapshot_id != changes.snapshot_id
+        or changes.complete != (not changes.reasons)
+        or changes.diff_truncated != ("DIFF_SIZE_LIMIT" in changes.reasons)
+    ):
+        raise FrozenExportRejected("FROZEN_SOURCE_METADATA_INVALID")
+    if snapshot.manifest_hash != manifest_hash(
+        [f.model_dump() for f in snapshot.files]
+    ) or changes.changeset_hash != manifest_hash([f.model_dump() for f in changes.changes]):
+        raise FrozenExportRejected("FROZEN_SOURCE_HASH_MISMATCH")
+    if (
+        len(snapshot.files) + len(snapshot.exclusions) > limits.max_entries
+        or len(changes.changes) > max_changes
+        or sum(entry.size for entry in snapshot.files) > limits.max_total_bytes
+        or sum(change.size for change in changes.changes) > limits.max_total_bytes
+    ):
+        raise FrozenExportRejected("FROZEN_SOURCE_SIZE_LIMIT")
+
+
+def _changed_entries(
+    snapshot: WorkspaceSnapshot,
+    changes: ChangeSet,
+    validator: Callable[[str], None] | None,
+) -> Iterator[tuple[FileChange, FileEntry | None, FileEntry | None]]:
+    original = {entry.path: entry for entry in snapshot.files}
+    if len(original) != len(snapshot.files):
+        raise FrozenExportRejected("FROZEN_SOURCE_DUPLICATE_PATH")
+    seen: set[str] = set()
+    for change in changes.changes:
+        _path(change.path, validator)
+        if change.path in seen:
+            raise FrozenExportRejected("FROZEN_SOURCE_DUPLICATE_PATH")
+        seen.add(change.path)
+        old = original.get(change.path)
+        if (
+            change.operation == "create"
+            and (old is not None or change.old_hash is not None)
+            or change.operation != "create"
+            and (old is None or change.old_hash != old.content_hash)
+        ):
+            raise FrozenExportRejected("FROZEN_SOURCE_OLD_HASH_MISMATCH")
+        if change.operation == "delete":
+            if (
+                change.new_hash is not None
+                or change.size != 0
+                or change.executable
+                or any(reason != "DIFF_SIZE_LIMIT" for reason in changes.reasons)
+            ):
+                raise FrozenExportRejected("FROZEN_SOURCE_DELETE_INVALID")
+            yield change, old, None
+            continue
+        if change.new_hash is None:
+            raise FrozenExportRejected("FROZEN_SOURCE_NEW_HASH_INVALID")
+        yield (
+            change,
+            old,
+            FileEntry(
+                path=change.path,
+                content_hash=change.new_hash,
+                size=change.size,
+                executable=change.executable,
+            ),
+        )
 
 
 def read_frozen_export(
@@ -67,20 +139,10 @@ def read_frozen_export(
             )
         ):
             raise FrozenExportRejected("FROZEN_SOURCE_INCOMPLETE")
-        if snapshot.manifest_hash != manifest_hash(
-            [f.model_dump() for f in snapshot.files]
-        ) or changes.changeset_hash != manifest_hash([f.model_dump() for f in changes.changes]):
-            raise FrozenExportRejected("FROZEN_SOURCE_HASH_MISMATCH")
-        if (
-            len(snapshot.files) + len(snapshot.exclusions) > limits.max_entries
-            or len(changes.changes) > limits.max_entries
-        ):
-            raise FrozenExportRejected("FROZEN_SOURCE_SIZE_LIMIT")
+        _validate_metadata(snapshot, changes, limits, max_changes=limits.max_entries)
         files: dict[str, FileEntry] = {}
         inventory = PathInventory()
         total = sum(entry.size for entry in snapshot.files)
-        if total > limits.max_total_bytes:
-            raise FrozenExportRejected("FROZEN_SOURCE_SIZE_LIMIT")
         for entry in snapshot.files:
             _path(entry.path, path_validator)
             if entry.path in files:
@@ -88,38 +150,15 @@ def read_frozen_export(
             inventory.register(entry.path, False)
             _blob(old_blobs, entry, limits)
             files[entry.path] = entry
-        changed: set[str] = set()
-        for change in changes.changes:
-            _path(change.path, path_validator)
-            old = files.get(change.path)
-            if change.path in changed:
-                raise FrozenExportRejected("FROZEN_SOURCE_DUPLICATE_PATH")
-            changed.add(change.path)
-            if (
-                change.operation == "create"
-                and (old is not None or change.old_hash is not None)
-                or change.operation != "create"
-                and (old is None or change.old_hash != old.content_hash)
-            ):
-                raise FrozenExportRejected("FROZEN_SOURCE_OLD_HASH_MISMATCH")
-            if change.operation == "delete":
-                if change.new_hash is not None or change.size != 0 or change.executable:
-                    raise FrozenExportRejected("FROZEN_SOURCE_DELETE_INVALID")
+        for change, old, new_entry in _changed_entries(snapshot, changes, path_validator):
+            if new_entry is None:
                 total -= files.pop(change.path).size
             else:
-                if change.new_hash is None:
-                    raise FrozenExportRejected("FROZEN_SOURCE_NEW_HASH_INVALID")
-                entry = FileEntry(
-                    path=change.path,
-                    content_hash=change.new_hash,
-                    size=change.size,
-                    executable=change.executable,
-                )
-                total += entry.size - (old.size if old else 0)
+                total += new_entry.size - (old.size if old else 0)
                 if total > limits.max_total_bytes:
                     raise FrozenExportRejected("FROZEN_SOURCE_SIZE_LIMIT")
-                _blob(new_blobs, entry, limits)
-                files[entry.path] = entry
+                _blob(new_blobs, new_entry, limits)
+                files[new_entry.path] = new_entry
             if len(files) > limits.max_entries:
                 raise FrozenExportRejected("FROZEN_SOURCE_SIZE_LIMIT")
         inventory = PathInventory()
@@ -128,34 +167,73 @@ def read_frozen_export(
         return snapshot, changes, [files[path] for path in sorted(files)]
 
 
-def frozen_export_receipt(root: Path) -> dict[str, str]:
-    """Verify the stored patch against the checked original and changed bytes."""
-    snapshot, changes, files = read_frozen_export(root, require_default_exclusions=False)
+def _verify_patch(
+    root: Path, snapshot: WorkspaceSnapshot, changes: ChangeSet, patch: bytes
+) -> None:
     limits = WorkspaceLimits()
-    before = {entry.path: entry for entry in snapshot.files}
-    after = {entry.path: entry for entry in files}
+    entries = sorted(_changed_entries(snapshot, changes, None), key=lambda item: item[0].path)
     offset = 0
-    with (
-        EvaluationDirectory(root / "changes") as exported,
-        EvaluationDirectory(root / "snapshot/blobs") as old_blobs,
-        EvaluationDirectory(root / "changes/blobs") as new_blobs,
-    ):
-        patch = exported.read_relative("changes.patch", limits.max_diff_bytes)
-        for change in sorted(changes.changes, key=lambda item: item.path):
-            old, new = before.get(change.path), after.get(change.path)
-            old_data = _blob(old_blobs, old, limits) if old is not None else None
-            new_data = _blob(new_blobs, new, limits) if new is not None else None
+    truncated = False
+    with ExitStack() as readers:
+        old_blobs = (
+            readers.enter_context(EvaluationDirectory(root / "snapshot/blobs"))
+            if any(old is not None for _, old, _ in entries)
+            else None
+        )
+        new_blobs = (
+            readers.enter_context(EvaluationDirectory(root / "changes/blobs"))
+            if any(new is not None for _, _, new in entries)
+            else None
+        )
+        for change, old, new in entries:
+            old_data = _blob(old_blobs, old, limits) if old_blobs and old is not None else None
+            new_data = _blob(new_blobs, new, limits) if new_blobs and new is not None else None
+            if change.newline != _newline(new_data or b""):
+                raise FrozenExportRejected("FROZEN_SOURCE_METADATA_INVALID")
+            if truncated:
+                continue
             for line in patch_lines(change.path, old_data, new_data):
                 encoded = line.encode("utf-8")
+                if offset + len(encoded) > limits.max_diff_bytes:
+                    truncated = True
+                    break
                 if not patch.startswith(encoded, offset):
                     raise FrozenExportRejected("FROZEN_PATCH_MISMATCH")
                 offset += len(encoded)
-        if offset != len(patch):
-            raise FrozenExportRejected("FROZEN_PATCH_MISMATCH")
+    if offset != len(patch) or truncated != changes.diff_truncated:
+        raise FrozenExportRejected("FROZEN_PATCH_MISMATCH")
+
+
+def frozen_export_receipt(root: Path) -> dict[str, str]:
+    """Verify the complete inventory and the stored patch for recovery."""
+    snapshot, changes, _ = read_frozen_export(root, require_default_exclusions=False)
+    with EvaluationDirectory(root / "changes") as exported:
+        patch = exported.read_relative("changes.patch", WorkspaceLimits().max_diff_bytes)
+    _verify_patch(root, snapshot, changes, patch)
     return {
         "snapshot_id": snapshot.snapshot_id,
         "manifest_hash": snapshot.manifest_hash,
         "project_id": content_hash(snapshot.source_root_ref),
         "changeset_hash": changes.changeset_hash,
+        "patch_hash": hashlib.sha256(patch).hexdigest(),
+    }
+
+
+def diff_receipt(root: Path) -> dict[str, str]:
+    """Verify the reviewed changes and exact patch, including an incomplete export."""
+    limits = WorkspaceLimits()
+    with (
+        EvaluationDirectory(root / "snapshot") as original,
+        EvaluationDirectory(root / "changes") as exported,
+    ):
+        snapshot = WorkspaceSnapshot.model_validate(original.read_json("manifest.json", 8 << 20))
+        changes = ChangeSet.model_validate(exported.read_json("changes.json", 8 << 20))
+        patch = exported.read_relative("changes.patch", limits.max_diff_bytes)
+    _validate_metadata(snapshot, changes, limits, max_changes=2 * limits.max_entries)
+    _verify_patch(root, snapshot, changes, patch)
+    return {
+        "snapshot_id": snapshot.snapshot_id,
+        "manifest_hash": snapshot.manifest_hash,
+        "changes_manifest_hash": content_hash(changes.model_dump_json()),
         "patch_hash": hashlib.sha256(patch).hexdigest(),
     }

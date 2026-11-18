@@ -13,7 +13,7 @@ from coding_harness.contracts.checkpoint import (
 from coding_harness.contracts.types import content_hash
 from coding_harness.contracts.workspace import WorkspaceSnapshot
 from coding_harness.runtime.docker_client import BoundedProcess
-from coding_harness.runtime.frozen_export import frozen_export_receipt
+from coding_harness.runtime.frozen_export import diff_receipt, frozen_export_receipt
 from coding_harness.runtime.workspaces import (
     WorkspaceError,
     blocked_changeset,
@@ -23,7 +23,16 @@ from coding_harness.runtime.workspaces import (
     write_snapshot_archive,
 )
 
-_OPERATIONS = {"snapshot", "archive", "export", "blocked", "checkpoint", "capture", "verify-export"}
+_OPERATIONS = {
+    "snapshot",
+    "archive",
+    "export",
+    "blocked",
+    "checkpoint",
+    "capture",
+    "verify-export",
+    "verify-diff",
+}
 
 
 async def run_job(
@@ -153,6 +162,8 @@ def main() -> int:
             response = {"snapshot": _receipt(snapshot).model_dump(mode="json")}
         elif args.operation == "verify-export" and len(paths) == 1:
             response = {"export": frozen_export_receipt(paths[0])}
+        elif args.operation == "verify-diff" and len(paths) == 1:
+            response = {"diff": diff_receipt(paths[0])}
         else:
             raise ValueError("Invalid job parameters")
         print(json.dumps({"status": "ok", **response}))
