@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，未实测 |
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出、变更审阅和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
-| M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、显式清理和放弃、工具 ASK、审批续接、两类检查点重启、结果补记、同运行续接、未提交导出重试和完整导出后的本地收尾 | 离线恢复、审批、取消、清理、检查点、结果补记、续接及导出 PASS；真实验收受环境阻塞 |
+| M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、显式清理和放弃、工具 ASK、审批续接、检查点重启、结果补记、续接、导出恢复及本地 OTLP 追踪 | 离线恢复、审批、取消、清理、检查点、结果补记、续接及本地追踪 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、脚本/显式实时批次、公开输入核对和只读汇总；真实模型批次验收待补齐 | 离线协议/评分/报告/登记/脚本与实时编排 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、确定性证据压缩、测试和构建命令记忆、失效管理及预算内引用；语义模型摘要/其他记忆类型待实现 | 离线视图/证据/记忆/引用 PASS；真实质量/成本影响 NOT_RUN |
 | M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 回写/回滚、取消、完整版本核对与首代受控续写；保留原/被替换版本和日志，多代续写/未决决策/清理与 Windows 适配待实现 | Linux 文件/真实进程故障、取消/版本核对/回滚/首代续写 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
@@ -1309,3 +1309,22 @@ Linux 上另验证了中文路径、CRLF 和二进制变更提示。
 
 最终 wheel 从仓库外运行完整离线回归，**1376 passed / 29 deselected**。Ruff、格式和
 mypy（113 个源文件）通过。wheel 和 sdist 构建通过，真实预检沿用已固定的执行镜像。
+
+## M2 只读 OTLP 追踪导出
+
+`harness trace RUN_ID --format otlp-json` 从一致的 SQLite 快照生成根 span、模型请求、
+工具尝试、策略、工作区准备和上下文压缩。稳定 ID 关联原事件、工具及模型轮次，事件
+范围保留未完成标志。区分服务报告的 token 用量、预算账本占用与按配置价格计算的费用。原有文本与 JSONL
+时间线继续可用。
+
+导出使用诊断字段白名单，覆盖合成凭据、未识别的异常和私有模型标识的泄露检查。
+另验证重复动作的独立尝试、待结算预留、时钟回退及导出前后 SQLite 逻辑内容一致。
+追踪相关定向测试共 20 项通过。
+
+从仓库外使用安装包和空可执行文件搜索路径生成演示 trace。按 OTLP JSON 规则核对十六进制
+标识，转换后以官方 ExportTraceServiceRequest 消息解析，共 11 个 span 和 3 个模型关联。
+临时校验环境使用 opentelemetry-proto 1.45.2。另用本地模拟接收端返回 HTTP 503，
+核对已失败示例的运行状态、SQLite 主库和 JSONL 时间线保持一致。远程 collector 端到端验收尚未运行。
+
+最终 wheel 从仓库外运行完整离线回归，**1382 passed / 29 deselected**。Ruff、格式和
+mypy（114 个源文件）通过。wheel 与 sdist 构建通过，原锁文件与执行镜像保持一致。

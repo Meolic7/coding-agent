@@ -92,6 +92,7 @@ from coding_harness.runtime.doctor import DockerReport, doctor
 from coding_harness.runtime.recovered_export import finish_recovered_export
 from coding_harness.runtime.recovered_workspace import capture_workspace
 from coding_harness.runtime.run_setup import SetupRejected, load_setup
+from coding_harness.runtime.trace_export import read_otlp_trace
 from coding_harness.state.apply import ApplyOperationRejected, ApplyOperations
 from coding_harness.state.checkpoints import Checkpoints
 from coding_harness.state.locks import run_lock
@@ -1008,11 +1009,14 @@ def diff(
 def trace(
     ctx: typer.Context,
     run_id: str,
-    format: Annotated[Literal["text", "jsonl"], typer.Option()] = "text",
+    format: Annotated[Literal["text", "jsonl", "otlp-json"], typer.Option()] = "text",
 ) -> None:
-    """Export the SQLite event timeline; JSONL stdout contains only events."""
+    """Export a local timeline or a sanitized OTLP/JSON trace."""
     store: SQLiteStore | None = None
     try:
+        if format == "otlp-json":
+            output(read_otlp_trace(options(ctx).state_dir, run_id), as_json=True)
+            return
         store = SQLiteStore(options(ctx).state_dir / "state.sqlite3")
         store.read_run(run_id)
         for event in store.events(run_id):

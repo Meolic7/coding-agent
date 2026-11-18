@@ -92,3 +92,30 @@ def test_failed_model_and_tool_are_correlated_without_leaking_credentials(
     )
     assert failed_tool["payload"]["tool_call_id"] == attempt["tool_call_id"]
     assert failed_tool["payload"]["exit_code"] == 9
+
+    exported = cli.invoke(app, [*trace_args, "--format", "otlp-json"])
+    assert exported.exit_code == 0 and SECRET not in exported.output
+    (resource,) = json.loads(exported.stdout)["resourceSpans"]
+    (scope,) = resource["scopeSpans"]
+    root, *spans = scope["spans"]
+    assert root["name"] == "run" and root["status"]["code"] == 2
+
+    def attributes(span):
+        return {field["key"]: next(iter(field["value"].values())) for field in span["attributes"]}
+
+    models = [span for span in spans if span["name"] == "model.request"]
+    assert [attributes(span)["harness.model.accounted_tokens"] for span in models] == ["12", "2112"]
+    assert [span["status"]["code"] for span in models] == [1, 2]
+    assert "gen_ai.usage.input_tokens" not in attributes(models[1])
+    assert attributes(models[1])["error.type"] == run["error"]["code"]
+    (tool,) = [span for span in spans if span["name"] == "tool.attempt"]
+    assert attributes(tool)["harness.tool.attempt_id"] == attempt["attempt_id"]
+    assert attributes(tool)["harness.tool.exit_code"] == "9"
+    assert "harness.tool.arguments_hash" in attributes(tool)
+    assert tool["links"] == [{"traceId": root["traceId"], "spanId": models[0]["spanId"]}]
+    (policy,) = [span for span in spans if span["name"] == "policy.decision"]
+    assert policy["parentSpanId"] == tool["spanId"]
+    (workspace,) = [span for span in spans if span["name"] == "workspace.prepare"]
+    assert workspace["parentSpanId"] == root["spanId"] and workspace["status"]["code"] == 1
+    for event in tool["events"]:
+        assert attributes(event)["harness.event.id"] in {e["event_id"] for e in events}

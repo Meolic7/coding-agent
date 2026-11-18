@@ -31,6 +31,21 @@ SQLite 是事实来源，JSONL 只是事件视图。每次状态变更与关键�
 Runner 时不占用写事务。数据库失败后停止调度，保留已记录意图。测试用内存故障注入验证
 “副作用已发生但结果尚未提交”的基本行为；这不替代 M2 的真实容器恢复验收。
 
+## 本地追踪导出
+
+```sh
+harness --state-dir PATH trace RUN_ID --format otlp-json > trace.json
+```
+
+OTLP JSON 使用 SQLite 的同一个只读快照生成。一次运行对应根 span，模型请求、工具尝试、
+工作区准备和压缩各有 span。工具通过 link 指向提出它的模型轮次，初次策略判定附在
+对应工具下。span 的事件保留原事件 ID 和序号，待协调区间标记为 incomplete，
+可用文本或 JSONL 时间线继续调查。
+
+导出包含模型用量、账本占用、工具退出码、参数哈希和有限的诊断属性。任务与消息正文、
+参数内容、工具输出、端点和异常正文留在本地证据。模型标识与未识别的错误码以哈希表示。
+命令将结果写到 stdout。部署环境可按自己的配置收集这个文件。
+
 AgentLoop 的 RunFinalizer 在 phase=finalizing、状态仍为 RUNNING 时执行；导出成功且保存
 报告后才提交 COMPLETED。导出失败保留执行事实并记录 FAILED。模拟与 Docker 模式的 summary
 分别标记 SIMULATED_NOT_GRADED / NOT_GRADED，不将 Agent 停止等同于任务评分通过。

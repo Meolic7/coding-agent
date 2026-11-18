@@ -23,6 +23,9 @@ uv run harness status RUN_ID --json
 uv run harness trace RUN_ID --format jsonl
 ```
 
+用 `harness trace RUN_ID --format otlp-json` 生成用于诊断的分层追踪文件。
+[追踪导出说明](docs/ARCHITECTURE.md#本地追踪导出)
+
 `demo` 完全在内存中模拟文件和命令结果，标记为 `simulated`；没有执行项目代码或 pytest。
 `--scenario denied`、`budget`、`model-error`、`stream-interrupted` 演示拒绝和失败处理。
 演示成功不等于任务评分通过。
