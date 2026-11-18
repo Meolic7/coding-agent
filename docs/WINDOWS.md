@@ -119,7 +119,7 @@ harness --state-dir $State approve $RunId $ContinuationApprovalId --json
 harness --state-dir $State rollback $ContinuationId --json
 ```
 
-用续写准备结果中的 `operation.rollback_id` 和 `operation.approval_id` 执行后两步。续写支持
-首代，保留前一操作的审批、文件版本及日志。完整运行、取消、恢复、审查、审批、文件回写和回滚
-仍待 Windows 实机验证。
+用续写准备结果中的 `operation.rollback_id` 和 `operation.approval_id` 执行后两步。续写支持多代，
+每代独立审批，并核对先前各代确认的文件及保留槽。完整运行、取消、恢复、审查、审批、文件回写和
+回滚仍待 Windows 实机验证。
 Windows 原生工具链与 GUI 沙箱属于后续工作。 [回写边界](APPLY.md)

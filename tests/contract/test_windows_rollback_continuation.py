@@ -89,7 +89,7 @@ async def assert_continuation(tmp_path, monkeypatch, delete_first=False):
         restored.ancestor_counters[0].matches_plan and continued.ancestor_counters[0].matches_plan
     )
     assert continued.assessment == "RECORDED_RESTORE_OBSERVED"
-    with pytest.raises(RollbackRejected, match="ROLLBACK_CONTINUATION_CHAIN_UNSUPPORTED"):
+    with pytest.raises(RollbackRejected, match="ROLLBACK_CONTINUATION_SOURCE_MISMATCH"):
         await prepare_rollback_continuation(state, operation.rollback_id, project)
 
 

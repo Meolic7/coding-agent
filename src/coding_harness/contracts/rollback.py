@@ -15,7 +15,11 @@ from coding_harness.contracts.apply_recovery import (
     RecoveryFileObservation,
     WindowsObservedFile,
 )
-from coding_harness.contracts.rollback_recovery import RollbackCounterAnchor, RollbackRecoveryReview
+from coding_harness.contracts.rollback_recovery import (
+    MAX_ROLLBACK_ANCESTORS,
+    RollbackCounterAnchor,
+    RollbackRecoveryReview,
+)
 from coding_harness.contracts.types import (
     ApprovalBinding,
     ApprovalGate,
@@ -48,7 +52,9 @@ class RollbackScope(Contract):
     current: RecoveryFileObservation
     original_path: str | None
     original: RecoveryFileObservation | None
-    ancestor_counters: list[RollbackCounterAnchor] = Field(default_factory=list, max_length=1)
+    ancestor_counters: list[RollbackCounterAnchor] = Field(
+        default_factory=list, max_length=MAX_ROLLBACK_ANCESTORS
+    )
 
 
 class RollbackChange(Contract):
@@ -182,24 +188,24 @@ class RollbackPlan(Contract):
 
 
 def continuation_changes(
-    parent: RollbackPlan, review: RollbackRecoveryReview
+    parent: RollbackPlanType, review: RollbackRecoveryReview
 ) -> list[RollbackChange]:
-    windows = parent.writer_contract == WINDOWS_ROLLBACK_WRITER
+    windows = uses_windows_rollback(parent)
+    scope = parent.scope
     if (
         review.operation_status not in {"ROLLBACK_CANCELLED", "ROLLBACK_INCOMPLETE"}
         or not review.source_control_matches_plan
         or review.rollback_plan_hash != parent.plan_hash
         or review.project_id != parent.source.plan.project_id
         or review.project_identity_hash != parent.source.plan.project_identity_hash
-        or len(review.entries) != len(parent.review.entries)
+        or len(review.entries) != len(scope)
     ):
         raise ValueError("ROLLBACK_CONTINUATION_SOURCE_MISMATCH")
     mapping = {c.source_index: i for i, c in enumerate(parent.changes)}
     changes: list[RollbackChange] = []
     confirmed = 0
-    for index, entry in enumerate(review.entries):
-        original = parent.review.entries[index]
-        selected = mapping.get(index)
+    for original, entry in zip(scope, review.entries, strict=True):
+        selected = mapping.get(original.source_index)
         if any(
             item is not None and isinstance(item, WindowsObservedFile) != windows
             for item in (entry.current, entry.original, entry.counter)
@@ -214,21 +220,30 @@ def continuation_changes(
         original_matches = (
             entry.original is not None and entry.original.content_hash is None
             if vacated
-            else entry.original == original.retained
+            else entry.original == original.original
         )
         if (
-            entry.source_index != index
+            entry.source_index != original.source_index
             or entry.path != original.path
             or entry.rollback_index != selected
             or entry.parent_identity_hash != original.parent_identity_hash
-            or entry.original_path != original.retained_path
-            or entry.ancestor_counters
+            or entry.original_path != original.original_path
+            or [observed.anchor for observed in entry.ancestor_counters]
+            != original.ancestor_counters
+            or any(
+                anchor.rollback_id == review.rollback_id for anchor in original.ancestor_counters
+            )
         ):
             raise ValueError("ROLLBACK_CONTINUATION_SCOPE_MISMATCH")
         if entry.journal_state == "INTENT":
             raise ValueError("ROLLBACK_CONTINUATION_UNRESOLVED_INTENT")
         if not original_matches:
             raise ValueError("ROLLBACK_CONTINUATION_SCOPE_MISMATCH")
+        if any(
+            not observed.matches_plan or observed.current != observed.anchor.expected
+            for observed in entry.ancestor_counters
+        ):
+            raise ValueError("ROLLBACK_CONTINUATION_DIVERGED")
         if selected is None:
             if (
                 entry.journal_state != "NOT_SELECTED"
@@ -280,8 +295,8 @@ def continuation_changes(
     return changes
 
 
-def continuation_writer_for(parent: RollbackPlan) -> ContinuationWriter:
-    if parent.writer_contract == WINDOWS_ROLLBACK_WRITER:
+def continuation_writer_for(parent: RollbackPlanType) -> ContinuationWriter:
+    if uses_windows_rollback(parent):
         return WINDOWS_CONTINUATION_WRITER
     return POSIX_CONTINUATION_WRITER
 
@@ -289,7 +304,9 @@ def continuation_writer_for(parent: RollbackPlan) -> ContinuationWriter:
 class RollbackContinuationPlan(Contract):
     schema_version: Literal["rollback-continuation-plan-v1"] = "rollback-continuation-plan-v1"
     writer_contract: ContinuationWriter = POSIX_CONTINUATION_WRITER
-    parent_plan: RollbackPlan
+    parent_plan: Annotated[
+        RollbackPlan | RollbackContinuationPlan, Field(discriminator="schema_version")
+    ]
     review: RollbackRecoveryReview
     changes: list[RollbackChange] = Field(min_length=1, max_length=100)
 
@@ -307,13 +324,13 @@ class RollbackContinuationPlan(Contract):
 
     @property
     def source_review(self) -> ApplyRecoveryReview:
-        return self.parent_plan.review
+        return self.parent_plan.source_review
 
     @property
     def scope(self) -> list[RollbackScope]:
         result = []
         for entry in self.review.entries:
-            anchors = []
+            anchors = [observation.anchor for observation in entry.ancestor_counters]
             if entry.rollback_index is not None:
                 assert entry.counter is not None and entry.counter_path is not None
                 anchors.append(

@@ -1,4 +1,4 @@
-"""Read-only observations of settled rollback journals, full source scope and both version sets."""
+"""Read-only observations of settled rollback journals, source scope and retained versions."""
 
 from datetime import datetime
 from typing import Literal
@@ -7,6 +7,9 @@ from pydantic import Field, model_validator
 
 from coding_harness.contracts.apply_recovery import RecoveryFileObservation, WindowsObservedFile
 from coding_harness.contracts.types import Contract, content_hash
+
+# Each new generation requires a newly confirmed file and retains at least one remaining action.
+MAX_ROLLBACK_ANCESTORS = 99
 
 
 class RollbackCounterAnchor(Contract):
@@ -46,7 +49,9 @@ class RollbackRecoveryEntry(Contract):
         "UNRESOLVED_INTENT",
         "DIVERGED",
     ]
-    ancestor_counters: list[RollbackCounterObservation] = Field(default_factory=list, max_length=1)
+    ancestor_counters: list[RollbackCounterObservation] = Field(
+        default_factory=list, max_length=MAX_ROLLBACK_ANCESTORS
+    )
 
     @model_validator(mode="after")
     def coherent_writer(self) -> "RollbackRecoveryEntry":

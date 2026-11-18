@@ -83,8 +83,6 @@ def _persist_continuation(
             parent, _, digest, matches = RollbackOperations(reader).recovery_evidence(
                 review.rollback_id
             )
-        if not isinstance(parent.plan, RollbackPlan):
-            raise RollbackRejected("ROLLBACK_CONTINUATION_CHAIN_UNSUPPORTED")
         if digest != review.control_evidence_hash or not matches:
             raise RollbackRejected("ROLLBACK_CONTINUATION_PARENT_CHANGED")
         try:

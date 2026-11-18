@@ -323,14 +323,14 @@ async def test_continuation_child_crash_keeps_parent_and_new_versions_and_unknow
         execute_rollback(state, operation.rollback_id)
 
 
-async def test_cancelled_continuation_cannot_prepare_another_generation(
+async def test_cancelled_continuation_without_progress_cannot_prepare_another_generation(
     tmp_path,
 ):
     state, _, project, _, parent = await partial(tmp_path)
     operation = (await prepare_rollback_continuation(state, parent.rollback_id, project)).operation
     assert cancel_rollback(state, operation.rollback_id).cancellation_confirmed
     assert (await rollback_in_worker(state, operation.rollback_id)).status == "ROLLBACK_CANCELLED"
-    with pytest.raises(RollbackRejected, match="CHAIN_UNSUPPORTED"):
+    with pytest.raises(RollbackRejected, match="NO_CONFIRMED_PREFIX"):
         await prepare_rollback_continuation(state, operation.rollback_id, project)
     assert (project / "b").read_bytes() == b"new b"
 

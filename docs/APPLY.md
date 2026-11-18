@@ -1,8 +1,8 @@
-# 审查、审批与 Linux 回写（M5 部分实现）
+# 审查、审批与受控回写（M5 部分实现）
 
 当前提供 POSIX 和 Windows 的只读审查及方案准备。经显式审批，Linux 可进行文本回写和独立回滚，
-Windows 可新建和删除文本文件。Linux 的取消、恢复核对与首代受控续写保留原版本和逐文件日志。
-未决决策、多代续写、版本清理及 Windows 替换和回滚仍待实现。
+Windows 可新建、删除并回滚文本文件。恢复核对、取消和多代续写保留已确认结果及逐文件日志。
+未决决策、版本清理及 Windows 原子替换仍待实现。
 
 ```sh
 harness --state-dir /CONTROL review-apply RUN_ID --project /ORIGINAL/PROJECT --json
@@ -269,7 +269,7 @@ Windows 撤销新建时，把重新核对并独占打开的候选文件移到同
 原文件移回空闲目标，采用原文件句柄保留其文件 ID 和字节。原回写保留槽随之腾空。两类移动均禁止
 替换已有名称，效果前记录 `file.intent`。效果后及最终复核当前路径、原槽和回滚槽，再记录完成。
 历史回写的结果和日志继续可查，回滚生效后再次审查原回写会看到其文件已偏离当时记录的结果。
-Windows 的回滚结果日志记录移动后的内容和版本，供只读恢复审查和首代续写核对。现有内容替换仍待适配。
+Windows 的回滚结果日志记录移动后的内容和版本，供只读恢复审查和续写核对。现有内容替换仍待适配。
 
 冲突发生在消费前时记录 ROLLBACK_CONFLICT、零确认写入；开始后失败/中断为
 ROLLBACK_INCOMPLETE、files_written=null，未决 INTENT 保留。超时/取消先杀死并回收工作
@@ -351,7 +351,7 @@ continuation_authorized=false、files_written=0，未来续写仍需独立方案
 2 为缺失/错误 ID。中断回收可信读取进程并退出 130，原文件和日志不变。读取结果本身不
 授权续写；未决效果的人工决策与版本清理仍待实现，Windows 与真实 Docker 链路继续待验证。
 
-## 续写已确认的部分回滚（首代）
+## 续写已确认的部分回滚
 
 ```sh
 harness --state-dir /CONTROL prepare-rollback-continuation PREDECESSOR_ROLLBACK_ID --project /ORIGINAL/PROJECT --json
@@ -359,36 +359,36 @@ harness --state-dir /CONTROL approve SOURCE_RUN_ID NEW_APPROVAL_ID --json
 harness --state-dir /CONTROL rollback NEW_ROLLBACK_ID --json
 ```
 
-只接受原始 rollback-plan-v1 的 ROLLBACK_CANCELLED 或 ROLLBACK_INCOMPLETE：必须有非空
-RESTORED 前缀、后续还有未派发动作、没有未决 INTENT，且全部原路径/原备份/回滚槽与观察
-吻合。原操作未执行时可另备普通回滚；全部动作已完成或存在任何偏离时不生成续写方案。
-即使字节已经为恢复结果，未知 INTENT 也不能跳过或重放。首版不递归续写另一续写操作。
+续写接受初始回滚或上一代续写的 `ROLLBACK_CANCELLED` 或 `ROLLBACK_INCOMPLETE`。该代必须有
+非空 `RESTORED` 前缀，尚有未派发动作，没有未决 `INTENT`，且所有原路径、备份及保留槽与观察
+吻合。原操作未执行时可另备普通回滚。全部动作已完成或存在任何偏离时拒绝准备续写。
+即使字节已符合恢复结果，未知 `INTENT` 仍需单独处理。每增加一代，都至少确认一个此前剩余动作。
 
-新 rollback-continuation-plan-v1 保存原 v1 方案、前一回滚身份/控制证据、完整新观察和
+新 rollback-continuation-plan-v1 保存上一代方案、对应身份与控制证据、完整新观察和
 剩余动作。独立 ID、host_rollback_continuation、host.rollback.continue、host-rollback-continue-v1
 绑定完整计划与观察，新审批不可用原回写或前一回滚批准替代。准备退出 3，批准仅记录决定；
 仍由 rollback NEW_ID 执行，查询/取消沿用 inspect-rollback 与 cancel-rollback。
 
 事务内核对实际前一回滚及其文件日志，拒绝伪造观察中的已恢复前缀；计划/审批/首审计/来源
 事件同事务提交，失败全回滚。执行前重新核对完整恢复观察，审批消费、新文件意图和最终
-成功事务中检查原/前一回滚控制。新操作只写剩余文件，既有已恢复文件按完整版本保护，
-原备份及前一回滚已用/未用槽位也作为版本锚点检查；新被替换版本存于新操作自己的槽位。
+成功事务中检查原回写和各代回滚控制。新操作只写剩余文件，既有已恢复文件按完整版本保护。
+原备份及各代已用和未用的槽位也纳入检查，新被替换版本存于新操作自己的槽位。
 迟到编辑或控制变化保留冲突/未知证据，不覆盖已有恢复或前一回滚版本。
 
 Windows 使用 `windows-text-rollback-continuation-v1`。此前确认移动的文件须匹配结果日志中的
 原生版本。恢复删除后已经腾空的原备份槽也纳入核对。消费审批前核对整个原范围，每次移动前后
-核对本路径的前序槽，完成前复查所有路径和前序槽。已有恢复日志缺少版本证据时返回退出码 6。
+核对本路径各代槽位，完成前复查所有路径和保留槽。已有恢复日志缺少版本证据时返回退出码 6。
 
 原操作终态、原计数/审批与日志不被重新激活或补写。新 files_written 只数本次剩余动作，
 前一操作的未知总数仍为 null，不自动合并成“整体成功”。新操作同样使用日志先行、原子
-写入与中断回收；失败/取消后保留新旧版本，禁止普通重跑。首代续写再次中断时可以只读
-核对其全部路径及前一版本锚点，进一步串联与未决决策仍待后续实现。
+写入与中断回收。失败或取消后保留新旧版本，可只读核对全部路径及历代槽位，再按上述条件决定
+是否生成下一代独立审批。
 
 SQL schema 仍为 7，计划由 schema_version 区分，旧 v1 执行 JSON、身份与审批 hash 保持
-兼容。恢复观察输出升级为 rollback-recovery-review-v2，新增 ancestor_counters 及当前
-版本是否仍匹配方案；旧 v1 观察缓存须重新获取，不作为本功能的审批输入。只读观察仍为
-continuation_authorized=false。参数/缺失 ID 退出 2，已知条件/控制失败退出 6，不支持的
-连续代数退出 4；原始 source run、模型账本和目标 Docker 工具边界不变。
+兼容。恢复观察使用 `rollback-recovery-review-v2`，`ancestor_counters` 按代列出槽位及版本是否
+匹配。旧 v1 观察缓存须重新获取。最大方案与观察载荷沿用 1 MiB，原范围最多 100 个文件。
+只读观察仍为 `continuation_authorized=false`。参数或缺失 ID 退出 2，条件、控制或载荷失败退出
+6，平台不支持退出 4。原始 source run、模型账本和目标 Docker 工具边界不变。
 
 ## 验证边界
 

@@ -7,6 +7,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Literal
 
+from coding_harness.contracts.apply_operation import ApplyOperation
 from coding_harness.contracts.apply_recovery import WindowsObservedFile
 from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.rollback import (
@@ -45,13 +46,14 @@ class RollbackOperations:
         self.store, self.clock = store, clock
 
     def prepare(self, plan: RollbackPlanType, *, ttl_seconds: int = 900) -> RollbackOperationView:
-        plan = (
-            RollbackContinuationPlan.model_validate_json(plan.model_dump_json())
-            if isinstance(plan, RollbackContinuationPlan)
-            else RollbackPlan.model_validate_json(plan.model_dump_json())
-        )
-        if len(plan.model_dump_json().encode()) > 1024 * 1024:
+        encoded = plan.model_dump_json()
+        if len(encoded.encode()) > 1024 * 1024:
             raise RollbackRejected("ROLLBACK_PLAN_SIZE_LIMIT")
+        plan = (
+            RollbackContinuationPlan.model_validate_json(encoded)
+            if isinstance(plan, RollbackContinuationPlan)
+            else RollbackPlan.model_validate_json(encoded)
+        )
         with self.store.transaction():
             source, journal, control_hash = ApplyOperations(self.store).evidence(
                 plan.source.operation_id
@@ -186,38 +188,36 @@ class RollbackOperations:
             source, _, source_hash = ApplyOperations(self.store).evidence(
                 operation.plan.source.operation_id
             )
-            matches = (
-                source == operation.plan.source
-                and source_hash == operation.plan.source_review.control_evidence_hash
-            )
-            hashes = {"rollback": own_hash, "source": source_hash}
-            if isinstance(operation.plan, RollbackContinuationPlan):
-                predecessor = self.record(operation.plan.review.rollback_id)
-                if not isinstance(predecessor.plan, RollbackPlan):
-                    raise RollbackRejected("ROLLBACK_CONTINUATION_CHAIN_UNSUPPORTED")
-                parent, _, parent_hash, parent_matches = self.recovery_evidence(
-                    operation.plan.review.rollback_id
+            digest, matches = self._recovery_digest(operation, own_hash, source, source_hash)
+            return operation, journal, digest, matches
+
+    def _recovery_digest(
+        self, operation: RollbackOperation, own_hash: str, source: ApplyOperation, source_hash: str
+    ) -> tuple[str, bool]:
+        plan = operation.plan
+        matches = source == plan.source and source_hash == plan.source_review.control_evidence_hash
+        hashes = {"rollback": own_hash, "source": source_hash}
+        if isinstance(plan, RollbackContinuationPlan):
+            parent, _, parent_hash = self.evidence(plan.review.rollback_id)
+            # Each bound parent contains more pending changes than its child.
+            if parent.plan == plan.parent_plan:
+                parent_hash, ancestors_match = self._recovery_digest(
+                    parent, parent_hash, source, source_hash
                 )
                 matches = (
-                    matches
-                    and parent_matches
-                    and self._parent_matches(operation.plan, parent, parent_hash)
+                    matches and ancestors_match and self._parent_matches(plan, parent, parent_hash)
                 )
-                hashes["predecessor"] = parent_hash
-            return (
-                operation,
-                journal,
-                content_hash(json.dumps(hashes, sort_keys=True, separators=(",", ":"))),
-                matches,
-            )
+            else:
+                matches = False
+            hashes["predecessor"] = parent_hash
+        return content_hash(json.dumps(hashes, sort_keys=True, separators=(",", ":"))), matches
 
     @staticmethod
     def _parent_matches(
         plan: RollbackContinuationPlan, parent: RollbackOperation, digest: str
     ) -> bool:
         return (
-            isinstance(parent.plan, RollbackPlan)
-            and parent.plan == plan.parent_plan
+            parent.plan == plan.parent_plan
             and parent.identity_hash == plan.review.rollback_identity_hash
             and parent.status == plan.review.operation_status
             and parent.files_written == plan.review.recorded_files_written
@@ -225,8 +225,6 @@ class RollbackOperations:
         )
 
     def _continuation_unchanged(self, plan: RollbackContinuationPlan) -> None:
-        if not isinstance(self.record(plan.review.rollback_id).plan, RollbackPlan):
-            raise RollbackRejected("ROLLBACK_CONTINUATION_CHAIN_UNSUPPORTED")
         parent, journal, digest, matches = self.recovery_evidence(plan.review.rollback_id)
         if not matches or not self._parent_matches(plan, parent, digest):
             raise RollbackRejected("ROLLBACK_CONTINUATION_PARENT_CHANGED")
