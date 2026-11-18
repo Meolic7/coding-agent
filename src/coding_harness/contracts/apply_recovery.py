@@ -1,6 +1,7 @@
 """Read-only evidence for explicit host apply recovery; never grants restoration authority."""
 
 from datetime import datetime
+from enum import StrEnum
 from typing import Literal
 
 from pydantic import Field, model_validator
@@ -76,3 +77,65 @@ class ApplyRecoveryReview(Contract):
     @property
     def observation_hash(self) -> str:
         return content_hash(self.model_dump_json())
+
+    @property
+    def decision_evidence_hash(self) -> str:
+        return content_hash(self.model_dump_json(exclude={"observed_at"}))
+
+    @property
+    def pending_decision(self) -> ApplyRecoveryEntry | None:
+        if self.operation_status == "APPLY_INCOMPLETE":
+            return next((entry for entry in self.entries if entry.journal_state == "INTENT"), None)
+        return None
+
+
+class ApplyRecoveryChoice(StrEnum):
+    ACCEPT_RESULT = "accept-result"
+    ACCEPT_BASELINE = "accept-baseline"
+
+
+def recovery_choice(
+    entry: ApplyRecoveryEntry, baseline_hash: str | None
+) -> ApplyRecoveryChoice | None:
+    if entry.journal_state != "INTENT" or entry.parent_matches_journal is not True:
+        return None
+    if (
+        entry.current_state == "RESULT"
+        and entry.retained_state == ("BASELINE" if baseline_hash is not None else "MISSING")
+        and entry.retained is not None
+        and entry.retained.content_hash == baseline_hash
+    ):
+        return ApplyRecoveryChoice.ACCEPT_RESULT
+    if entry.current_state in {"BASELINE", "BASELINE_AND_RESULT"} and entry.retained_state in {
+        "NOT_REFERENCED",
+        "MISSING",
+        "CANDIDATE",
+    }:
+        return ApplyRecoveryChoice.ACCEPT_BASELINE
+    return None
+
+
+class ApplyRecoveryDecision(Contract):
+    schema_version: Literal["apply-recovery-decision-v1"] = "apply-recovery-decision-v1"
+    decision_id: str = Field(pattern=r"^apply_recovery_[a-f0-9]{32}$")
+    operation_id: str = Field(pattern=r"^apply_[a-f0-9]{32}$")
+    operation_identity_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    source_run_id: str = Field(pattern=r"^run_[a-f0-9]{32}$")
+    control_evidence_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    decision_evidence_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    project_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    project_identity_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    baseline_hash: str | None = Field(pattern=r"^[a-f0-9]{64}$")
+    entry: ApplyRecoveryEntry
+    choice: ApplyRecoveryChoice
+    recorded_at: datetime
+    status: Literal["DECISION_RECORDED"] = "DECISION_RECORDED"
+    actor: Literal["local_user"] = "local_user"
+    files_written: Literal[0] = 0
+    restore_authorized: Literal[False] = False
+
+    @model_validator(mode="after")
+    def coherent_choice(self) -> "ApplyRecoveryDecision":
+        if recovery_choice(self.entry, self.baseline_hash) != self.choice:
+            raise ValueError("APPLY_RECOVERY_CHOICE_NOT_SUPPORTED_BY_OBSERVATION")
+        return self

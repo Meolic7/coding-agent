@@ -201,7 +201,29 @@ observation_hash 仅标识本次观察，不能用作写入批准，未来恢复
 固定可信 -I 子进程限时 30 秒、输出上限 1 MiB、最多 100 项；不执行项目代码、初始化
 native 写入或访问 Docker。退出 0 为观察完成且未发现上述偏离，6 为未完成/未知/偏离或
 核对失败，4 为平台不支持，2 为缺失/无效 ID；中断回收进程并退出 130。所有结果
-files_written=0、restore_authorized=false；实际回滚需另行准备并批准，未决恢复与清理待实现。
+files_written=0、restore_authorized=false。实际回滚需另行准备并批准。
+
+## 登记未决回写的观察决定
+
+```sh
+harness --state-dir /CONTROL review-apply-recovery APPLY_OPERATION_ID --project /ORIGINAL/PROJECT --json
+harness --state-dir /CONTROL record-apply-recovery APPLY_OPERATION_ID --project /ORIGINAL/PROJECT \
+  --decision-evidence-hash DECISION_EVIDENCE_HASH --choice accept-result --json
+harness --state-dir /CONTROL inspect-apply-recovery-decision APPLY_OPERATION_ID --json
+```
+
+从恢复报告读取 `decision_evidence_hash`。它绑定完整观察、文件版本与控制证据，时间戳独立于此 hash。
+操作须已终结为 `APPLY_INCOMPLETE`，有未决 `INTENT` 并匹配原父目录身份。`accept-result`
+用于当前目标匹配计划结果且原件仍按预期保留的情况。新建文件预期原件不存在。
+`accept-baseline` 用于目标仍匹配基线，且保留槽为空、未引用或仅含已知候选暂存。暂存件继续保留。
+
+固定可信进程在与回写相同的项目锁下重做观察，SQLite 事务再核对原证据，记录独立的
+`apply.recovery_decided` 来源事件。记录绑定用户选择、项目和原生版本。它表达用户接受的观察，
+原 `INTENT`、`APPLY_INCOMPLETE`、未知计数和审批照旧保留。项目文件写入数为 0，执行恢复仍需独立授权。
+
+相同证据和决定重复提交时返回同一记录，另一选择或证据会被拒绝。`inspect-apply-recovery-decision`
+直接查询来源审计，未登记时报告 `NO_DECISION_RECORDED`，无需打开项目。工作进程中断时可用此入口核对
+事务是否已提交。登记退出 0，参数或缺失操作退出 2，平台不支持退出 4，版本或控制冲突退出 6。
 
 ## 准备独立回滚方案
 

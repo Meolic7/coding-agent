@@ -20,6 +20,7 @@ from coding_harness.applying.execute import apply_in_worker
 from coding_harness.applying.prepare import prepare_apply
 from coding_harness.applying.project import ApplyReviewRejected
 from coding_harness.applying.recovery import ApplyRecoveryRejected, recovery_review_in_worker
+from coding_harness.applying.recovery_decision import read_decision, recovery_decision_in_worker
 from coding_harness.applying.review import review_in_worker
 from coding_harness.applying.rollback import prepare_rollback, prepare_rollback_continuation
 from coding_harness.applying.rollback_cancel import cancel_rollback
@@ -43,6 +44,7 @@ from coding_harness.bootstrap import (
     validate_run_preflight,
 )
 from coding_harness.config import Config, load_config
+from coding_harness.contracts.apply_recovery import ApplyRecoveryChoice
 from coding_harness.contracts.checkpoint import (
     CheckpointRejected,
     CheckpointRestart,
@@ -95,6 +97,7 @@ from coding_harness.runtime.run_setup import SetupRejected, load_setup
 from coding_harness.runtime.trace_export import read_otlp_trace
 from coding_harness.runtime.workspaces import WorkspaceError
 from coding_harness.state.apply import ApplyOperationRejected, ApplyOperations
+from coding_harness.state.apply_recovery import ApplyRecoveryDecisionRejected
 from coding_harness.state.checkpoints import Checkpoints
 from coding_harness.state.locks import run_lock
 from coding_harness.state.recovered_runs import RecoveredRunRejected, RecoveredRuns
@@ -2138,7 +2141,11 @@ def review_apply_recovery(
     try:
         review = asyncio.run(recovery_review_in_worker(settings.state_dir, operation_id, project))
         output(
-            {"review": review.model_dump(mode="json"), "observation_hash": review.observation_hash},
+            {
+                "review": review.model_dump(mode="json"),
+                "observation_hash": review.observation_hash,
+                "decision_evidence_hash": review.decision_evidence_hash,
+            },
             as_json=as_json,
         )
         if review.status == "REQUIRES_ATTENTION":
@@ -2156,6 +2163,88 @@ def review_apply_recovery(
     except KeyboardInterrupt:
         output({"status": "APPLY_RECOVERY_REVIEW_INTERRUPTED", "files_written": 0}, as_json=as_json)
         raise typer.Exit(130) from None
+
+
+@app.command(name="record-apply-recovery")
+def record_apply_recovery(
+    ctx: typer.Context,
+    operation_id: str,
+    project: Annotated[Path, typer.Option(help="Original project directory.")],
+    evidence_hash: Annotated[
+        str, typer.Option("--decision-evidence-hash", help="Hash from review-apply-recovery.")
+    ],
+    choice: Annotated[ApplyRecoveryChoice, typer.Option(help="Accept the observed file state.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Record a local decision about an interrupted apply without dispatching file changes."""
+    state = options(ctx).state_dir
+    try:
+        if not (state / "state.sqlite3").is_file():
+            raise ApplyRecoveryDecisionRejected("APPLY_OPERATION_NOT_FOUND")
+        decision = asyncio.run(
+            recovery_decision_in_worker(state, operation_id, project, evidence_hash, choice)
+        )
+        output(decision.model_dump(mode="json"), as_json=as_json)
+    except ApplyRecoveryDecisionRejected as exc:
+        code = str(exc)
+        output({"status": "APPLY_RECOVERY_DECISION_REJECTED", "error_code": code}, as_json=as_json)
+        raise typer.Exit(
+            2
+            if code
+            in {
+                "APPLY_OPERATION_NOT_FOUND",
+                "APPLY_OPERATION_ID_INVALID",
+                "APPLY_RECOVERY_DECISION_HASH_INVALID",
+            }
+            else 4
+            if code.endswith("UNSUPPORTED")
+            else 6
+        ) from None
+    except KeyboardInterrupt:
+        output(
+            {
+                "status": "APPLY_RECOVERY_DECISION_INTERRUPTED",
+                "decision_may_be_recorded": True,
+                "files_written": 0,
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(130) from None
+
+
+@app.command(name="inspect-apply-recovery-decision")
+def inspect_apply_recovery_decision(
+    ctx: typer.Context,
+    operation_id: str,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Read an apply recovery decision from the audit stream without opening the project."""
+    try:
+        decision = read_decision(options(ctx).state_dir, operation_id)
+        output(
+            decision.model_dump(mode="json")
+            if decision is not None
+            else {"status": "NO_DECISION_RECORDED", "operation_id": operation_id},
+            as_json=as_json,
+        )
+    except KeyError:
+        output(
+            {"status": "INVALID_INPUT", "error_code": "APPLY_OPERATION_NOT_FOUND"}, as_json=as_json
+        )
+        raise typer.Exit(2) from None
+    except (ApplyRecoveryDecisionRejected, ApplyOperationRejected, ApprovalRejected) as exc:
+        code = str(exc)
+        output({"status": "APPLY_RECOVERY_DECISION_REJECTED", "error_code": code}, as_json=as_json)
+        raise typer.Exit(2 if code == "APPLY_OPERATION_ID_INVALID" else 6) from None
+    except (OSError, sqlite3.Error, ValueError):
+        output(
+            {
+                "status": "APPLY_RECOVERY_DECISION_REJECTED",
+                "error_code": "CONTROL_STATE_UNAVAILABLE",
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
 
 
 @app.command(name="cancel-apply")
