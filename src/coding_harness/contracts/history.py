@@ -12,7 +12,9 @@ def history_hash(messages: list[Message]) -> str:
     )
 
 
-def _groups(messages: list[Message], run_id: str) -> tuple[list[list[Message]], list[ToolCall]]:
+def partition_history(
+    messages: list[Message], run_id: str
+) -> tuple[list[list[Message]], list[ToolCall]]:
     if not messages or messages[0].role != "user":
         raise ExecutionUncertain("CONTEXT_TASK_MISSING")
     groups: list[list[Message]] = []
@@ -64,14 +66,14 @@ def _groups(messages: list[Message], run_id: str) -> tuple[list[list[Message]], 
 
 
 def message_groups(messages: list[Message], run_id: str) -> list[list[Message]]:
-    groups, pending = _groups(messages, run_id)
+    groups, pending = partition_history(messages, run_id)
     if pending:
         raise ExecutionUncertain("CONTEXT_HISTORY_UNRESOLVED")
     return groups
 
 
 def pending_tool_calls(messages: list[Message], run_id: str) -> tuple[str, list[ToolCall]]:
-    groups, pending = _groups(messages, run_id)
+    groups, pending = partition_history(messages, run_id)
     if not pending:
         raise ExecutionUncertain("APPROVAL_PENDING_BATCH_MISSING")
     return groups[-1][0].message_id, pending

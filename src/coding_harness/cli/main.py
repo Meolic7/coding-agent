@@ -37,6 +37,7 @@ from coding_harness.bootstrap import (
     build_demo,
     build_docker_run,
     build_live_run,
+    build_recovered_continuation,
     build_recovery,
     prepare_live_model,
     validate_run_preflight,
@@ -90,6 +91,7 @@ from coding_harness.runtime.run_setup import SetupRejected, load_setup
 from coding_harness.state.apply import ApplyOperationRejected, ApplyOperations
 from coding_harness.state.checkpoints import Checkpoints
 from coding_harness.state.locks import run_lock
+from coding_harness.state.recovered_runs import RecoveredRunRejected, RecoveredRuns
 from coding_harness.state.rollback import RollbackOperations, RollbackRejected
 from coding_harness.state.sqlite import SQLiteStore
 from coding_harness.state.trials import RegistryRejected, TrialRegistry
@@ -1231,6 +1233,89 @@ def approve(
     finally:
         if store is not None:
             store.close()
+
+
+@app.command(name="continue-recovered")
+def continue_recovered_command(
+    ctx: typer.Context,
+    run_id: str,
+    expected_observation_hash: Annotated[
+        str, typer.Option("--observation-hash", help="Exact observation_hash returned by resume.")
+    ],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Continue the saved script after a reconciled and fully accounted tool boundary."""
+    settings = options(ctx)
+    database = settings.state_dir / "state.sqlite3"
+    try:
+        if (
+            re.fullmatch(r"run_[a-f0-9]{32}", run_id) is None
+            or re.fullmatch(r"[a-f0-9]{64}", expected_observation_hash) is None
+        ):
+            raise RecoveredRunRejected("RECOVERY_CONTINUATION_INPUT_INVALID")
+        if not database.is_file():
+            raise KeyError(run_id)
+        with closing(SQLiteStore.read_only(database)) as reader:
+            setup = load_setup(reader, settings.state_dir, run_id)
+            if setup.provider != "scripted":
+                raise RecoveredRunRejected("RECOVERY_SCRIPTED_RUN_REQUIRED")
+            plan = RecoveredRuns(reader).inspect(run_id, expected_observation_hash)
+        if settings.config_path is not None and settings.config() != setup.config:
+            raise SetupRejected("CONTINUATION_CONFIGURATION_OVERRIDE")
+        effective_config = setup.config.model_copy(
+            update={"sandbox": setup.config.sandbox.model_copy(update={"image": setup.image_id})}
+        )
+        report = _checkpoint_docker(effective_config, as_json)
+        sink = (
+            (lambda _: None) if as_json else lambda value: console.print(safe_text(value), end="")
+        )
+        with closing(SQLiteStore(database)) as store:
+            application, _, workspace = build_recovered_continuation(
+                settings.state_dir, setup, plan, sink, store, report
+            )
+            summary = asyncio.run(application.continue_recovered(run_id))
+            artifacts = {}
+            if any(event.kind == "workspace.exported" for event in store.events(run_id)):
+                artifacts = {
+                    "changes": str(workspace.root / "changes" / "changes.json"),
+                    "patch": str(workspace.root / "changes" / "changes.patch"),
+                }
+            output({**summary.model_dump(mode="json"), "artifacts": artifacts}, as_json=as_json)
+        raise typer.Exit(_EXIT.get(summary.run.status, 6))
+    except KeyboardInterrupt:
+        interrupted_controller(as_json, run_id)
+    except SandboxUnavailable as exc:
+        output({"status": "BLOCKED_ENVIRONMENT", "error_code": str(exc)}, as_json=as_json)
+        raise typer.Exit(4) from None
+    except (RecoveredRunRejected, SetupRejected, KeyError) as exc:
+        code = "RUN_NOT_FOUND" if isinstance(exc, KeyError) else str(exc)
+        exhausted = code == "RECOVERY_BUDGET_EXHAUSTED"
+        output(
+            {
+                "status": "BUDGET_EXCEEDED" if exhausted else "INVALID_CONTINUATION",
+                "error_code": code,
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(5 if exhausted else 2) from None
+    except (
+        HarnessError,
+        ExecutionUncertain,
+        Timeout,
+        TimeoutError,
+        sqlite3.Error,
+        OSError,
+        ValueError,
+    ):
+        output(
+            {
+                "status": "CONTINUATION_BLOCKED",
+                "run_id": run_id,
+                "error_code": "RECOVERY_CONTINUATION_CONTROL_UNAVAILABLE",
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
 
 
 @app.command()

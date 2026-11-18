@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 
 from coding_harness.contracts.types import (
     Event,
@@ -27,6 +28,13 @@ class ObservationUnavailable(Exception):
 
 class OwnershipMismatch(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class WorkspaceInventory:
+    volume_hash: str
+    inventory_hash: str
+    attached: tuple[ExecutionIdentity, ...]
 
 
 class DockerReconciler:
@@ -199,7 +207,7 @@ class DockerReconciler:
         report: RecoveryReport,
         previous_helpers: set[str],
         helper: ExecutionIdentity | None = None,
-    ) -> str:
+    ) -> WorkspaceInventory:
         """Confirm the owned local volume and every currently attached container are settled."""
         run_id = report.run_id
         name = f"harness-{run_id}"
@@ -251,6 +259,7 @@ class DockerReconciler:
             ids.remove(helper.execution_id)
 
         states: list[tuple[str, dict[str, object]]] = []
+        identities = []
         for container in ids:
             observation = known.get(container)
             if observation is None or observation.identity is None:
@@ -260,6 +269,7 @@ class DockerReconciler:
             if found is None:
                 raise ObservationUnavailable
             _, state = found
+            identities.append(identity)
             if (
                 identity.attempt_id in previous_helpers
                 and state.get("Status") == "created"
@@ -276,7 +286,12 @@ class DockerReconciler:
             ):
                 raise ObservationUnavailable
             states.append((container, state))
-        return content_hash(json.dumps([name, created_at, labels, states], sort_keys=True))
+        volume = [name, created_at, labels]
+        return WorkspaceInventory(
+            volume_hash=content_hash(json.dumps(volume, sort_keys=True)),
+            inventory_hash=content_hash(json.dumps([*volume, states], sort_keys=True)),
+            attached=tuple(identities),
+        )
 
     async def reconcile(
         self, run: Run, attempts: list[ToolAttempt], events: list[Event]

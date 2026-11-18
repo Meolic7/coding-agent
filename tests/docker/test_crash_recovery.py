@@ -8,7 +8,7 @@ from contextlib import closing
 
 import pytest
 
-from coding_harness.bootstrap import _tool, build_checkpoint_run
+from coding_harness.bootstrap import _tool, build_checkpoint_run, build_recovered_continuation
 from coding_harness.config import Config
 from coding_harness.contracts.recovery import observation_hash
 from coding_harness.contracts.types import (
@@ -27,8 +27,10 @@ from coding_harness.runtime.docker_runner import DockerRunner
 from coding_harness.runtime.docker_workspace import DockerWorkspace
 from coding_harness.runtime.recovered_workspace import capture_workspace
 from coding_harness.runtime.result_capture import DockerResultCapture
+from coding_harness.runtime.run_setup import load_setup
 from coding_harness.state.artifacts import LocalArtifacts
 from coding_harness.state.locks import run_lock
+from coding_harness.state.recovered_runs import RecoveredRuns
 from coding_harness.state.sqlite import SQLiteStore
 
 pytestmark = pytest.mark.docker
@@ -38,6 +40,7 @@ import asyncio, os, sys
 from pathlib import Path
 from coding_harness.bootstrap import _tool, build_docker_run
 from coding_harness.config import Config
+from coding_harness.contracts.types import StopReason, TextDelta, TurnCompleted
 from coding_harness.models.scripts import ScriptDefinition
 from coding_harness.runtime.doctor import docker_report
 from coding_harness.state.sqlite import SQLiteStore
@@ -45,7 +48,7 @@ root, project, image = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 window = sys.argv[4] if len(sys.argv) > 4 else 'result'
 config = Config.model_validate({'sandbox':{'image':image}})
 store = SQLiteStore(root/'state.sqlite3')
-payload = "with open('marker.txt','a') as stream: stream.write('M')"
+payload = "with open('marker.txt','a') as stream: stream.write('M'); print('MARKER_WRITTEN')"
 if window == 'active':
     payload = (
         "import time\nwith open('marker.txt','a') as stream:\n"
@@ -54,16 +57,31 @@ if window == 'active':
         "        if index == 0: print('MARKER_WRITTEN', flush=True)\n"
         "        time.sleep(0.2)\n"
     )
-script = ScriptDefinition(turns=[_tool('run_command', {'argv':[
+append = _tool('run_command', {'argv':[
     'python','-c', payload
-]})])
+]})
+turns = [append]
+if window == 'continue':
+    readback = _tool('read_file', {'path':'marker.txt'})
+    turns = [
+        [
+            *append[:-1],
+            *[event.model_copy(update={'index':1}) for event in readback[:-1]],
+            append[-1],
+        ],
+        [
+            TextDelta(text='Finished with the existing marker.'),
+            TurnCompleted(stop_reason=StopReason.END),
+        ],
+    ]
+script = ScriptDefinition(turns=turns)
 application, run, workspace = build_docker_run(
     root, config, script, project, 'REC01 append marker', lambda _:None,
     store, docker_report(config.sandbox),
 )
 def crash(*args):
     os._exit(91)
-if window == 'result':
+if window in {'result','continue'}:
     store.finish_attempt = crash
 elif window == 'create':
     store.start_attempt = crash
@@ -155,7 +173,7 @@ async def test_reconcile_container_creation_or_live_writer(docker_environment, t
                 store,
                 DockerReconciler(client),
                 lambda key: run_lock(root / "locks", key),
-                DockerResultCapture(root / "runs"),
+                DockerResultCapture(root / "runs", artifact_root=root),
             )
             report = await coordinator.reconcile(run_id, recover_results=True)
             observed = next(o for o in report.observations if o.attempt_id == original.attempt_id)
@@ -180,7 +198,7 @@ async def test_reconcile_container_creation_or_live_writer(docker_environment, t
         await cleanup_owned(root, config, preflight)
 
 
-@pytest.mark.parametrize("recovery_action", ["baseline", "result", "workspace"])
+@pytest.mark.parametrize("recovery_action", ["baseline", "result", "workspace", "same_run"])
 async def test_container_marker_is_not_repeated_after_controller_crashes_before_commit(
     docker_environment, tmp_path, recovery_action
 ):
@@ -195,6 +213,7 @@ async def test_container_marker_is_not_repeated_after_controller_crashes_before_
         str(root),
         str(env["project"]),
         config.image,
+        "continue" if recovery_action == "same_run" else "result",
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -216,7 +235,7 @@ async def test_container_marker_is_not_repeated_after_controller_crashes_before_
                 store,
                 DockerReconciler(DockerCLI()),
                 lambda identity: run_lock(root / "locks", identity),
-                DockerResultCapture(root / "runs"),
+                DockerResultCapture(root / "runs", artifact_root=root),
             )
             for _ in range(2):
                 report = await coordinator.reconcile(run_id)
@@ -224,6 +243,32 @@ async def test_container_marker_is_not_repeated_after_controller_crashes_before_
                 assert store.read_run(run_id).status == RunStatus.RECOVERY_REQUIRED
                 assert store.attempts(run_id)[0].status == "UNKNOWN"
                 assert store.attempts(run_id)[0].result is None
+
+            if recovery_action == "same_run":
+                await coordinator.reconcile(run_id, recover_results=True)
+                observed = next(
+                    e for e in reversed(store.events(run_id)) if e.kind == "recovery.observed"
+                )
+                plan = RecoveredRuns(store).inspect(run_id, observation_hash(observed))
+                setup = load_setup(store, root, run_id)
+                application, _, workspace = build_recovered_continuation(
+                    root, setup, plan, lambda _: None, store, preflight
+                )
+                summary = await application.continue_recovered(run_id)
+                assert summary.run.run_id == run_id and summary.run.status == RunStatus.COMPLETED
+                assert summary.run.final_output == "Finished with the existing marker."
+                append_result, read_result = [attempt.result for attempt in summary.attempts]
+                assert append_result.stdout_preview == "MARKER_WRITTEN\n"
+                assert read_result.data["content"] == "M"
+                changes = json.loads((workspace.root / "changes" / "changes.json").read_bytes())
+                marker = next(
+                    change for change in changes["changes"] if change["path"] == "marker.txt"
+                )
+                assert (
+                    workspace.root / "changes" / "blobs" / marker["new_hash"]
+                ).read_bytes() == b"M"
+                assert not (env["project"] / "marker.txt").exists()
+                return
             observed = next(
                 e for e in reversed(store.events(run_id)) if e.kind == "recovery.observed"
             )
@@ -246,8 +291,9 @@ async def test_container_marker_is_not_repeated_after_controller_crashes_before_
 
             if recovery_action == "result":
                 identity = store.attempts(run_id)[0].execution_identity
-                captured = DockerResultCapture(root / "runs").read(identity)
+                captured = DockerResultCapture(root / "runs", artifact_root=root).read(identity)
                 assert captured is not None and captured.result.exit_code == 0
+                assert captured.result.stdout_preview == "MARKER_WRITTEN\n"
                 client = DockerCLI()
                 inspect = ["inspect", "--format", "{{json .State}}", identity.execution_id]
                 before = await client.call(inspect)

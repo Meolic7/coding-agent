@@ -9,7 +9,7 @@ from coding_harness.contracts.errors import (
     ToolApprovalRequired,
     model_failure_usage,
 )
-from coding_harness.contracts.history import pending_tool_calls
+from coding_harness.contracts.history import partition_history, pending_tool_calls
 from coding_harness.contracts.interfaces import (
     ContextManager,
     ModelBudget,
@@ -48,7 +48,13 @@ class AgentLoop:
         self.finalizer = finalizer
         self.model_budget = model_budget
 
-    async def execute(self, run_id: str, *, approval_continuation: bool = False) -> Run:
+    async def execute(
+        self,
+        run_id: str,
+        *,
+        approval_continuation: bool = False,
+        recovery_continuation: bool = False,
+    ) -> Run:
         run = self.store.read_run(run_id)
         if run.status != RunStatus.RUNNING:
             raise ValueError("AgentLoop requires an active run controller")
@@ -68,6 +74,8 @@ class AgentLoop:
         try:
             if approval_continuation:
                 _, pending = pending_tool_calls(self.store.messages(run_id), run_id)
+            elif recovery_continuation:
+                _, pending = partition_history(self.store.messages(run_id), run_id)
             remaining = run.budget.max_active_seconds - base_elapsed
             if remaining <= 0:
                 raise self._budget("ACTIVE_TIME_BUDGET")

@@ -122,7 +122,12 @@ async def capture_workspace(
             raise CheckpointRejected("RECOVERY_WORKSPACE_CAPTURE_FAILED") from None
 
         source = operations.save_capture(
-            WorkspaceCapture(baseline=base, snapshot=receipt, helper=identity, inventory_hash=after)
+            WorkspaceCapture(
+                baseline=base,
+                snapshot=receipt,
+                helper=identity,
+                inventory_hash=after.inventory_hash,
+            )
         )
         return RecoveryCheckpoint(
             source=source,

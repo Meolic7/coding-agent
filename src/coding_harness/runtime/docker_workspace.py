@@ -13,6 +13,8 @@ from coding_harness.contracts.interfaces import StateStore
 from coding_harness.contracts.types import (
     ErrorInfo,
     ExecutionRequest,
+    RecoveryReport,
+    Run,
     RunCancellation,
     RunStatus,
     content_hash,
@@ -20,6 +22,11 @@ from coding_harness.contracts.types import (
 )
 from coding_harness.contracts.workspace import WorkspaceFingerprint
 from coding_harness.runtime.docker_plan import create_plan
+from coding_harness.runtime.docker_recovery import (
+    DockerReconciler,
+    ObservationUnavailable,
+    OwnershipMismatch,
+)
 from coding_harness.runtime.docker_runner import DockerRunner
 from coding_harness.runtime.run_setup import SetupRejected, validate_snapshot
 from coding_harness.runtime.workspace_jobs import checkpoint_directory, checkpoint_snapshot, run_job
@@ -181,17 +188,64 @@ class DockerWorkspace:
         """Attach only to a paused run's existing volume; never create or import anything."""
         self.cancel_checkpoint()
         run = self.store.read_run(self.runner.run_id)
-        if (
-            self.ready
-            or run.status != RunStatus.WAITING_APPROVAL
-            or run.purpose != "agent"
-            or run.execution_mode != "docker"
-            or run.approval_checkpoint is None
-        ):
+        if run.status != RunStatus.WAITING_APPROVAL or run.approval_checkpoint is None:
             raise SetupRejected("WORKSPACE_NOT_PAUSED")
-        create_plan(self.runner.config, self.runner.report, run.run_id, new_id("attempt"), ["true"])
         if self.runner.report.workspace_fingerprint_version != "1":
             raise SetupRejected("WORKSPACE_FINGERPRINT_REQUIRED")
+        await self._validate_reopen(run)
+        await self._fingerprint_quiescent()
+        self._reopened()
+
+    async def reopen_recovered(
+        self, report: RecoveryReport, postcheck_attempt_id: str | None
+    ) -> str:
+        """Adopt a settled volume and finish cleanup for durably recorded tool results."""
+        run = self.store.read_run(self.runner.run_id)
+        if run.status != RunStatus.RECOVERY_REQUIRED or report.run_id != run.run_id:
+            raise SetupRejected("WORKSPACE_NOT_RECOVERED")
+        await self._validate_reopen(run)
+        reconciler = DockerReconciler(self.runner.client)
+        try:
+            before = await reconciler.workspace_inventory(report, set())
+            committed = [
+                attempt.execution_identity
+                for attempt in self.store.attempts(run.run_id)
+                if attempt.result is not None and attempt.status in {"SUCCEEDED", "FAILED"}
+            ]
+            if any(identity not in committed for identity in before.attached):
+                raise ExecutionUncertain("Task volume has attached execution without a result")
+            for identity in before.attached:
+                self.cancel_checkpoint()
+                payload: dict[str, object] = {"identity": identity.model_dump(mode="json")}
+                self.store.event(run.run_id, "workspace.recovery_remove_intent", payload)
+                removed = await self.runner.client.call(["rm", identity.execution_id], limit=4096)
+                if removed.returncode or removed.truncated:
+                    raise ExecutionUncertain("Committed execution removal could not be confirmed")
+                self.store.event(run.run_id, "workspace.recovery_removed_execution", payload)
+            await self._verify_recovered_inventory(reconciler, report, before.volume_hash)
+            await self._fingerprint_quiescent()
+            self._reopened()
+            if postcheck_attempt_id is not None:
+                await self.check(run.run_id, postcheck_attempt_id, "after")
+                await self._verify_recovered_inventory(reconciler, report, before.volume_hash)
+            return before.volume_hash
+        except (ObservationUnavailable, OwnershipMismatch) as exc:
+            raise ExecutionUncertain(
+                "Recovered workspace inventory could not be confirmed"
+            ) from exc
+
+    async def _verify_recovered_inventory(
+        self, reconciler: DockerReconciler, report: RecoveryReport, volume_hash: str
+    ) -> None:
+        current = await reconciler.workspace_inventory(report, set())
+        if current.attached or current.volume_hash != volume_hash:
+            raise ExecutionUncertain("Recovered workspace changed before continuation")
+
+    async def _validate_reopen(self, run: Run) -> None:
+        self.cancel_checkpoint()
+        if self.ready or run.purpose != "agent" or run.execution_mode != "docker":
+            raise SetupRejected("WORKSPACE_REOPEN_SCOPE_INVALID")
+        create_plan(self.runner.config, self.runner.report, run.run_id, new_id("attempt"), ["true"])
         events = self.store.events(run.run_id)
         prepared = [event for event in events if event.kind == "workspace.prepared"]
         if (
@@ -212,10 +266,11 @@ class DockerWorkspace:
             prepared[0].payload.get("manifest_hash"),
         )
         self.cancel_checkpoint()
-        await self._fingerprint_quiescent()
+
+    def _reopened(self) -> None:
         self.cancel_checkpoint()
         self.store.event(
-            run.run_id,
+            self.runner.run_id,
             "workspace.reopened",
             {"volume_name": self.volume_name, "image_id": self.runner.report.image_id},
         )

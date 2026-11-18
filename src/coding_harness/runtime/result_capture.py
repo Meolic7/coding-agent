@@ -13,8 +13,9 @@ _MAX_RECEIPT = 128 * 1024
 
 
 class DockerResultCapture:
-    def __init__(self, runs: Path) -> None:
+    def __init__(self, runs: Path, *, artifact_root: Path | None = None) -> None:
         self.runs = runs
+        self.artifact_root = artifact_root if artifact_root is not None else runs
 
     def _location(self, identity: ExecutionIdentity) -> tuple[EvaluationDirectory, str]:
         if (
@@ -61,16 +62,19 @@ class DockerResultCapture:
                 receipt = CapturedResult.model_validate(parse_control_json(data))
                 if receipt.identity != identity or data != receipt.model_dump_json().encode():
                     return None
-                refs = receipt.result.artifact_refs
-                if len(refs) > 2 or len(refs) != len(set(refs)):
-                    return None
+            refs = receipt.result.artifact_refs
+            if len(refs) > 2 or len(refs) != len(set(refs)):
+                return None
+            if not refs:
+                return receipt
+            with EvaluationDirectory(
+                self.artifact_root / identity.run_id / "artifacts"
+            ) as artifacts:
                 for ref in refs:
                     if re.fullmatch(r"artifact_[a-f0-9]{32}", ref) is None:
                         return None
-                    metadata = parse_control_json(
-                        directory.read_relative(f"artifacts/{ref}.json", 1024)
-                    )
-                    artifact = directory.read_relative(f"artifacts/{ref}", 1024 * 1024)
+                    metadata = parse_control_json(artifacts.read_relative(f"{ref}.json", 1024))
+                    artifact = artifacts.read_relative(ref, 1024 * 1024)
                     if not isinstance(metadata, dict) or (
                         metadata.get("run_id") != identity.run_id
                         or metadata.get("artifact_id") != ref

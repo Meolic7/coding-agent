@@ -30,6 +30,8 @@ from coding_harness.contracts.types import (
 )
 from coding_harness.core.loop import AgentLoop
 
+type Continuation = Literal["approval", "recovery"] | None
+
 
 class Application:
     def __init__(
@@ -46,11 +48,13 @@ class Application:
         canceller: RunCanceller | None = None,
         model_budget: ModelBudget | None = None,
         approval_preparer: RunPreparer | None = None,
+        recovery_preparer: RunPreparer | None = None,
     ) -> None:
         self.store, self.lock_factory = store, lock_factory
         self.loop = AgentLoop(model, context, tools, store, sink, finalizer, model_budget)
         self.preparer = preparer
         self.approval_preparer = approval_preparer
+        self.recovery_preparer = recovery_preparer
         self.stop_handler = stop_handler
         self.canceller = canceller
         self.cancel_monitor_failed = False
@@ -88,13 +92,16 @@ class Application:
         return run
 
     async def execute(self, run_id: str) -> RunSummary:
-        return await self._execute(run_id, approval_continuation=False)
+        return await self._execute(run_id, continuation=None)
 
     async def continue_approval(self, run_id: str) -> RunSummary:
         """Explicitly continue a checked pending tool batch with the caller's trusted adapters."""
-        return await self._execute(run_id, approval_continuation=True)
+        return await self._execute(run_id, continuation="approval")
 
-    async def _execute(self, run_id: str, *, approval_continuation: bool) -> RunSummary:
+    async def continue_recovered(self, run_id: str) -> RunSummary:
+        return await self._execute(run_id, continuation="recovery")
+
+    async def _execute(self, run_id: str, *, continuation: Continuation) -> RunSummary:
         with self.lock_factory(run_id):
             initial = self.store.read_run(run_id)
             if initial.status == RunStatus.CREATED and initial.cancel_requested:
@@ -111,11 +118,16 @@ class Application:
                     )
                 )
                 return self.summary(run_id)
-            if approval_continuation:
+            if continuation == "approval":
                 if self.approval_preparer is not None:
                     async with asyncio.timeout(30):
                         await self.approval_preparer.prepare(run_id)
                 self.store.begin_approval_continuation(run_id, utc_now())
+            elif continuation == "recovery":
+                if self.recovery_preparer is None:
+                    raise ValueError("Recovery continuation requires a trusted preparer")
+                async with asyncio.timeout(60):
+                    await self.recovery_preparer.prepare(run_id)
             else:
                 self.store.transition(
                     run_id,
@@ -123,9 +135,7 @@ class Application:
                     phase="preparing" if self.preparer is not None else "model",
                 )
             self.cancel_monitor_failed = False
-            controller = asyncio.create_task(
-                self._execute_steps(run_id, approval_continuation=approval_continuation)
-            )
+            controller = asyncio.create_task(self._execute_steps(run_id, continuation=continuation))
             monitor = asyncio.create_task(self._watch_cancel(run_id, controller))
             try:
                 await controller
@@ -166,8 +176,8 @@ class Application:
                     )
         return self.summary(run_id)
 
-    async def _execute_steps(self, run_id: str, *, approval_continuation: bool = False) -> None:
-        if self.preparer is not None and not approval_continuation:
+    async def _execute_steps(self, run_id: str, *, continuation: Continuation) -> None:
+        if self.preparer is not None and continuation is None:
             try:
                 async with asyncio.timeout(120):
                     await self.preparer.prepare(run_id)
@@ -196,7 +206,11 @@ class Application:
                     ),
                 )
                 return
-        await self.loop.execute(run_id, approval_continuation=approval_continuation)
+        await self.loop.execute(
+            run_id,
+            approval_continuation=continuation == "approval",
+            recovery_continuation=continuation == "recovery",
+        )
 
     async def _watch_cancel(self, run_id: str, controller: asyncio.Task[None]) -> None:
         try:

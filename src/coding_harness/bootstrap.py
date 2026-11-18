@@ -57,6 +57,7 @@ from coding_harness.runtime.workspaces import WorkspaceError
 from coding_harness.state.artifacts import LocalArtifacts
 from coding_harness.state.checkpoints import Checkpoints
 from coding_harness.state.locks import run_lock
+from coding_harness.state.recovered_runs import RecoveredRun, RecoveredRunRejected, RecoveredRuns
 from coding_harness.state.sqlite import SQLiteStore
 from coding_harness.state.trials import RegistryRejected, TrialRegistry
 from coding_harness.testing import InMemoryRunner
@@ -258,6 +259,33 @@ class ContinuationPreparer:
         if self.setup.provider == "scripted":
             load_saved_script(self.state_dir, self.setup, self.expected_run.model_turns)
         await self.workspace.reopen()
+
+
+class RecoveredContinuationPreparer:
+    def __init__(
+        self,
+        workspace: DockerWorkspace,
+        state_dir: Path,
+        setup: RunSetup,
+        operations: RecoveredRuns,
+        plan: RecoveredRun,
+    ) -> None:
+        self.workspace, self.state_dir, self.setup = workspace, state_dir, setup
+        self.operations, self.plan = operations, plan
+
+    async def prepare(self, run_id: str) -> None:
+        if (
+            run_id != self.setup.run_id
+            or self.operations.inspect(run_id, self.plan.observation_hash) != self.plan
+        ):
+            raise RecoveredRunRejected("RECOVERY_STATE_CHANGED")
+        if load_setup(self.operations.store, self.state_dir, run_id) != self.setup:
+            raise SetupRejected("CONTINUATION_SETUP_CHANGED")
+        load_saved_script(self.state_dir, self.setup, self.plan.run.model_turns)
+        volume_hash = await self.workspace.reopen_recovered(
+            self.plan.observation, self.plan.postcheck_attempt_id
+        )
+        self.operations.begin(self.plan, volume_hash)
 
 
 def build_docker_run(
@@ -509,6 +537,7 @@ def _assemble_docker(
     context_window_tokens: int | None = None,
     max_output_tokens: int = 0,
     continuation: RunSetup | None = None,
+    recovered: RecoveredRun | None = None,
     expected_baseline: str | None = None,
 ) -> tuple[Application, Run, DockerWorkspace]:
     runner = DockerRunner(config.sandbox, report, run.run_id, client or DockerCLI(), artifacts)
@@ -521,7 +550,7 @@ def _assemble_docker(
         approval_binder=DockerApprovalBinder(workspace)
         if config.policy.profile == "ask_writes" or continuation is not None
         else None,
-        result_capture=DockerResultCapture(state_dir / "runs"),
+        result_capture=DockerResultCapture(state_dir / "runs", artifact_root=state_dir),
     )
     application = Application(
         model,
@@ -542,7 +571,12 @@ def _assemble_docker(
         if project is not None
         else None,
         approval_preparer=ContinuationPreparer(workspace, state_dir, continuation, run)
-        if continuation is not None
+        if continuation is not None and recovered is None
+        else None,
+        recovery_preparer=RecoveredContinuationPreparer(
+            workspace, state_dir, continuation, RecoveredRuns(store), recovered
+        )
+        if continuation is not None and recovered is not None
         else None,
         stop_handler=workspace,
         canceller=workspace,
@@ -601,6 +635,45 @@ def build_approval_continuation(
     )
 
 
+def build_recovered_continuation(
+    state_dir: Path,
+    setup: RunSetup,
+    plan: RecoveredRun,
+    sink: TextSink,
+    store: SQLiteStore,
+    report: DockerReport,
+    *,
+    client: DockerTransport | None = None,
+) -> tuple[Application, Run, DockerWorkspace]:
+    run = plan.run
+    if setup.provider != "scripted" or setup.run_id != run.run_id:
+        raise SetupRejected("RECOVERY_SCRIPTED_RUN_REQUIRED")
+    config = setup.config.model_copy(
+        update={"sandbox": setup.config.sandbox.model_copy(update={"image": setup.image_id})}
+    )
+    validate_run_preflight(config, report)
+    if report.image_id != setup.image_id:
+        raise SetupRejected("CONTINUATION_IMAGE_MISMATCH")
+    script = load_saved_script(state_dir, setup, run.model_turns)
+    remaining = script.turns[run.model_turns :]
+    if not remaining:
+        raise SetupRejected("RECOVERY_SCRIPT_EXHAUSTED")
+    return _assemble_docker(
+        state_dir,
+        config,
+        None,
+        sink,
+        store,
+        report,
+        ScriptedModel(remaining, retain_requests=False),
+        run,
+        LocalArtifacts(state_dir, run.run_id),
+        client=client,
+        continuation=setup,
+        recovered=plan,
+    )
+
+
 def _build_context(
     config: Config,
     store: SQLiteStore,
@@ -632,7 +705,7 @@ def build_recovery(state_dir: Path, store: SQLiteStore) -> RecoveryCoordinator:
         store,
         DockerReconciler(DockerCLI()),
         lambda run_id: run_lock(state_dir / "locks", run_id),
-        DockerResultCapture(state_dir / "runs"),
+        DockerResultCapture(state_dir / "runs", artifact_root=state_dir),
     )
 
 
