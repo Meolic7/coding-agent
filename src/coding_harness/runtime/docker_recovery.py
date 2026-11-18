@@ -12,6 +12,7 @@ from coding_harness.contracts.types import (
     RecoveryReport,
     Run,
     ToolAttempt,
+    content_hash,
 )
 from coding_harness.runtime.docker_client import DockerOutput, DockerTransport
 from coding_harness.runtime.docker_runner import _INSPECT
@@ -193,6 +194,90 @@ class DockerReconciler:
         except (ObservationUnavailable, ValueError, KeyError, TypeError, AttributeError):
             return "UNAVAILABLE"
 
+    async def workspace_inventory(
+        self,
+        report: RecoveryReport,
+        previous_helpers: set[str],
+        helper: ExecutionIdentity | None = None,
+    ) -> str:
+        """Confirm the owned local volume and every currently attached container are settled."""
+        run_id = report.run_id
+        name = f"harness-{run_id}"
+        output = await self._call(["volume", "inspect", "--format", "{{json .}}", name], limit=8192)
+        listed = await self._call(
+            ["ps", "--all", "--no-trunc", "--filter", f"volume={name}", "--format", "{{.ID}}"],
+            limit=65536,
+        )
+        if output.returncode or output.truncated or listed.returncode or listed.truncated:
+            raise ObservationUnavailable
+        try:
+            volume = json.loads(output.stdout)
+            created_at = volume["CreatedAt"]
+            labels = volume["Labels"]
+            ids = sorted(listed.stdout.decode("ascii").split())
+            if (
+                volume["Name"] != name
+                or volume["Driver"] != "local"
+                or volume["Scope"] != "local"
+                or volume["Options"] not in (None, {})
+                or not isinstance(created_at, str)
+                or not created_at
+                or labels.get("com.coding-harness.managed") != "true"
+                or labels.get("com.coding-harness.run") != run_id
+                or len(ids) > 512
+                or len(ids) != len(set(ids))
+                or any(_ID.fullmatch(container) is None for container in ids)
+            ):
+                raise ObservationUnavailable
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise ObservationUnavailable from exc
+
+        known = {
+            observation.identity.execution_id: observation
+            for observation in report.observations
+            if observation.identity is not None
+            and observation.state in {"STOPPED", "STOPPED_BY_RECOVERY"}
+        }
+        if helper is not None:
+            if helper.execution_id not in ids or helper.execution_id in known:
+                raise ObservationUnavailable
+            found = await self._inspect(run_id, helper.attempt_id, helper)
+            if (
+                found is None
+                or found[1].get("Status") != "created"
+                or any(found[1][flag] for flag in ("Running", "Paused"))
+            ):
+                raise ObservationUnavailable
+            ids.remove(helper.execution_id)
+
+        states: list[tuple[str, dict[str, object]]] = []
+        for container in ids:
+            observation = known.get(container)
+            if observation is None or observation.identity is None:
+                raise ObservationUnavailable
+            identity = observation.identity
+            found = await self._inspect(run_id, identity.attempt_id, identity)
+            if found is None:
+                raise ObservationUnavailable
+            _, state = found
+            if (
+                identity.attempt_id in previous_helpers
+                and state.get("Status") == "created"
+                and not (state["Running"] or state["Paused"])
+            ):
+                states.append((container, state))
+                continue
+            if (
+                state["Running"]
+                or state["Paused"]
+                or state.get("Status") != "exited"
+                or type(state.get("ExitCode")) is not int
+                or state["ExitCode"] != observation.exit_code
+            ):
+                raise ObservationUnavailable
+            states.append((container, state))
+        return content_hash(json.dumps([name, created_at, labels, states], sort_keys=True))
+
     async def reconcile(
         self, run: Run, attempts: list[ToolAttempt], events: list[Event]
     ) -> RecoveryReport:
@@ -222,6 +307,7 @@ class DockerReconciler:
                 "workspace.export_intent",
                 "workspace.monitor_intent",
                 "workspace.fingerprint_intent",
+                "workspace.recovery_capture_intent",
                 "workspace.execution_created",
             }:
                 attempt_id = event.payload.get("attempt_id")

@@ -25,6 +25,7 @@ from coding_harness.runtime.docker_client import DockerCLI
 from coding_harness.runtime.docker_recovery import DockerReconciler
 from coding_harness.runtime.docker_runner import DockerRunner
 from coding_harness.runtime.docker_workspace import DockerWorkspace
+from coding_harness.runtime.recovered_workspace import capture_workspace
 from coding_harness.runtime.result_capture import DockerResultCapture
 from coding_harness.state.artifacts import LocalArtifacts
 from coding_harness.state.locks import run_lock
@@ -179,9 +180,9 @@ async def test_reconcile_container_creation_or_live_writer(docker_environment, t
         await cleanup_owned(root, config, preflight)
 
 
-@pytest.mark.parametrize("restore_result", [False, True])
+@pytest.mark.parametrize("recovery_action", ["baseline", "result", "workspace"])
 async def test_container_marker_is_not_repeated_after_controller_crashes_before_commit(
-    docker_environment, tmp_path, restore_result
+    docker_environment, tmp_path, recovery_action
 ):
     env = docker_environment  # Enforces actual mandatory Docker preflight.
     root = tmp_path / "crashed-controller"
@@ -243,7 +244,7 @@ async def test_container_marker_is_not_repeated_after_controller_crashes_before_
             assert not (env["project"] / "marker.txt").exists()
             assert sum(event.kind == "tool.unknown" for event in store.events(run_id)) == 1
 
-            if restore_result:
+            if recovery_action == "result":
                 identity = store.attempts(run_id)[0].execution_identity
                 captured = DockerResultCapture(root / "runs").read(identity)
                 assert captured is not None and captured.result.exit_code == 0
@@ -259,29 +260,41 @@ async def test_container_marker_is_not_repeated_after_controller_crashes_before_
                 assert json.loads(after.stdout)["Status"] == "exited"
                 return
 
-            decision = await coordinator.abandon(
-                run_id, observation_hash(observed), "Abandon this crashed REC01 test run"
-            )
-            assert decision.unknown_results_resolved is False
+            current_workspace = recovery_action == "workspace"
+            if current_workspace:
+                captured_workspace = await capture_workspace(
+                    root, store, run_id, observation_hash(observed), config, preflight
+                )
+                assert captured_workspace.file_count >= 2
+                read_path = "marker.txt"
+            else:
+                choice = await coordinator.abandon(
+                    run_id, observation_hash(observed), "Abandon this crashed REC01 test run"
+                )
+                assert choice.unknown_results_resolved is False
+                assert store.read_run(run_id).cancel_requested
+                read_path = "calculator.py"
             source = store.read_run(run_id)
-            assert source.cancel_requested and source.status == RunStatus.RECOVERY_REQUIRED
+            assert source.status == RunStatus.RECOVERY_REQUIRED
             with run_lock(root / "locks", run_id):
-                checkpoint = await inspect_checkpoint(root, run_id)
+                checkpoint = await inspect_checkpoint(
+                    root, run_id, current_workspace=current_workspace
+                )
                 _, application, restarted, new_workspace = build_checkpoint_run(
                     root,
                     Config(sandbox=config),
                     ScriptDefinition(
                         turns=[
-                            _tool("read_file", {"path": "calculator.py"}),
+                            _tool("read_file", {"path": read_path}),
                             [
-                                TextDelta(text="Checked the original baseline."),
+                                TextDelta(text="Checked the recovery snapshot."),
                                 TurnCompleted(stop_reason=StopReason.END),
                             ],
                         ]
                     ),
                     checkpoint,
                     content_hash("real REC01 checkpoint restart"),
-                    "Read the original baseline",
+                    "Read the recovery snapshot",
                     lambda _: None,
                     store,
                     preflight,
@@ -291,6 +304,8 @@ async def test_container_marker_is_not_repeated_after_controller_crashes_before_
                 summary = await application.execute(restarted.run_id)
                 assert summary.run.status == RunStatus.COMPLETED
                 assert summary.attempts[0].status == "SUCCEEDED"
+                if current_workspace:
+                    assert summary.attempts[0].result.data["content"] == "M"
                 restarted_changes = json.loads(
                     (new_workspace.root / "changes" / "changes.json").read_text(encoding="utf-8")
                 )

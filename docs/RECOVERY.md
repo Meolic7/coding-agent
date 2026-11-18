@@ -101,8 +101,32 @@ harness --state-dir PATH restart-checkpoint RUN_ID --checkpoint-hash HASH \
 `resume` 检查和处理其状态。检查点过期或快照缺失退出 2，Docker 预检阻塞退出 4，运行锁
 占用或控制证据异常退出 6。新运行执行时使用常规运行退出码。
 
-检查点仅代表原始文件基线。原运行是否已停止及资源能否清理仍由原运行的观察决定。此入口
-当前支持显式脚本。从中断后的当前工作区重新规划待实现。
+默认检查点使用原始文件基线。原运行是否已停止及资源能否清理仍由原运行的观察决定。
+当前入口支持显式脚本。
+
+## 从中断时的当前工作区重新规划
+
+```sh
+harness --state-dir PATH resume RUN_ID --json
+harness --state-dir PATH capture-recovery-workspace RUN_ID \
+  --observation-hash OBSERVED_HASH --image ORIGINAL_IMAGE_ID --json
+harness --state-dir PATH inspect-checkpoint RUN_ID --current-workspace --json
+harness --state-dir PATH restart-checkpoint RUN_ID --current-workspace --checkpoint-hash HASH \
+  --task "检查并继续处理当前文件" --script NEW_SCRIPT.json --image IMAGE_ID --json
+```
+
+捕获使用最近一次 `resume` 的 `observation_hash` 和原执行镜像。需要仍处于恢复状态的 Docker
+Agent 运行、可核验的原始快照、已登记的本地任务卷以及通过严格预检的 Docker 环境。捕获前后
+都检查卷归属和所有挂载容器，包括外部容器。活动挂载、尚未启动的旧工具容器、归属不明，或两次
+检查间出现的容器与卷状态变化都会拒绝捕获。捕获使用单独的只读容器复制归档，随后移除该临时容器。
+
+控制进程逐项校验归档路径、普通文件、文件大小和数据哈希，保存新的快照。快照保留允许的文件和
+可执行位。生成目录会被排除，链接及不支持的文件类型会拒绝捕获。每个源运行只登记一份工作区
+快照。命令中断后可通过 `inspect-checkpoint --current-workspace` 查证是否已成功。
+
+重启时从归档导入新任务卷，使用显式脚本。原控制器的工具、审批、账本和 `UNKNOWN` 记录留在原
+运行。原始与当前工作区快照共用一个后继运行名额。后续 `resume` 会更新观察和检查点哈希，可用
+`inspect-checkpoint --current-workspace` 重新获取哈希。源工作卷之后丢失时仍可使用已捕获快照。
 
 WAITING_APPROVAL 的工具批次可显式 continue；该入口拒绝 UNKNOWN/RUNNING/RECOVERY_REQUIRED，
 不作为恢复未知副作用的替代路径。配置与重组边界见 APPROVALS。
@@ -117,6 +141,6 @@ WAITING_APPROVAL 的工具批次可显式 continue；该入口拒绝 UNKNOWN/RUN
 身份替换、丢失卷、归属错误、停止失败和事务回滚。
 
 tests/docker/test_crash_recovery.py 使用真正的 Docker 标记写入及控制进程崩溃；当前云端
-预检在 fixture 阶段拒绝，测试主体未运行。用例已包含显式放弃后仍只有一个标记的检查；
+预检在 fixture 阶段拒绝，测试主体未运行。用例包含显式放弃和从当前工作区快照重启时仍只有一个标记的检查；
 该用例的存在不构成 REC01 或完整 M2 验收通过。离线崩溃子进程也覆盖 resume → abandon →
 重复 abandon，固定 fake 标记仍只写一次；不替代真实容器停止或启动 RPC 已协调的证明。

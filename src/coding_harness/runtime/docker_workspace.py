@@ -22,7 +22,7 @@ from coding_harness.contracts.workspace import WorkspaceFingerprint
 from coding_harness.runtime.docker_plan import create_plan
 from coding_harness.runtime.docker_runner import DockerRunner
 from coding_harness.runtime.run_setup import SetupRejected, validate_snapshot
-from coding_harness.runtime.workspace_jobs import checkpoint_snapshot, run_job
+from coding_harness.runtime.workspace_jobs import checkpoint_directory, checkpoint_snapshot, run_job
 from coding_harness.runtime.workspaces import WorkspaceError
 from coding_harness.tools.schema import RunCommand, normalize
 
@@ -70,7 +70,7 @@ class DockerWorkspace:
             raise WorkspaceError("CHECKPOINT_REQUIRES_NEW_RUN")
         self._prepare_intent(request, {"checkpoint_hash": checkpoint.checkpoint_hash})
         receipt = await checkpoint_snapshot(
-            self.root.parent / source.run_id / "snapshot",
+            checkpoint_directory(self.root.parent, source),
             source,
             copy_to=self.root / "snapshot",
             expected_hash=checkpoint.snapshot_hash,

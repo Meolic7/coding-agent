@@ -42,7 +42,11 @@ from coding_harness.bootstrap import (
     validate_run_preflight,
 )
 from coding_harness.config import Config, load_config
-from coding_harness.contracts.checkpoint import CheckpointRejected, CheckpointRestart
+from coding_harness.contracts.checkpoint import (
+    CheckpointRejected,
+    CheckpointRestart,
+    WorkspaceCheckpointSource,
+)
 from coding_harness.contracts.errors import (
     ApprovalRejected,
     ExecutionUncertain,
@@ -81,6 +85,7 @@ from coding_harness.policy.approvals import ApprovalService
 from coding_harness.runtime.checkpoints import inspect_checkpoint
 from coding_harness.runtime.docker_plan import SandboxUnavailable
 from coding_harness.runtime.doctor import DockerReport, doctor
+from coding_harness.runtime.recovered_workspace import capture_workspace
 from coding_harness.runtime.run_setup import SetupRejected, load_setup
 from coding_harness.state.apply import ApplyOperationRejected, ApplyOperations
 from coding_harness.state.checkpoints import Checkpoints
@@ -1295,8 +1300,11 @@ def inspect_checkpoint_command(
     ctx: typer.Context,
     run_id: str,
     as_json: Annotated[bool, typer.Option("--json")] = False,
+    current_workspace: Annotated[
+        bool, typer.Option(help="Inspect the frozen recovery workspace.")
+    ] = False,
 ) -> None:
-    """Verify a recovered run's original snapshot or show its allocated successor."""
+    """Verify a recovery snapshot or show its allocated successor."""
     state_dir = options(ctx).state_dir
     try:
         if re.fullmatch(r"run_[a-f0-9]{32}", run_id) is None:
@@ -1317,7 +1325,9 @@ def inspect_checkpoint_command(
                 as_json=as_json,
             )
             return
-        checkpoint = asyncio.run(inspect_checkpoint(state_dir, run_id))
+        checkpoint = asyncio.run(
+            inspect_checkpoint(state_dir, run_id, current_workspace=current_workspace)
+        )
         output(
             {
                 "status": "CHECKPOINT_VERIFIED",
@@ -1340,11 +1350,111 @@ def inspect_checkpoint_command(
         raise typer.Exit(6) from None
 
 
+def _checkpoint_docker(config: Config, as_json: bool) -> DockerReport:
+    diagnostics = doctor(config.sandbox)
+    docker = diagnostics.get("docker")
+    if (
+        not isinstance(docker, dict)
+        or docker.get("status") != "PREFLIGHT_READY_NOT_VERIFIED"
+        or os.open not in os.supports_dir_fd
+    ):
+        output(
+            {
+                "status": "BLOCKED_ENVIRONMENT",
+                "error_code": "STRICT_DOCKER_PREFLIGHT_REQUIRED",
+                "doctor": diagnostics,
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(4)
+    report = DockerReport.model_validate(docker)
+    validate_run_preflight(config, report)
+    return report
+
+
+@app.command(name="capture-recovery-workspace")
+def capture_recovery_workspace_command(
+    ctx: typer.Context,
+    run_id: str,
+    expected_observation_hash: Annotated[
+        str, typer.Option("--observation-hash", help="Exact observation_hash returned by resume.")
+    ],
+    image: Annotated[str | None, typer.Option(help="Original execution image ID.")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Capture a settled recovery volume into a verified snapshot for a new run."""
+    settings = options(ctx)
+    database = settings.state_dir / "state.sqlite3"
+    try:
+        if (
+            re.fullmatch(r"run_[a-f0-9]{32}", run_id) is None
+            or re.fullmatch(r"[a-f0-9]{64}", expected_observation_hash) is None
+        ):
+            raise CheckpointRejected("RECOVERY_WORKSPACE_INPUT_INVALID")
+        if not database.is_file():
+            raise KeyError(run_id)
+        config = settings.config().model_copy(update={"memory": None})
+        if image is not None:
+            config = config.model_copy(
+                update={"sandbox": config.sandbox.model_copy(update={"image": image})}
+            )
+        report = _checkpoint_docker(config, as_json)
+        with closing(SQLiteStore(database)) as store:
+            checkpoint = asyncio.run(
+                capture_workspace(
+                    settings.state_dir,
+                    store,
+                    run_id,
+                    expected_observation_hash,
+                    config.sandbox,
+                    report,
+                )
+            )
+        output(
+            {
+                "status": "RECOVERY_WORKSPACE_CAPTURED",
+                "checkpoint": checkpoint.model_dump(mode="json"),
+                "checkpoint_hash": checkpoint.checkpoint_hash,
+            },
+            as_json=as_json,
+        )
+    except KeyboardInterrupt:
+        interrupted_controller(as_json, run_id)
+    except SandboxUnavailable as exc:
+        output({"status": "BLOCKED_ENVIRONMENT", "error_code": str(exc)}, as_json=as_json)
+        raise typer.Exit(4) from None
+    except Timeout:
+        output(
+            {"status": "RECOVERY_PENDING", "error_code": "RUN_CONTROLLER_ACTIVE"}, as_json=as_json
+        )
+        raise typer.Exit(6) from None
+    except (KeyError, CheckpointRejected) as exc:
+        code = "RUN_NOT_FOUND" if isinstance(exc, KeyError) else str(exc)
+        output({"status": "RECOVERY_WORKSPACE_UNAVAILABLE", "error_code": code}, as_json=as_json)
+        raise typer.Exit(
+            6
+            if code in {"RECOVERY_WORKSPACE_NOT_QUIESCENT", "RECOVERY_WORKSPACE_CAPTURE_FAILED"}
+            else 2
+        ) from None
+    except (sqlite3.Error, OSError, ValueError):
+        output(
+            {"status": "RECOVERY_WORKSPACE_UNAVAILABLE", "error_code": "CONTROL_STATE_UNAVAILABLE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+
+
 def _recorded_checkpoint_restart(
-    existing: tuple[CheckpointRestart, Run], request_hash: str, as_json: bool
+    existing: tuple[CheckpointRestart, Run],
+    request_hash: str,
+    as_json: bool,
+    current_workspace: bool,
 ) -> Never:
     record, child = existing
-    same_request = record.request_hash == request_hash
+    same_request = (
+        record.request_hash == request_hash
+        and isinstance(record.checkpoint.source, WorkspaceCheckpointSource) == current_workspace
+    )
     output(
         {
             "status": "CHECKPOINT_ALREADY_ALLOCATED" if same_request else "CHECKPOINT_ALREADY_USED",
@@ -1365,8 +1475,11 @@ def restart_checkpoint_command(
     script: Annotated[Path, typer.Option(help="Explicit JSON script for the new run.")],
     image: Annotated[str | None, typer.Option(help="Local immutable Docker image ID.")] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
+    current_workspace: Annotated[
+        bool, typer.Option(help="Use the frozen recovery workspace as the new baseline.")
+    ] = False,
 ) -> None:
-    """Start a new scripted Docker run from a verified original baseline."""
+    """Start a new scripted Docker run from a verified recovery snapshot."""
     settings = options(ctx)
     database = settings.state_dir / "state.sqlite3"
     store: SQLiteStore | None = None
@@ -1402,27 +1515,10 @@ def restart_checkpoint_command(
             operations = Checkpoints(reader)
             existing = operations.restart(run_id)
             if existing is not None:
-                _recorded_checkpoint_restart(existing, request_hash, as_json)
-            operations.source(run_id)
+                _recorded_checkpoint_restart(existing, request_hash, as_json, current_workspace)
+            operations.source(run_id, current_workspace=current_workspace)
 
-        diagnostics = doctor(config.sandbox)
-        docker = diagnostics.get("docker")
-        if (
-            not isinstance(docker, dict)
-            or docker.get("status") != "PREFLIGHT_READY_NOT_VERIFIED"
-            or os.open not in os.supports_dir_fd
-        ):
-            output(
-                {
-                    "status": "BLOCKED_ENVIRONMENT",
-                    "error_code": "STRICT_DOCKER_PREFLIGHT_REQUIRED",
-                    "doctor": diagnostics,
-                },
-                as_json=as_json,
-            )
-            raise typer.Exit(4)
-        report = DockerReport.model_validate(docker)
-        validate_run_preflight(config, report)
+        report = _checkpoint_docker(config, as_json)
         sink = (
             (lambda _: None) if as_json else lambda value: console.print(safe_text(value), end="")
         )
@@ -1430,8 +1526,10 @@ def restart_checkpoint_command(
             with closing(SQLiteStore.read_only(database)) as reader:
                 existing = Checkpoints(reader).restart(run_id)
                 if existing is not None:
-                    _recorded_checkpoint_restart(existing, request_hash, as_json)
-            checkpoint = asyncio.run(inspect_checkpoint(settings.state_dir, run_id))
+                    _recorded_checkpoint_restart(existing, request_hash, as_json, current_workspace)
+            checkpoint = asyncio.run(
+                inspect_checkpoint(settings.state_dir, run_id, current_workspace=current_workspace)
+            )
             if checkpoint.checkpoint_hash != checkpoint_hash:
                 raise CheckpointRejected("CHECKPOINT_STALE")
             store = SQLiteStore(database)

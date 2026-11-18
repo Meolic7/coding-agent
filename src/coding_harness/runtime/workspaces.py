@@ -337,11 +337,9 @@ def _newline(data: bytes) -> str:
     return "CRLF" if crlf else "LF" if lf else "NONE"
 
 
-def export_archive(
-    source: BinaryIO, snapshot_dir: Path, output: Path, limits: WorkspaceLimits = _DEFAULT_LIMITS
-) -> ChangeSet:
-    """Consume a project-root tar stream into generated hash names. Never call extract()."""
-    snapshot = load_snapshot(snapshot_dir)
+def _archive_contents(
+    source: BinaryIO, output: Path, limits: WorkspaceLimits
+) -> tuple[dict[str, FileEntry], list[str]]:
     output.mkdir(parents=True, exist_ok=False, mode=0o700)
     blobs = output / "blobs"
     blobs.mkdir(mode=0o700)
@@ -397,6 +395,43 @@ def export_archive(
     except (OSError, ValueError, tarfile.TarError) as exc:
         reasons.append(str(exc) if isinstance(exc, WorkspaceError) else "EXPORT_REJECTED")
 
+    return candidates, reasons
+
+
+def snapshot_archive(
+    source: BinaryIO,
+    baseline: WorkspaceSnapshot,
+    output: Path,
+    snapshot_id: str,
+    limits: WorkspaceLimits = _DEFAULT_LIMITS,
+) -> WorkspaceSnapshot:
+    if source.seek(0, os.SEEK_END) < 1024:
+        raise WorkspaceError("ARCHIVE_TRUNCATED")
+    source.seek(-1024, os.SEEK_END)
+    if source.read(1024) != b"\0" * 1024:
+        raise WorkspaceError("ARCHIVE_TRUNCATED")
+    source.seek(0)
+    candidates, reasons = _archive_contents(source, output, limits)
+    if reasons:
+        raise WorkspaceError(reasons[0])
+    files = [candidates[path] for path in sorted(candidates)]
+    snapshot = WorkspaceSnapshot(
+        snapshot_id=snapshot_id,
+        source_root_ref=baseline.source_root_ref,
+        manifest_hash=_canonical_hash([entry.model_dump() for entry in files]),
+        files=files,
+        exclusions=[],
+    )
+    _write_json(output / "manifest.json", snapshot.model_dump(mode="json"))
+    return snapshot
+
+
+def export_archive(
+    source: BinaryIO, snapshot_dir: Path, output: Path, limits: WorkspaceLimits = _DEFAULT_LIMITS
+) -> ChangeSet:
+    """Consume a project-root tar stream into generated hash names. Never call extract()."""
+    snapshot = load_snapshot(snapshot_dir)
+    candidates, reasons = _archive_contents(source, output, limits)
     original = {item.path: item for item in snapshot.files}
     # Deletions can only be inferred from a fully consumed, valid enumeration.
     paths = set(candidates) | (set(original) if not reasons else set())

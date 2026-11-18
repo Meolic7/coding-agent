@@ -28,7 +28,7 @@ def observed(store, run_id):
     )
 
 
-def prepared(store, tmp_path):
+def prepared(store, tmp_path, *, image_id=None):
     project, script, original = scenario(tmp_path)
     state = tmp_path / "control"
     run, _ = interrupted(store, project_id=content_hash(str(project.resolve())))
@@ -41,6 +41,7 @@ def prepared(store, tmp_path):
             "snapshot_id": snapshot.snapshot_id,
             "manifest_hash": snapshot.manifest_hash,
             "volume_name": f"harness-{run.run_id}",
+            **({"image_id": image_id} if image_id is not None else {}),
         },
     )
     observed(store, run.run_id)

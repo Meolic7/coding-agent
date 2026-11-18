@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from coding_harness.contracts.types import Contract, content_hash
+from coding_harness.contracts.types import Contract, ExecutionIdentity, content_hash
 
 type Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 type RunId = Annotated[str, Field(pattern=r"^run_[a-f0-9]{32}$")]
@@ -28,9 +28,23 @@ class CheckpointSnapshot(Contract):
     total_bytes: int = Field(ge=0, le=100 * 1024 * 1024)
 
 
+class WorkspaceCapture(Contract):
+    schema_version: Literal["recovery-workspace-v1"] = "recovery-workspace-v1"
+    baseline: CheckpointSource
+    snapshot: CheckpointSnapshot
+    helper: ExecutionIdentity
+    inventory_hash: Digest
+
+
+class WorkspaceCheckpointSource(CheckpointSource):
+    basis: Literal["recovered_workspace"]
+    capture_hash: Digest
+    archive_hash: Digest
+
+
 class RecoveryCheckpoint(Contract):
     schema_version: Literal["recovery-checkpoint-v1"] = "recovery-checkpoint-v1"
-    source: CheckpointSource
+    source: WorkspaceCheckpointSource | CheckpointSource
     snapshot_hash: Digest
     file_count: int = Field(ge=0, le=10000)
     total_bytes: int = Field(ge=0, le=100 * 1024 * 1024)

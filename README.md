@@ -121,7 +121,8 @@ uv run harness --state-dir PATH abandon RUN_ID --observation-hash OBSERVED_HASH 
 
 abandon 保存决定和停止意图，再次协调遗留执行，保留 UNKNOWN 与恢复状态（退出 6）。
 `inspect-checkpoint` 可核验中断运行的原始快照，`restart-checkpoint` 接受新的任务和脚本，
-用该快照创建独立运行。当前任务卷上的重新规划仍待实现。
+用该快照创建独立运行。也可先用 `capture-recovery-workspace` 保存已停止任务卷的文件，
+再用 `restart-checkpoint --current-workspace` 从这份快照重新规划。
 工具审批等待可显式 continue。资源能力不足不阻止查询和停止已有容器，
 但继续创建任务仍受严格预检约束。行为和限制见 [RECOVERY](docs/RECOVERY.md)。
 

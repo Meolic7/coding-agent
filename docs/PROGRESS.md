@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，未实测 |
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
-| M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、显式放弃、工具 ASK、范围指纹、审批续接、原始检查点重启与已捕获结果补记；当前工作区重新规划和同一运行续接待实现 | 离线恢复/审批/取消/检查点及结果补记 PASS；真实验收受环境阻塞 |
+| M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、显式放弃、工具 ASK、范围指纹、审批续接、原始检查点重启、已捕获结果补记及当前工作区重新规划；同一运行续接待实现 | 离线恢复/审批/取消/检查点、工作区快照重启及结果补记 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、脚本/显式实时批次、公开输入核对和只读汇总；真实模型批次验收待补齐 | 离线协议/评分/报告/登记/脚本与实时编排 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | PARTIAL：none/recent_only、确定性证据压缩、测试和构建命令记忆、失效管理及预算内引用；语义模型摘要/其他记忆类型待实现 | 离线视图/证据/记忆/引用 PASS；真实质量/成本影响 NOT_RUN |
 | M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 回写/回滚、取消、完整版本核对与首代受控续写；保留原/被替换版本和日志，多代续写/未决决策/清理与 Windows 适配待实现 | Linux 文件/真实进程故障、取消/版本核对/回滚/首代续写 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
@@ -59,11 +59,11 @@ wheel hash 见 [image-build.json](../docker/image-build.json)。
 
 ## 下一步
 
-继续 M2 的当前工作区重新规划、结果补记后的续接及故障窗口验收。M1 在支持 cgroup 内存/CPU/PID
+继续 M2 的结果补记后的续接及故障窗口验收。M1 在支持 cgroup 内存/CPU/PID
 控制的环境补真实 Docker F01/F04、超时、输出和隔离验收。无需因这一已知阻塞迁移整个开发。
 
 M3 的实时入口预算、独立 grader、十项夹具、来源绑定、本地登记/分配、脚本/显式实时批次、公开输入核对与只读报告已实现，后续补真实模型批次验收；
-未知执行后基于当前工作区的重新规划、M4 模型摘要与其他记忆类型、M5 回写恢复、清理与 Windows 适配仍待实现。
+M4 模型摘要与其他记忆类型、M5 回写恢复、清理与 Windows 适配仍待实现。
 Windows 离线 CI 仅已配置，完整 Windows/Docker Desktop 保持 NOT_RUN_PLATFORM。
 数据库当前 schema=7，事务升级既有 schema=1/2/3/4/5/6；未知版本或缺失迁移链拒绝打开。
 
@@ -1140,3 +1140,21 @@ wheel/sdist 与源码一致，核对镜像构建记录、依赖哈希和原规�
 wheel/sdist 和执行镜像实际构建，固定镜像 ID 和 wheel 哈希见
 [image-build.json](../docker/image-build.json)。已安装 doctor 确认镜像 AVAILABLE，协议和
 指纹版本均为 1，严格预检退出 4，缺内存、PID 和 CPU 限制。Windows 和真实付费模型待验证。
+
+## M2 从中断时的工作区快照重新规划
+
+`capture-recovery-workspace` 绑定最新恢复观察和原镜像，通过严格预检后在源运行锁内核对本地
+任务卷。复制前后检查每个挂载容器，拒绝未知或活动挂载、启动情况未决的旧工具，以及观察到的
+状态变化。只读临时容器通过有界 tar 管道复制，控制子进程按工作区边界校验并冻结快照。
+SQLite 同事务登记捕获证据。当前工作区和原始检查点共用一个后继运行名额。新任务通过
+`restart-checkpoint --current-workspace` 导入独立卷，源运行及 UNKNOWN 记录保留。
+
+新增 14 项离线检查，使用真实归档和 fake Docker，覆盖当前文件读取、独立修改、删除和生成目录的
+文件范围、容器清单与卷状态变化、取消、坏档、丢失创建响应、重复执行和旧卷不再可达。完整
+离线回归 **1285 passed / 22 deselected**。从仓库外载入发布 wheel 后，恢复、审批、Docker
+生命周期和 CLI 相关检查 **128 passed**。Ruff、格式和 mypy（107 个源文件）通过。
+
+实际构建 wheel/sdist 和执行镜像。已安装 CLI 使用新镜像运行 `capture-recovery-workspace`
+预检，退出 4，数据库和归档目录无变化。已安装 doctor 核对所选镜像可用，协议及指纹版本均为
+1，当前 daemon 缺内存、PID、CPU 限制。真实 REC01/REC02/REC03 共五个实例在预检阶段退出
+1，主体 NOT_RUN_BLOCKED_PREFLIGHT。Windows 和真实付费模型待验证。

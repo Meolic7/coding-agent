@@ -5,14 +5,20 @@ import json
 import sys
 from pathlib import Path
 
-from coding_harness.contracts.checkpoint import CheckpointSnapshot, CheckpointSource
+from coding_harness.contracts.checkpoint import (
+    CheckpointSnapshot,
+    CheckpointSource,
+    WorkspaceCheckpointSource,
+)
 from coding_harness.contracts.types import content_hash
+from coding_harness.contracts.workspace import WorkspaceSnapshot
 from coding_harness.runtime.docker_client import BoundedProcess
 from coding_harness.runtime.workspaces import (
     WorkspaceError,
     blocked_changeset,
     create_snapshot,
     export_archive,
+    snapshot_archive,
     write_snapshot_archive,
 )
 
@@ -20,7 +26,7 @@ from coding_harness.runtime.workspaces import (
 async def run_job(
     operation: str, *arguments: Path | str, timeout_seconds: float = 30
 ) -> dict[str, object]:
-    if operation not in {"snapshot", "archive", "export", "blocked", "checkpoint"}:
+    if operation not in {"snapshot", "archive", "export", "blocked", "checkpoint", "capture"}:
         raise ValueError("Unsupported workspace job")
     process = BoundedProcess(sys.executable)
     result = await process.call(
@@ -66,10 +72,27 @@ async def checkpoint_snapshot(
         raise WorkspaceError("WORKSPACE_CHECKPOINT_PROTOCOL_ERROR") from None
 
 
+def checkpoint_directory(runs: Path, source: CheckpointSource) -> Path:
+    root = runs / source.run_id
+    if isinstance(source, WorkspaceCheckpointSource):
+        return root / "recovery-workspaces" / source.snapshot_id / "snapshot"
+    return root / "snapshot"
+
+
+def _receipt(snapshot: WorkspaceSnapshot) -> CheckpointSnapshot:
+    return CheckpointSnapshot(
+        snapshot_id=snapshot.snapshot_id,
+        manifest_hash=snapshot.manifest_hash,
+        snapshot_hash=content_hash(snapshot.model_dump_json()),
+        file_count=len(snapshot.files),
+        total_bytes=sum(f.size for f in snapshot.files),
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "operation", choices=["snapshot", "archive", "export", "blocked", "checkpoint"]
+        "operation", choices=["snapshot", "archive", "export", "blocked", "checkpoint", "capture"]
     )
     parser.add_argument("arguments", nargs="+")
     args = parser.parse_args()
@@ -118,14 +141,15 @@ def main() -> int:
                 destination=paths[4] if len(paths) == 6 else None,
                 expected_snapshot_hash=args.arguments[5] if len(paths) == 6 else None,
             )
-            receipt = CheckpointSnapshot(
-                snapshot_id=checked.snapshot_id,
-                manifest_hash=checked.manifest_hash,
-                snapshot_hash=content_hash(checked.model_dump_json()),
-                file_count=len(checked.files),
-                total_bytes=sum(file.size for file in checked.files),
-            )
-            response = {"snapshot": receipt.model_dump(mode="json")}
+            response = {"snapshot": _receipt(checked).model_dump(mode="json")}
+        elif args.operation == "capture" and len(paths) == 7:
+            from coding_harness.runtime.run_setup import validate_snapshot
+
+            project, baseline_id, manifest, snapshot_id = args.arguments[3:7]
+            baseline = validate_snapshot(paths[1], project, baseline_id, manifest)
+            with paths[0].open("rb") as stream:
+                snapshot = snapshot_archive(stream, baseline, paths[2], snapshot_id)
+            response = {"snapshot": _receipt(snapshot).model_dump(mode="json")}
         else:
             raise ValueError("Invalid job parameters")
         print(json.dumps({"status": "ok", **response}))
