@@ -131,7 +131,7 @@ def main() -> int:
         decision = record_recovery_decision(
             args.state, args.operation_id, args.project, args.evidence_hash, args.choice
         )
-        print(decision.model_dump_json())
+        print(json.dumps(decision.model_dump(mode="json")))
         return 0
     except (
         ApplyRecoveryDecisionRejected,

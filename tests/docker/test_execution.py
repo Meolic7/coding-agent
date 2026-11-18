@@ -27,12 +27,13 @@ pytestmark = pytest.mark.docker
 async def test_scripted_coding_loop_exports_only_after_real_tools_stop(docker_environment):
     env = docker_environment
     relative = "calculator.py" if env["run"].task_text.endswith("f01") else "app/formatting.py"
-    original = (env["project"] / relative).read_text(encoding="utf-8")
+    original = (env["project"] / relative).read_bytes().decode("utf-8")
     fixed = (
         original.replace("return a - b", "return a + b")
         if relative == "calculator.py"
         else (
-            "from .names import normalize_name\n\n\n"
+            "from .names import normalize_name"
+            + ("\r\n" if "\r\n" in original else "\n") * 3
             + original.replace("  # noqa: F821 -- intentional fixture defect", "")
         )
     )
@@ -68,7 +69,7 @@ async def test_scripted_coding_loop_exports_only_after_real_tools_stop(docker_en
     result = await app.execute(env["run"].run_id)
     assert result.run.status == RunStatus.COMPLETED and result.verification == "NOT_GRADED"
     assert result.attempts[-1].result.exit_code == 0
-    assert (env["project"] / relative).read_text(encoding="utf-8") == original
+    assert (env["project"] / relative).read_bytes() == original.encode("utf-8")
     changes = json.loads((env["workspace"].root / "changes" / "changes.json").read_text("utf-8"))
     assert changes["complete"] and [item["path"] for item in changes["changes"]] == [relative]
     kinds = [event.kind for event in env["store"].events(env["run"].run_id)]

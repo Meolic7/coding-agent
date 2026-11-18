@@ -158,6 +158,13 @@ def node_version(handle, *, directory=False, links=1, size=1, attributes=None):
     return WindowsVersion(attributes, 123, bytes([handle]) * 16, size, 10, 12, links, directory)
 
 
+def test_directory_index_can_lag_while_its_opened_identity_stays_current():
+    opened = node_version(1, directory=True)
+    listed = WindowsEntry("src", opened.attributes, opened.file_id, 0, 5, 6)
+    assert opened.matches(listed, opened.volume)
+    assert not opened.matches(replace(listed, file_id=b"x" * 16), opened.volume)
+
+
 class FixtureHandles:
     def __init__(self):
         self.nodes = {1: node_version(1, directory=True)}

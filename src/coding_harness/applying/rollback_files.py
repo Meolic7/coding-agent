@@ -2,6 +2,7 @@
 
 import os
 import stat
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -19,6 +20,8 @@ class Retained:
     links: list[tuple[int, str, int]]
 
     def verify(self) -> None:
+        if sys.platform == "win32":
+            raise RollbackRejected("ROLLBACK_WRITER_PLATFORM_UNSUPPORTED")
         self.parent.verify()
         for ancestor, name, child in self.links:
             info = os.fstat(child)
@@ -42,6 +45,8 @@ class Retained:
 
 @contextmanager
 def open_retained(parent: Parent, operation_id: str, index: int) -> Iterator[Retained]:
+    if sys.platform == "win32":
+        raise RollbackRejected("ROLLBACK_WRITER_PLATFORM_UNSUPPORTED")
     descriptors = []
     links = []
     descriptor = parent.descriptor

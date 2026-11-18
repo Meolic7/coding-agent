@@ -4,6 +4,7 @@ import json
 import os
 import re
 import stat
+import sys
 from contextlib import ExitStack
 from pathlib import Path
 from types import TracebackType
@@ -141,7 +142,7 @@ class EvaluationDirectory:
         self._windows: _WindowsArtifactDirectory | None = None
 
     def __enter__(self) -> Self:
-        if os.name == "nt":
+        if sys.platform == "win32":
             self._windows = _WindowsArtifactDirectory(self.path).__enter__()
             return self
         if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
@@ -195,6 +196,8 @@ class EvaluationDirectory:
         parts = name.split("/")
         if self._windows is not None:
             return self._windows.read(parts, limit)
+        if sys.platform == "win32":
+            raise CandidateRejected("EVALUATION_SECURE_READ_UNSUPPORTED")
         assert self.descriptor is not None
         parent = os.dup(self.descriptor)
         try:
@@ -232,7 +235,7 @@ class EvaluationDirectory:
             self._windows.write_new(name, data)
             return
         descriptor = self.descriptor
-        if descriptor is None:
+        if sys.platform == "win32" or descriptor is None:
             raise OSError("CONTROL_FILE_SECURE_WRITE_UNSUPPORTED")
         fd = os.open(
             name,

@@ -58,6 +58,8 @@ class WorkspaceTools:
 
     @contextmanager
     def parent(self, path: str, *, create: bool = False) -> Iterator[tuple[int, str]]:
+        if sys.platform == "win32":
+            raise WorkerError("LINUX_WORKER_REQUIRED")
         path = relative_path(path)
         descriptor = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -78,6 +80,8 @@ class WorkspaceTools:
             os.close(descriptor)
 
     def read_bytes(self, path: str) -> tuple[bytes, int]:
+        if sys.platform == "win32":
+            raise WorkerError("LINUX_WORKER_REQUIRED")
         with self.parent(path) as (parent, name):
             descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
             with os.fdopen(descriptor, "rb") as stream:
@@ -90,6 +94,8 @@ class WorkspaceTools:
                 return data, info.st_mode
 
     def inventory(self) -> list[tuple[str, int]]:
+        if sys.platform == "win32":
+            raise WorkerError("LINUX_WORKER_REQUIRED")
         found: list[tuple[str, int]] = []
         count = total = 0
 

@@ -76,7 +76,10 @@ async def test_real_file_reads_compact_as_cited_evidence_without_overwriting_his
                     context.envelope_hash,
                     config.context,
                 )
-        assert store.model_requests(run.run_id) == store.usages(run.run_id) == []
+        assert store.model_requests(run.run_id) == []
+        usage = store.usages(run.run_id)
+        assert len(usage) == 6
+        assert all(item.source == "unknown" and item.cost is None for item in usage)
         assert (project / "large.txt").read_text() == "x" * 5000
     finally:
         try:

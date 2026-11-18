@@ -4,8 +4,23 @@
 在 Docker 任务卷中执行，生成冻结变更报告。CLI 提供持久化预算、恢复与审批、独立评分、项目记忆，
 以及 Linux 和 Windows 的受控回写与回滚。 [模型配置](docs/MODELS.md) [回写与回滚](docs/APPLY.md)
 
-当前云端 Docker daemon 缺少内存、CPU 和 PID 限制，实际任务在预检时退出 4。定向和离线回归已在
-Linux Python 3.12 上运行。真实 Docker、Windows 实机、local10 独立评分以及已授权模型试跑仍待验收。
+## DeepSeek Flash 十题实测
+
+2026-11-19（UTC+8），`deepseek-flash` 通过真实 API 在 local10 开发集上首次作答 **10/10**。
+F01–F10 每题独立运行一次。模型在 Windows Docker Desktop 的 Linux 容器中修改公开工作区，
+评分器在独立任务卷中对提交的修改运行测试，**20/20 个评分测试通过**。
+
+| 指标 | 本次结果 |
+| --- | --- |
+| 模型请求 | 49 次，全部来自作答阶段 |
+| 输入 / 输出 token | 91,857 / 5,573，其中 77,568 个输入 token 命中缓存 |
+| 按用量估算的费用 | 约 ¥0.0381（按美元价约 $0.00572），按当时的闲时单价分别计算 |
+
+本次使用夹具版本 `local10-dev-1-local-378bdd77ac9c`。它沿用仓库版 `local10-dev-1` 的题面、
+源码、参考修复和评分测试，固定到本次验收镜像。评分器另跑了 30 项对照：10 份参考修复全部通过，
+10 份原始代码和 10 份空候选均未通过。[评分版本与复验步骤](docs/EVALUATION.md) · [DeepSeek 官方计价](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)
+
+Windows Docker Desktop 另已通过审批回写、冲突检测、逐字节回滚和活动任务取消验收。
 [各阶段的实现与实测状态](docs/PROGRESS.md)
 
 ## 安装与离线演示
@@ -78,7 +93,7 @@ APPROVED_NOT_APPLIED。Linux 上可显式 `apply APPLY_OPERATION_ID --json` 执�
 禁止盲目重放未完成 run。eval 提供只读产物检查与严格 Docker 夹具验证，
 见 [EVALUATION](docs/EVALUATION.md)。
 十题开发集已提供，`eval inspect-fixtures --fixtures /ABSOLUTE/PATH/evals/local10`
-只核对静态结构，原始/参考容器测试仍待验证。
+只核对静态结构。要验证评分器能区分原始代码、参考修复和空候选，需要运行容器评分。
 在具备强制资源限制且存在 fixture 固定镜像的环境，可运行
 `eval validate-fixtures --fixtures /ABSOLUTE/PATH/evals/local10 --suite local10`。
 它分别执行原始、参考和空候选；当前云端在预检处退出 4，不执行评分或模型请求。
@@ -102,7 +117,7 @@ uv run harness --config /ABSOLUTE/PATH/config.toml --state-dir /tmp/harness-live
 省略 --script 才选择实时模型；显式 --script 始终保持离线模型，不读取模型凭据。
 Docker 预检在凭据解析之前。每次请求先预留完整声明输入窗口与最大输出，用量未知时保留额度，
 有效服务用量到达后才释放未使用部分。金额比较使用精确十进制；配置计价不等于供应商账单。
-当前开发仅使用合成服务验证，未发起真实 API 请求或付费评测。
+上方十题实测使用真实 API。日常离线协议回归使用合成服务。
 
 ## 中断后的协调
 
@@ -154,7 +169,7 @@ uv run harness --state-dir PATH cleanup --run RUN_ID --json
 
 新控制器接管旧运行时，无法确认旧 RPC 结果便保留 RECOVERY_REQUIRED；不会仅凭客户端退出
 或一次停止观察宣布取消。尚未开始且没有执行记录的任务可直接取消，不启动 Docker。
-已结束任务保留原终态。Ctrl+C 与强杀后的完整平台验收仍待补齐，详见 [CANCELLATION](docs/CANCELLATION.md)。
+已结束任务保留原终态。Windows 的活动任务取消与终端 Ctrl+C 均已实测，详见 [CANCELLATION](docs/CANCELLATION.md)。
 
 ## 通用审批记录
 
@@ -172,7 +187,7 @@ uv run harness --state-dir PATH continue RUN_ID --json
 默认策略为 ALLOW/DENY。显式配置 `[policy] profile = "ask_writes"` 后，edit_file/run_command
 先暂停审批；可使用 [示例配置](examples/ask-writes.toml)，配合 run 的实际 `--image`。
 approve 只记录决定，continue 才重验指纹并续接原任务卷、模型配置及预算，不重新导入原项目。
-该生产入口已通过离线替身验证，真实 Docker 续接和真实 apply 仍待验收。现有 schema 1 状态会事务升级到
+该入口已在 Windows Docker Desktop 上用脚本模型实测审批后续接，真实导出也已通过回写和回滚验收。现有 schema 1 状态会事务升级到
 schema 7，包含审批、模型预算账本、项目记忆、试验登记及独立回写/回滚方案。详见 [APPROVALS](docs/APPROVALS.md)。
 
 ## 开发验证

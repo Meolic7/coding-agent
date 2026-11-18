@@ -54,7 +54,9 @@ harness --state-dir PATH cleanup --run RUN_ID --json
 不能仅凭一次停止观察宣布取消，不能在旧执行可能运行时启动第二份任务。
 
 独立看门狗未实现。控制器被强杀后不保证原超时自动生效；恢复先查找/停止旧执行。
-Ctrl+C、强杀与 Windows 的完整平台行为仍待真实验收。本模块不以结束 CLI 进程作为取消证明。
+在活动 CLI run 上按一次 Ctrl+C，控制器先写入持久取消请求，再协调已发出的 Docker 调用。
+控制器启动的子进程有独立进程组。Windows Docker Desktop 的活动取消与中断重开实测见
+[Windows 验收](WINDOWS.md)。
 
 CLI 的未确认 KeyboardInterrupt 出口返回 CONTROLLER_INTERRUPTED / STOP_NOT_CONFIRMED /
 退出 6，并附已知 run_id；不会把默认中断退出码当作停止证明。实际持久状态仍需查询，
@@ -68,5 +70,5 @@ CLI 的未确认 KeyboardInterrupt 出口返回 CONTROLLER_INTERRUPTED / STOP_NO
 `tests/docker/test_cancel_execution.py` 包含两个真实 Docker 用例。CAN01 由工具程序的子进程
 写标记，再通过独立 CLI 取消。CAN02 在工具容器已经创建、启动请求仍在传输边界等待时发出
 取消。确认 CLI 先返回待协调后放行原启动请求。两例均在 CANCELLED 后用只读探针检查标记
-保持稳定，并核对没有活动容器。当前环境在两例的预检阶段拒绝，测试主体尚未运行。
+保持稳定，并核对没有活动容器。两例已在 Windows Docker Desktop 上执行通过。
 [验证记录](PROGRESS.md)

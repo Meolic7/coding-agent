@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import stat
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -29,6 +30,8 @@ def observe(parent: int, name: str) -> Observation:
 
 
 def read_observed(parent: int, name: str) -> tuple[Observation, bytes]:
+    if sys.platform == "win32":
+        raise ApplyOperationRejected("APPLY_ATOMIC_PLATFORM_UNSUPPORTED")
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     except FileNotFoundError:
@@ -90,6 +93,8 @@ class Parent:
 
 @contextmanager
 def open_parent(root: int, project: Path, project_identity: str, path: str) -> Iterator[Parent]:
+    if sys.platform == "win32":
+        raise ApplyOperationRejected("APPLY_ATOMIC_PLATFORM_UNSUPPORTED")
     if relative_path(path) != path:
         raise ApplyOperationRejected("APPLY_PATH_INVALID")
     descriptors = [os.dup(root)]
@@ -116,6 +121,8 @@ class PrivateSlots:
         self.directories: dict[tuple[int, int], int] = {}
 
     def directory(self, parent: int) -> int:
+        if sys.platform == "win32":
+            raise ApplyOperationRejected("APPLY_ATOMIC_PLATFORM_UNSUPPORTED")
         key = identity(os.fstat(parent))
         if key in self.directories:
             return self.directories[key]
@@ -145,6 +152,8 @@ class PrivateSlots:
 
 
 def stage(directory: int, name: str, data: bytes, mode: int) -> None:
+    if sys.platform == "win32":
+        raise ApplyOperationRejected("APPLY_ATOMIC_PLATFORM_UNSUPPORTED")
     fd = os.open(
         name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory
     )

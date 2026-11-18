@@ -1,6 +1,12 @@
 # Windows PowerShell 验收
 
-Windows 实测状态为 `NOT_RUN_PLATFORM`。使用 Python 3.12、uv 和 PowerShell，先从仓库目录安装锁定依赖：
+2026-11-18 在 Windows 11 build 26300、Python 3.12.16、PowerShell 7.6.9 上，
+`Offline` 的 help、doctor、demo、status、trace 五步均返回 0。该次本机离线回归为
+785 passed、878 skipped、33 deselected（含终端中断回归）。local10 十题静态检查通过。随后在 Docker Desktop
+4.99.0、Linux 引擎 29.9.3、WSL 3.0.5 上实测同盘 `Docker`、`CancelActive` 通过。
+C 盘合成项目与 E 盘控制目录也完成同一回写及回滚流程，报告记录 `cross_drive=true`。
+活动容器上收到 Ctrl+C 后，原始 run 退出 130，新进程中的 `CancelVerify` 通过。
+复现时先从仓库目录安装锁定依赖：
 
 ```powershell
 uv sync --locked --group dev
@@ -14,6 +20,12 @@ GitHub Actions 的 Windows 离线任务运行同一入口和 unit/contract 套�
 
 Docker Desktop 使用 Linux 容器与 WSL2 后端。在当前 Docker context 准备好本地固定执行镜像后，
 将实际 image ID 或仓库 digest 传给脚本。 [镜像构建](../README.md)
+
+构建或导入镜像后，在 PowerShell 中取其不可变 ID：
+
+```powershell
+$ExecutionImage = docker image inspect (Read-Host '本地执行镜像名或 ID') --format '{{.Id}}'
+```
 
 ```powershell
 .\scripts\windows_acceptance.ps1 -Phase Docker -Image $ExecutionImage
@@ -29,7 +41,9 @@ Docker Desktop 使用 Linux 容器与 WSL2 后端。在当前 Docker context 准
 ```
 
 跨盘符参数在 Windows 上要求实际盘符不同。使用同盘默认目录时证据的 `cross_drive` 为 false。
-大小写碰撞、链接及 reparse point 的 Windows 实测另行记录。
+按 `native_windows` 选取的契约用例实测 21 passed、1 skipped。当前用户创建目录符号链接时
+系统返回 1314，使用该链接构造项目根目录与祖先 reparse point 的原生案例仍待复验。
+另用本机 NTFS 目录联接实测，联接位于项目根或其祖先时均返回 `PROJECT_ROOT_REPARSE`，未生成快照。
 
 ## 取消和重新打开终端后的恢复
 
@@ -64,14 +78,14 @@ Ctrl+C。再在新 PowerShell 终端从同一仓库打开证据目录：
 会被拒绝，扫描中的 reparse point、硬链接和特殊文件按排除原因记录。Windows 文件导入不推断 POSIX 可执行位。
 
 运行配置、脚本、冻结变更及其 blobs 的只读核验已接入同一 Windows 句柄读取器。`harness diff`
-核对既有本地证据，并由独立 worker 重建补丁和比对审计。原生句柄和 CLI 用例仍待在 Windows 实机执行。
+核对既有本地证据，并由独立 worker 重建补丁和比对审计。独立 worker 已在 Windows 原生句柄上完成 diff 核对。
 
 运行配置、脚本、公开模型描述、快照复制文件和结果凭据支持在本地控制目录中独占创建。数据写入
 同目录的临时文件并刷盘，再以禁止替换的重命名发布。结果凭据按原句柄核对类型和链接数后清理。
-控制目录需由本地用户保护，Windows 文件遵循目录继承的访问控制。原生写入用例待 Windows 实机验证。
+控制目录需由本地用户保护，Windows 文件遵循目录继承的访问控制。本机 Docker 验收已覆盖实际控制目录中的写入。
 
 冻结导出通过同卷目录句柄发布，重试保留各自的归档和变更。发布后若控制器中断，可按已记录的
-尝试把未提交变更归回。发布和归回都拒绝覆盖已有目标。原生导出用例待 Windows 实机验证。
+尝试把未提交变更归回。发布和归回都拒绝覆盖已有目标。本机跨盘用例已完成冻结导出及后续审阅。
 
 `run`、`continue-recovered`、`capture-recovery-workspace` 和 `restart-checkpoint` 已接入
 Windows 宿主路径检查。需使用本地盘符，并将控制目录放在项目以外。`PATH` 中应包含 Docker
@@ -87,7 +101,7 @@ harness --state-dir $State prepare-apply $RunId --project $Project --json
 `prepare-apply` 绑定当前文件和冻结候选，返回退出码 3。新建和删除使用 `windows-text-apply-v1`。
 需要更新已有文件的方案使用 `windows-text-apply-atomic-v2`。经 `approve` 后，`apply` 使用本地
 事务卷原子替换，并在同卷 `.harness` 目录保留原件。不具备卷事务能力时，执行在消费审批前返回 4。
-本地 Windows 与 Docker Desktop 上的 PowerShell 更新案例仍待实机运行。
+Windows Docker Desktop 的 PowerShell 验收已覆盖批准后的原子更新及独立批准的回滚。
 回写中断并确认控制器退出后，可核对日志、当前路径和同卷保留原件：
 
 ```powershell
@@ -126,16 +140,14 @@ harness --state-dir $State rollback $ContinuationId --json
 
 用续写准备结果中的 `operation.rollback_id` 和 `operation.approval_id` 执行后两步。续写支持多代，
 每代独立审批，并核对先前各代确认的文件及保留槽。基于未决观察决定的续写在准备时额外传入
-`--recovery-decision-id $RollbackRecoveryDecisionId`。完整运行、取消、恢复、审查、审批、文件回写和
-回滚仍待 Windows 实机验证。
+`--recovery-decision-id $RollbackRecoveryDecisionId`。多代续写与事务提交后中断的案例已在本机原生契约测试中通过。
 
 中断回写可使用 `record-apply-recovery` 登记对未决文件观察的决定。命令绑定恢复报告中的
 `decision_evidence_hash`，在相同项目锁下核对原生版本。可用 `inspect-apply-recovery-decision`
-查询独立审计记录。该流程的 Windows 原生用例仍待实机运行。
+查询独立审计记录。本机原生用例已核对移入保留槽的原件。
 
 已接受的回写结果可用 `prepare-rollback --recovery-decision-id` 取得独立审批，再执行回滚。
-例如，已接受原件进入保留槽的删除结果，经批准可把同一文件移回空闲目标。当前已在 Windows 句柄
-模拟中验证，原生用例仍待实机运行。
+例如，已接受原件进入保留槽的删除结果，经批准可把同一文件移回空闲目标。此案例已通过 Windows 原生契约测试。
 
 已登记决定且仍有待写入的文件时，可使用 `prepare-apply-resume --recovery-decision-id` 取得新审批。
 批准后用 `apply` 执行新操作 ID。已接受或确认的结果保持原位，原回写的日志和保留件继续可查。
@@ -143,6 +155,6 @@ harness --state-dir $State rollback $ContinuationId --json
 `review-version-cleanup` 可核对回写保留件及回滚候选槽的原生版本，并列出仍依赖这些版本的操作。
 `prepare-version-cleanup` 为选定版本保存审批请求。批准后，`execute-version-cleanup` 通过独占句柄
 重新核对并清理同卷槽中的一个保留件，`inspect-version-cleanup` 展示结果和审批消费记录。Windows 句柄
-模拟已覆盖执行路径，原生端到端用例仍待实机运行。 [操作步骤](APPLY.md#审查并清理已批准的保留版本)
+模拟和本机原生契约均已覆盖按已核实句柄清理。 [操作步骤](APPLY.md#审查并清理已批准的保留版本)
 
 Windows 原生工具链与 GUI 沙箱属于后续工作。 [回写边界](APPLY.md)

@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from coding_harness.runtime.docker_client import BoundedProcess, DockerCLI, DockerRPCError
+from coding_harness.runtime.docker_client import BoundedProcess, DockerRPCError
 
 pytestmark = pytest.mark.unit
 
@@ -40,7 +40,7 @@ async def test_combined_capture_is_bounded_while_both_streams_are_drained(monkey
         return process
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
-    result = await DockerCLI().call(["start", "literal $(command)"], limit=100)
+    result = await BoundedProcess("docker").call(["start", "literal $(command)"], limit=100)
     assert len(result.stdout) + len(result.stderr) == 100 and result.truncated
     assert calls[0][0] == ("docker", "start", "literal $(command)")
     assert "shell" not in calls[0][1]
@@ -54,7 +54,7 @@ async def test_transport_timeout_reaps_client_without_claiming_remote_stop(monke
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
     with pytest.raises(TimeoutError):
-        await DockerCLI().call(["start", "id"], timeout_seconds=0.01)
+        await BoundedProcess("docker").call(["start", "id"], timeout_seconds=0.01)
     assert process.killed and process.returncode == -9
 
 
@@ -67,7 +67,7 @@ async def test_copy_limits_are_checked_before_writing_excess_bytes(monkeypatch, 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
     path = tmp_path / "candidate.tar"
     with pytest.raises(DockerRPCError, match="SIZE_LIMIT"):
-        await DockerCLI().copy_out(["cp", "id:/workspace/.", "-"], path, limit=4)
+        await BoundedProcess("docker").copy_out(["cp", "id:/workspace/.", "-"], path, limit=4)
     assert path.stat().st_size <= 4 and process.killed
 
 
@@ -79,7 +79,7 @@ async def test_existing_destination_fails_before_starting_a_process(monkeypatch,
     path = tmp_path / "existing"
     path.write_bytes(b"keep")
     with pytest.raises(FileExistsError):
-        await DockerCLI().copy_out(["cp", "id:/workspace/.", "-"], path)
+        await BoundedProcess("docker").copy_out(["cp", "id:/workspace/.", "-"], path)
     assert path.read_bytes() == b"keep"
 
 

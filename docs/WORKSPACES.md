@@ -1,6 +1,7 @@
 # M1 工作区模块（部分实现）
 
-状态：Runner、任务卷生命周期、硬超时、脚本 CLI 和监测已实现，真实 Docker 验收待完成。
+Runner、任务卷生命周期、硬超时、脚本 CLI 和监测已在 Windows Docker Desktop 的 Linux 引擎上运行。
+新任务卷需要本机 Docker CLI 和引擎支持命名卷的 `volume-subpath` 挂载。实测版本见 [Windows 验收](WINDOWS.md)。
 `harness run` 受严格预检约束；这些模块不会成为宿主文件工具 fallback。
 
 `runtime.workspaces.create_snapshot(project, output)` 读取用户选定根目录的当前字节，不使用
@@ -65,8 +66,11 @@ complete=false 与原因，不推断删除。未知执行状态保留证据，�
 读取 atime 排除。链接、特殊文件、碰撞、变化与软限额失败均不能返回部分有效指纹。
 
 所有任务卷挂载固定 volume-nocopy，内容只来自明确导入或任务自身修改，避免 Docker 的
-默认镜像填充改变空卷。导入归档明确带根目录及 UID/GID；空卷所有权与指纹稳定性新增独立
-Docker 用例，未在资源不满足的环境冒充通过。旧镜像不强制具备新指纹能力，审批 binder
+默认镜像填充改变空卷。Docker Desktop 29.9.3 保留卷根目录的 root 所有权。新卷带
+`com.coding-harness.workspace-layout=project` 标签；控制器向未启动的导入容器复制归档，
+在卷内显式创建 UID/GID 10001 的 `project` 目录，然后移除导入容器。首次测量、工具、
+指纹及导出都将这个子目录挂在 `/workspace`。历史无布局标签的卷沿用原挂载方式。
+旧镜像不强制具备新指纹能力，审批 binder
 会检查单独的 workspace-fingerprint=1 能力声明。详见 [APPROVALS](APPROVALS.md)。
 
 ## 审阅已提交的变更

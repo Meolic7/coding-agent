@@ -71,7 +71,8 @@ from coding_harness.contracts.evaluation import FixtureValidation
 from coding_harness.contracts.recovery import RecoveryDecisionRejected, observation_hash
 from coding_harness.contracts.registry import TrialReference
 from coding_harness.contracts.rollback_recovery import RollbackRecoveryChoice
-from coding_harness.contracts.types import Budget, Run, RunStatus, content_hash, utc_now
+from coding_harness.contracts.types import Budget, Run, RunStatus, RunSummary, content_hash, utc_now
+from coding_harness.core.application import Application
 from coding_harness.evaluation.batch import (
     BatchRejected,
     ScriptedBatchRunner,
@@ -149,6 +150,18 @@ def safe_text(value: str) -> str:
 def output(value: object, *, as_json: bool) -> None:
     encoded = json.dumps(value, ensure_ascii=True, indent=None if as_json else 2)
     typer.echo(encoded)
+
+
+async def execute_cli_run(application: Application, run_id: str) -> RunSummary:
+    """Let the active controller settle its RPCs after a terminal interrupt."""
+    controller = asyncio.create_task(application.execute(run_id))
+    try:
+        return await asyncio.shield(controller)
+    except asyncio.CancelledError:
+        if controller.done():
+            return controller.result()
+        application.store.request_cancel(run_id)
+        return await controller
 
 
 def interrupted_controller(as_json: bool, run_id: str | None = None) -> Never:
@@ -2929,7 +2942,7 @@ def run(
                 trial=reference,
             )
         current_run_id = created.run_id
-        summary = asyncio.run(application.execute(created.run_id))
+        summary = asyncio.run(execute_cli_run(application, created.run_id))
         artifacts = {}
         if any(event.kind == "workspace.exported" for event in store.events(created.run_id)):
             artifacts = {

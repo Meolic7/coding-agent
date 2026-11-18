@@ -18,17 +18,7 @@ class SandboxUnavailable(ValueError):
     pass
 
 
-def create_plan(
-    config: SandboxConfig,
-    report: DockerReport,
-    run_id: str,
-    attempt_id: str,
-    command: list[str],
-    *,
-    cwd: str = ".",
-    readonly: bool = False,
-) -> DockerPlan:
-    """Only trusted configuration controls Docker flags; the model supplies command argv."""
+def require_sandbox(config: SandboxConfig, report: DockerReport) -> None:
     if (
         report.status != "PREFLIGHT_READY_NOT_VERIFIED"
         or not report.daemon_reachable
@@ -40,6 +30,21 @@ def create_plan(
         or re.fullmatch(r"sha256:[a-f0-9]{64}", report.image_id) is None
     ):
         raise SandboxUnavailable("STRICT_DOCKER_PREFLIGHT_REQUIRED")
+
+
+def create_plan(
+    config: SandboxConfig,
+    report: DockerReport,
+    run_id: str,
+    attempt_id: str,
+    command: list[str],
+    *,
+    cwd: str = ".",
+    readonly: bool = False,
+    project_subpath: bool = False,
+) -> DockerPlan:
+    """Only trusted configuration controls Docker flags; the model supplies command argv."""
+    require_sandbox(config, report)
     if re.fullmatch(r"run_[a-f0-9]{32}", run_id) is None:
         raise ValueError("Invalid run identity")
     if re.fullmatch(r"attempt_[a-f0-9]{32}", attempt_id) is None:
@@ -52,6 +57,8 @@ def create_plan(
     mount = f"type=volume,src={volume},dst=/workspace,volume-nocopy" + (
         ",readonly" if readonly else ""
     )
+    if project_subpath:
+        mount += ",volume-subpath=project"
     argv = [
         "docker",
         "create",
@@ -97,6 +104,8 @@ def create_plan(
         "max-size=1m",
         "--log-opt",
         "max-file=1",
+        "--log-opt",
+        "compress=false",
     ]
     # Docker CLI may inject proxy defaults from its own configuration even without host env copying.
     # Override every supported proxy field, including lowercase variants, with an empty value.
@@ -112,5 +121,6 @@ def create_plan(
         "PATH=/usr/local/bin:/usr/bin:/bin",
     ):
         argv.extend(["--env", value])
+    assert report.image_id is not None
     argv.extend([report.image_id, *command])
     return DockerPlan(container_name=container, volume_name=volume, argv=argv)

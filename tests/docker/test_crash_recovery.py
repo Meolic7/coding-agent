@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import os
+import signal
 import sqlite3
 import sys
 from contextlib import closing
@@ -55,6 +57,8 @@ from coding_harness.runtime.doctor import docker_report
 from coding_harness.state.sqlite import SQLiteStore
 root, project, image = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 window = sys.argv[4] if len(sys.argv) > 4 else 'result'
+if window == 'active':
+    print(os.getpid(), flush=True)
 config = Config.model_validate({'sandbox':{'image':image}})
 store = SQLiteStore(root/'state.sqlite3')
 payload = "with open('marker.txt','a') as stream: stream.write('M'); print('MARKER_WRITTEN')"
@@ -196,7 +200,10 @@ async def test_reconcile_container_creation_or_live_writer(docker_environment, t
                             if logs.returncode == 0 and b"MARKER_WRITTEN" in logs.stdout:
                                 break
                     await asyncio.sleep(0.2)
-            process.kill()
+            # A Windows venv launcher may have a different PID from its interpreter.
+            assert process.stdout is not None
+            controller_pid = int(await asyncio.wait_for(process.stdout.readline(), 5))
+            os.kill(controller_pid, signal.SIGTERM if os.name == "nt" else signal.SIGKILL)
             await process.communicate()
         with closing(SQLiteStore(database)) as store:
             (run_id,) = store.db.execute("SELECT run_id FROM runs").fetchone()
@@ -502,7 +509,11 @@ async def test_recovered_live_run_uses_real_docker_and_mock_transport(
             {"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 2}},
         ]
         raw = "".join(f"data: {json.dumps(event)}\n\n" for event in body) + "data: [DONE]\n\n"
-        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=raw)
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            stream=httpx.ByteStream(raw.encode()),
+        )
 
     monkeypatch.setattr(
         "coding_harness.bootstrap.OpenAICompatibleModel",

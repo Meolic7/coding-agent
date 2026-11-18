@@ -3,6 +3,7 @@
 import hashlib
 import os
 import stat
+import sys
 
 from coding_harness.contracts.workspace import WorkspaceLimits
 from coding_harness.evaluation.files import EvaluationDirectory
@@ -58,6 +59,8 @@ class ProjectReader:
         return name in matches
 
     def read(self, path: str) -> tuple[str | None, int, bool | None]:
+        if sys.platform == "win32":
+            raise ApplyReviewRejected("APPLY_REVIEW_SECURE_READ_UNSUPPORTED")
         parents = [os.dup(self.root)]
         links: list[tuple[int, str, int]] = []
         try:

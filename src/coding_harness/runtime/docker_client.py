@@ -3,9 +3,16 @@
 import asyncio
 import os
 import shutil
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
+
+if sys.platform == "win32":
+    _PROCESS_GROUP_FLAGS = subprocess.CREATE_NEW_PROCESS_GROUP
+else:
+    _PROCESS_GROUP_FLAGS = 0
 
 
 @dataclass(frozen=True)
@@ -101,6 +108,9 @@ class BoundedProcess:
                 else asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                # The controller handles terminal interrupts and settles the child explicitly.
+                creationflags=_PROCESS_GROUP_FLAGS,
+                start_new_session=sys.platform != "win32",
             )
         except BaseException:
             if output is not None:

@@ -133,7 +133,7 @@ def main() -> int:
         decision = record_rollback_decision(
             args.state, args.rollback_id, args.project, args.evidence_hash, args.choice
         )
-        print(decision.model_dump_json())
+        print(json.dumps(decision.model_dump(mode="json")))
         return 0
     except (
         RollbackRecoveryDecisionRejected,

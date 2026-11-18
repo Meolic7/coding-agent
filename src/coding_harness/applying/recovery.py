@@ -55,6 +55,8 @@ def read_control(
 
 
 def retained_observation(parent: Parent, operation_id: str, index: int) -> Observation:
+    if sys.platform == "win32":
+        raise ApplyRecoveryRejected("APPLY_RECOVERY_SECURE_READ_UNSUPPORTED")
     descriptors = []
     links = []
     descriptor = parent.descriptor

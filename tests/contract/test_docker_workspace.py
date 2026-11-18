@@ -55,6 +55,7 @@ class VolumeDocker(FakeDocker):
                             "labels": {
                                 "com.coding-harness.managed": "true",
                                 "com.coding-harness.run": self.run_id,
+                                "com.coding-harness.workspace-layout": "project",
                             },
                         }
                     ).encode(),
@@ -93,7 +94,10 @@ class VolumeDocker(FakeDocker):
         with tarfile.open(source) as archive:
             for member in archive:
                 if member.isfile():
-                    self.volume[member.name] = archive.extractfile(member).read()
+                    assert member.name.startswith("project/")
+                    self.volume[member.name.removeprefix("project/")] = archive.extractfile(
+                        member
+                    ).read()
 
     async def copy_out(self, arguments, destination, **kwargs):
         self.calls.append(arguments)

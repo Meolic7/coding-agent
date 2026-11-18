@@ -1,7 +1,6 @@
 """Real ScriptedModel tool flow followed by independent grading; no live model request."""
 
 import shutil
-from pathlib import Path
 
 import pytest
 
@@ -20,17 +19,19 @@ from coding_harness.state.artifacts import LocalArtifacts
 from coding_harness.state.sqlite import SQLiteStore
 
 pytestmark = pytest.mark.docker
-ROOT = Path(__file__).resolve().parents[2] / "evals/local10/F01"
 
 
-async def test_scripted_agent_candidate_is_graded_in_a_new_volume_without_changing_source(tmp_path):
-    fixture = load_fixture(ROOT, "F01")
+async def test_scripted_agent_candidate_is_graded_in_a_new_volume_without_changing_source(
+    tmp_path, local10_fixtures
+):
+    root = local10_fixtures / "F01"
+    fixture = load_fixture(root, "F01")
     config = Config.model_validate({"sandbox": {"image": fixture.manifest.image_ref}})
     report = docker_report(config.sandbox)
     if report.status != "PREFLIGHT_READY_NOT_VERIFIED":
         pytest.fail("BLOCKED_ENVIRONMENT: " + ", ".join(report.blockers), pytrace=False)
     project = tmp_path / "visible"
-    shutil.copytree(ROOT / "agent_visible", project)
+    shutil.copytree(root / "agent_visible", project)
     original = next(item for item in fixture.original.files if item.entry.path == "pagination.py")
     fixed = next(item for item in fixture.reference.files if item.entry.path == "pagination.py")
     script = ScriptDefinition(

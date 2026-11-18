@@ -3,6 +3,7 @@
 import os
 import re
 import stat
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -37,6 +38,8 @@ class _ExportDirectory:
             ) as child:
                 yield type(self)(child, self.windows)
             return
+        if sys.platform == "win32":
+            raise WorkspaceError("EXPORT_RECOVERY_SECURE_WRITE_UNSUPPORTED")
         if create:
             try:
                 os.mkdir(name, 0o700, dir_fd=self.handle)

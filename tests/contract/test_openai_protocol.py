@@ -13,7 +13,7 @@ from coding_harness.contracts.types import (
 )
 from coding_harness.core.stream import collect_turn
 from coding_harness.models.configuration import resolve_model
-from coding_harness.models.openai_compatible import OpenAICompatibleModel
+from coding_harness.models.openai_compatible import OpenAICompatibleModel, request_body
 from coding_harness.tools.schema import definitions
 
 pytestmark = pytest.mark.contract
@@ -127,6 +127,15 @@ def tool_frames():
         ),
         choice({}, "tool_calls"),
     ]
+
+
+def test_deepseek_non_thinking_mode_is_opt_in_and_bound_to_profile():
+    default = settings()
+    flash = settings(deepseek_thinking="disabled")
+    assert "thinking" not in json.loads(request_body(request(), default))
+    assert "deepseek_thinking" not in default.config.model_dump()
+    assert flash.identity_hash != default.identity_hash
+    assert json.loads(request_body(request(), flash))["thinking"] == {"type": "disabled"}
 
 
 async def test_split_tool_name_arguments_usage_and_internal_ids_roundtrip(system, store):

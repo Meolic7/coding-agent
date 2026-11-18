@@ -2,7 +2,7 @@ import tomllib
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, SerializerFunctionWrapHandler, model_serializer, model_validator
 
 from coding_harness.contracts.memory import MemoryKind
 from coding_harness.contracts.types import Budget, Contract, ModelPrice, content_hash
@@ -30,8 +30,17 @@ class OpenAIModelConfig(Contract):
     output_token_field: Literal["max_tokens", "max_completion_tokens"]
     supports_tools: Literal[True]
     stream_usage: bool = True
+    deepseek_thinking: Literal["disabled"] | None = None
     temperature: float | None = Field(default=None, ge=0, le=2, allow_inf_nan=False)
     request_timeout_seconds: int = Field(default=60, ge=1, le=300)
+
+    @model_serializer(mode="wrap")
+    def serialize_profile(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        profile: dict[str, Any] = handler(self)
+        if self.deepseek_thinking is None:
+            # Preserve saved configuration hashes for profiles predating this option.
+            profile.pop("deepseek_thinking", None)
+        return profile
 
     @model_validator(mode="after")
     def explicit_limits(self) -> "OpenAIModelConfig":

@@ -46,7 +46,7 @@ tests and return success. Offline fake transport tests do not satisfy this accep
 
 The CLI now accepts explicit JSON scripts through the Docker backend; see ../README.md and
 ../examples/f01-script.json. Required preflight runs before workspace preparation and rejects missing
-resource capabilities. Resource acceptance and Windows testing retain separate pending statuses.
+resource capabilities. See [Windows acceptance](../docs/WINDOWS.md) for the Docker Desktop results.
 
 The independent local10 grader uses the immutable image recorded in each versioned fixture manifest:
 
@@ -60,3 +60,38 @@ These commands require the fixture's recorded image to be available; HARNESS_TES
 silently replace a frozen fixture image. Changing that identity requires a fixture version update.
 Each original/reference/empty grading job uses a fresh task volume and controlled trusted tests.
 Missing resource controls fail before grading starts, rather than executing fixture tests on the host.
+
+### Transfer the local10-dev-1 grading image
+
+Commit `238ef7e` records the build of the image pinned by local10-dev-1.
+On a trusted Docker host that still holds this exact image, run:
+
+```sh
+image=sha256:0ca3de7e74e7779f9a6133dbca9aed1a8e5703e084fc002857265b20e186fd5c
+docker image inspect "$image" --format '{{.Id}}' &&
+  docker image save -o local10-dev-1.tar "$image" &&
+  sha256sum local10-dev-1.tar
+```
+
+Transfer the archive and obtain the expected SHA-256 from the trusted source.
+On the Windows grading host, run from the repository root:
+
+```powershell
+$archive = Read-Host 'Path to the grading image archive'
+$expected = Read-Host 'SHA-256 supplied by the source'
+if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+    throw 'Grading archive checksum mismatch'
+}
+docker image load -i $archive
+if ($LASTEXITCODE -ne 0) { throw 'Grading image import failed' }
+$id = (Get-Content evals/local10/F01/manifest.json -Raw | ConvertFrom-Json).image_ref
+$loaded = docker image inspect $id --format '{{.Id}}'
+if ($LASTEXITCODE -ne 0 -or $loaded -ne $id) { throw 'Pinned grading image unavailable' }
+uv run python scripts/check_docker.py --required --image $id
+```
+
+If the original image is unavailable, version the fixture suite for the replacement image and
+validate all ten original/reference/empty triples before recording scores against the new version.
+For Docker pytest runs against that version, set `HARNESS_TEST_LOCAL10` to the absolute suite
+directory. Each grader still uses the immutable image in its selected manifest. With the variable
+unset, the tests use the historical suite in this repository.

@@ -161,7 +161,10 @@ def windows_host(monkeypatch):
             }
         else:
             assert args[2] == "coding_harness.applying.execute" and kwargs["timeout_seconds"] == 60
-            result = execute_apply(Path(args[3]), args[4])
+            try:
+                result = execute_apply(Path(args[3]), args[4])
+            except ApprovalRejected as exc:
+                return DockerOutput(7, json.dumps({"error_code": exc.code}).encode(), b"")
             payload = {
                 "operation_id": result.operation.operation_id,
                 "identity_hash": result.operation.identity_hash,
@@ -202,7 +205,7 @@ async def test_windows_create_delete_consumes_only_explicit_approval(tmp_path, w
     view = await prepare.prepare_apply(state, run.run_id, project)
     assert view.execution_available
     key = view.operation.operation_id
-    with pytest.raises(ApprovalRejected, match="WAITING_APPROVAL"):
+    with pytest.raises(ApplyOperationRejected, match="WAITING_APPROVAL"):
         await apply_in_worker(state, key)
     assert (project / "delete.txt").exists()
     approve(state, view)
@@ -269,7 +272,7 @@ async def assert_updated(tmp_path):
     target = project / "src/数据.txt"
     old_identity = target.stat().st_ino
     key = pending.operation.operation_id
-    with pytest.raises(ApprovalRejected, match="WAITING_APPROVAL"):
+    with pytest.raises(ApplyOperationRejected, match="WAITING_APPROVAL"):
         await apply_in_worker(state, key)
     approve(state, pending)
     result = await apply_in_worker(state, key)

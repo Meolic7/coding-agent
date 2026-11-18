@@ -114,6 +114,8 @@ def request_body(request: ModelRequest, settings: ResolvedModel) -> bytes:
         ]
     if settings.config.stream_usage:
         body["stream_options"] = {"include_usage": True}
+    if settings.config.deepseek_thinking is not None:
+        body["thinking"] = {"type": settings.config.deepseek_thinking}
     if settings.config.temperature is not None:
         body["temperature"] = settings.config.temperature
     encoded = json.dumps(body, ensure_ascii=True, allow_nan=False).encode()

@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 
 from coding_harness.bootstrap import _tool, build_docker_run, demo_turns
 from coding_harness.cli.main import app as cli
+from coding_harness.cli.main import execute_cli_run
 from coding_harness.config import Config
 from coding_harness.contracts.errors import CancellationRequested, ExecutionUncertain
 from coding_harness.contracts.types import RunCancellation, RunStatus, content_hash, new_id
@@ -59,8 +60,9 @@ async def test_unexpected_resource_records_prevent_created_run_shortcut(system, 
     assert result.run.status == RunStatus.RECOVERY_REQUIRED
 
 
-async def test_independent_request_interrupts_model_and_cancels_only_after_wait_ends(
-    system, store, tmp_path
+@pytest.mark.parametrize("source", ["independent", "terminal"])
+async def test_cancellation_interrupts_model_and_confirms_only_after_wait_ends(
+    system, store, tmp_path, source
 ):
     started, ended = asyncio.Event(), asyncio.Event()
 
@@ -75,17 +77,20 @@ async def test_independent_request_interrupts_model_and_cancels_only_after_wait_
                 yield
 
     application, runner, _, run = system([], model=WaitingModel())
-    task = asyncio.create_task(application.execute(run.run_id))
+    task = asyncio.create_task(execute_cli_run(application, run.run_id))
     await asyncio.wait_for(started.wait(), 2)
     connection = SQLiteStore(tmp_path / "control" / "state.sqlite3")
     try:
-        with pytest.raises(Timeout):
-            await cancels(connection, tmp_path).cancel(run.run_id)
-        assert connection.read_run(run.run_id).cancel_requested
+        if source == "terminal":
+            task.cancel()
+        else:
+            with pytest.raises(Timeout):
+                await cancels(connection, tmp_path).cancel(run.run_id)
     finally:
         connection.close()
     result = await asyncio.wait_for(task, 2)
     assert ended.is_set() and result.run.status == RunStatus.CANCELLED
+    assert store.read_run(run.run_id).cancel_requested
     assert not runner.executions
     assert len(result.usage) == 1 and result.usage[0].input_tokens is None
 

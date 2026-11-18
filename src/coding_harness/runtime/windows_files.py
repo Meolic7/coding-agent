@@ -128,10 +128,17 @@ class WindowsVersion:
             and self.volume == volume
             and self.file_id == entry.file_id
             and self.attributes == entry.attributes
-            and self.modified == entry.modified
-            and self.changed == entry.changed
             and self.directory == entry.directory
-            and (self.directory or self.size == entry.size)
+            # NTFS can retain older directory timestamps in its parent's index.
+            # The caller checks the opened directory's version across traversal.
+            and (
+                self.directory
+                or (
+                    self.size == entry.size
+                    and self.modified == entry.modified
+                    and self.changed == entry.changed
+                )
+            )
         )
 
 

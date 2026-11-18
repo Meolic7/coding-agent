@@ -40,7 +40,7 @@ async def test_real_export_is_reviewable_and_subsequent_host_edits_are_conflicts
         pytest.fail("BLOCKED_ENVIRONMENT: " + ", ".join(report.blockers), pytrace=False)
     project, state = tmp_path / "project", tmp_path / "control"
     await asyncio.to_thread(project.mkdir)
-    await asyncio.to_thread((project / "main.py").write_text, "# old\n")
+    await asyncio.to_thread((project / "main.py").write_text, "# old\n", newline="\n")
     store = SQLiteStore(state / "state.sqlite3")
     workspace = None
     try:
@@ -89,14 +89,16 @@ async def test_real_export_is_reviewable_and_subsequent_host_edits_are_conflicts
         assert cancelled.cancellation_confirmed and cancelled.operation.files_written == 0
         assert cancelled.operation.approval.approval.consumed_at is None
         assert (await apply_in_worker(state, revoked.operation.operation_id)).status == "CANCELLED"
-        await asyncio.to_thread((project / "main.py").write_text, "# local user edit\n")
+        await asyncio.to_thread(
+            (project / "main.py").write_text, "# local user edit\n", newline="\n"
+        )
         review = await review_in_worker(state, run.run_id, project)
         assert review.status == "CONFLICT" and not review.apply_authorized
         assert (project / "main.py").read_text() == "# local user edit\n"
         conflicted = await apply_in_worker(state, prepared.operation.operation_id)
         assert conflicted.status == "CONFLICT" and conflicted.approval.approval.consumed_at is None
         assert (project / "main.py").read_text() == "# local user edit\n"
-        await asyncio.to_thread((project / "main.py").write_text, "# old\n")
+        await asyncio.to_thread((project / "main.py").write_text, "# old\n", newline="\n")
         replacement = await prepare_apply(state, run.run_id, project)
         ApprovalService(store).decide(run.run_id, replacement.operation.approval_id, True)
         applied = await apply_in_worker(state, replacement.operation.operation_id)
@@ -141,8 +143,11 @@ async def test_real_export_is_reviewable_and_subsequent_host_edits_are_conflicts
             == reviewed_rollback.confirmed_file_results
             == 1
         )
-        assert reviewed_rollback.entries[0].original_matches_plan
-        assert reviewed_rollback.entries[0].counter_state == "EXPECTED_CANDIDATE"
+        entry = reviewed_rollback.entries[0]
+        assert entry.current_state == "RESTORED" and entry.assessment == "RECORDED_RESTORE_OBSERVED"
+        # Windows moves the original back to its project path during rollback.
+        assert entry.original_matches_plan is (os.name != "nt")
+        assert entry.counter_state == "EXPECTED_CANDIDATE"
         assert not reviewed_rollback.continuation_authorized
         assert store.read_run(run.run_id).status == RunStatus.COMPLETED
         assert ApplyOperations(store).record(replacement.operation.operation_id).status == "APPLIED"
@@ -161,8 +166,8 @@ from pathlib import Path
 from coding_harness.applying.rollback_execute import execute_rollback
 from coding_harness.state.rollback import RollbackOperations
 real = RollbackOperations.file_restored
-def restored(self, rollback_id):
-    real(self, rollback_id)
+def restored(self, rollback_id, **versions):
+    real(self, rollback_id, **versions)
     print('RESTORED', flush=True)
     sys.stdin.readline()
 RollbackOperations.file_restored = restored
@@ -182,7 +187,7 @@ async def test_real_export_supports_a_new_approved_continuation_after_partial_st
     project, state = tmp_path / "project", tmp_path / "control"
     project.mkdir()
     for name in ("a", "b"):
-        (project / name).write_text("# old " + name + "\n")
+        (project / name).write_text("# old " + name + "\n", newline="\n")
     store = SQLiteStore(state / "state.sqlite3")
     workspace = None
     child = None
@@ -229,7 +234,8 @@ async def test_real_export_supports_a_new_approved_continuation_after_partial_st
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        assert await asyncio.wait_for(child.stdout.readline(), 15) == b"RESTORED\n"
+        marker = await asyncio.wait_for(child.stdout.readline(), 15)
+        assert marker.rstrip(b"\r\n") == b"RESTORED"
         assert (
             await asyncio.to_thread(cancel_rollback, state, parent.rollback_id)
         ).status == "CANCEL_PENDING"

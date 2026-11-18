@@ -4,12 +4,19 @@
 
 | 阶段 | implementation_status | verification_status |
 | --- | --- | --- |
-| M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收；Windows CI 已配置，未实测 |
-| M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出、变更审阅和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
-| M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、显式清理和放弃、工具 ASK、审批续接、检查点重启、结果补记、续接、导出恢复及本地 OTLP 追踪 | 离线恢复、审批、取消、清理、检查点、结果补记、续接及本地追踪 PASS；真实验收受环境阻塞 |
-| M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、脚本/显式实时批次、公开输入核对和只读汇总；真实模型批次验收待补齐 | 离线协议/评分/报告/登记/脚本与实时编排 PASS；真实服务/评分与 Windows NOT_RUN |
-| M4 上下文与记忆 | COMPLETE：完整和近期视图、确定性证据压缩、结构化模型摘要、四类项目记忆及来源、失效和预算引用 | 离线 CTX01/CTX02 PASS；真实 Docker BLOCKED_ENVIRONMENT；模型质量与成本影响 NOT_RUN |
-| M5 Windows/apply | COMPLETE：实现回写、独立回滚、取消、恢复审查、未决决定与独立续写，保留版本清理，以及 Windows 入口与验收脚本 | Linux 文件故障、版本核对、回滚与多代续写 PASS。Windows 有句柄模拟证据，APP02 真实 Docker 来源和 Windows 实机验收 NOT_RUN |
+| M0 离线骨架 | COMPLETE | PASS：Linux/Python 3.12 离线验收、Windows 11 本机 Offline 五步与适用离线回归。见 [Windows 验收](WINDOWS.md) |
+| M1 真实沙箱 | DockerRunner、worker、任务卷、脚本 CLI、监测、导出、变更审阅和镜像已实现 | Windows Docker Desktop 真实执行、冻结导出和资源清理通过。云端开发机仍缺资源限制 |
+| M2 恢复与审批 | UNKNOWN、协调/取消、显式清理和放弃、工具 ASK、审批续接、检查点重启、结果补记、续接、导出恢复及本地 OTLP 追踪 | Windows 真实容器的审批续接、活动取消、Ctrl+C 后重新核对通过 |
+| M3 模型与评测 | 实时入口/预算、local10、独立评分、登记及批次编排已实现 | 十题评分对照 30/30 符合预期。DeepSeek Flash 真实 API 首次作答 10/10 通过。历史版本固定镜像仍待验证。[实测结果](../README.md#deepseek-flash-十题实测) |
+| M4 上下文与记忆 | 完整和近期视图、确定性证据压缩、结构化模型摘要、四类项目记忆及来源、失效和预算引用 | 离线 CTX01/CTX02、真实容器读取与证据压缩通过。模型质量与成本影响待测 |
+| M5 Windows/apply | 回写、独立回滚、取消、恢复审查、未决决定与独立续写、保留版本清理及 Windows 验收脚本 | Windows Docker Desktop 同盘和跨盘均通过冲突检测、审批、CRLF 原件回滚、资源清理。Linux 宿主的 APP02 中断用例需独立运行 |
+
+本机 Windows 离线回归 785 passed、878 skipped、33 deselected。断网 Linux 容器中运行离线
+回归为 1635 passed、27 skipped、33 deselected。最终 wheel 的 Linux 取消、任务卷与客户端
+定向回归另有 36 passed。两种平台目标的 mypy 均检查 130 个源文件，Ruff 检查和格式检查通过。
+最终本机非付费 Docker 全套为 32 passed、1 skipped（Linux 宿主专用 APP02），耗时 17 分 20 秒。
+执行镜像和十题评分夹具均显式选择本地固定版本。十题评分使用的 30 个任务卷已通过身份核对清理，评分记录可独立复查。
+[十题版本及复验命令](EVALUATION.md#windows-docker-desktop-十题实测)
 
 ## 已实现
 

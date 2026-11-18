@@ -3,7 +3,6 @@
 import asyncio
 import json
 import os
-from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -26,13 +25,15 @@ from coding_harness.state.trials import TrialRegistry
 pytestmark = pytest.mark.docker
 
 
-def test_real_registered_repetitions_have_fresh_sessions_and_keep_all_slots(tmp_path):
+def test_real_registered_repetitions_have_fresh_sessions_and_keep_all_slots(
+    tmp_path, local10_fixtures
+):
     sandbox = SandboxConfig(image=os.environ.get("HARNESS_TEST_IMAGE"))
     report = docker_report(sandbox)
     if report.status != "PREFLIGHT_READY_NOT_VERIFIED":
         pytest.fail("BLOCKED_ENVIRONMENT: " + ", ".join(report.blockers), pytrace=False)
     config = Config(sandbox=sandbox)
-    fixtures = Path(__file__).resolve().parents[2] / "evals/local10"
+    fixtures = local10_fixtures
     bundle = load_fixture(fixtures / "F01", "F01")
     task = "REGISTERED_READ_ONLY_SMOKE_NOT_GRADED"
     script = ScriptDefinition(
@@ -119,9 +120,11 @@ def test_real_registered_repetitions_have_fresh_sessions_and_keep_all_slots(tmp_
             assert result.exit_code == 0, result.output
         bindings = TrialRegistry(store).bindings(plan.plan_id)
         assert len({b.session_id for b in bindings}) == len({b.run_id for b in bindings}) == 2
-        assert all(
-            store.model_requests(b.run_id) == [] and store.usages(b.run_id) == [] for b in bindings
-        )
+        for binding in bindings:
+            assert store.model_requests(binding.run_id) == []
+            usage = store.usages(binding.run_id)
+            assert len(usage) == store.read_run(binding.run_id).model_turns > 0
+            assert all(item.source == "unknown" and item.cost is None for item in usage)
         result = CliRunner().invoke(
             app,
             [

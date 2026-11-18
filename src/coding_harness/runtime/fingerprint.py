@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 
 from coding_harness.contracts.workspace import FingerprintLimits, WorkspaceFingerprint
@@ -33,7 +34,11 @@ def fingerprint_workspace(
 ) -> WorkspaceFingerprint:
     """Hash without importing files, interpreting content, following links or writing a snapshot."""
     limits = limits or FingerprintLimits()
-    if os.open not in os.supports_dir_fd or os.scandir not in os.supports_fd:
+    if (
+        sys.platform == "win32"
+        or os.open not in os.supports_dir_fd
+        or os.scandir not in os.supports_fd
+    ):
         raise WorkspaceError("FINGERPRINT_SECURE_SCAN_UNSUPPORTED")
     metadata: dict[str, tuple[int, ...]] = {}
     records: dict[str, dict[str, object]] = {}

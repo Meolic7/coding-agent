@@ -104,6 +104,8 @@ def _one_file(
     slots: PrivateSlots,
     atomic: AtomicRename,
 ) -> tuple[Observation, Observation]:
+    if sys.platform == "win32":
+        raise RollbackRejected("ROLLBACK_WRITER_PLATFORM_UNSUPPORTED")
     plan = operation.plan.source.plan
     assert root.descriptor is not None
     # Rebuild the bounded case-fold index at each dispatch, including absent creation paths.

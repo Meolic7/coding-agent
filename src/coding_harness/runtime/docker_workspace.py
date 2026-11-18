@@ -28,7 +28,7 @@ from coding_harness.runtime.docker_recovery import (
     ObservationUnavailable,
     OwnershipMismatch,
 )
-from coding_harness.runtime.docker_runner import DockerRunner
+from coding_harness.runtime.docker_runner import VOLUME_LAYOUT_LABEL, DockerRunner
 from coding_harness.runtime.export_recovery import (
     prepare_export,
     preserve_export,
@@ -128,7 +128,7 @@ class DockerWorkspace:
         self, request: ExecutionRequest, snapshot_id: object, manifest_hash: object
     ) -> None:
         self.cancel_checkpoint()
-        await run_job("archive", self.root / "snapshot", self.root / "import.tar")
+        await run_job("volume-archive", self.root / "snapshot", self.root / "import.tar")
         self.cancel_checkpoint()
         existing = await self.runner.client.call(
             [
@@ -156,6 +156,8 @@ class DockerWorkspace:
                 f"com.coding-harness.run={self.runner.run_id}",
                 "--label",
                 f"{VOLUME_ATTEMPT_LABEL}={request.attempt_id}",
+                "--label",
+                f"{VOLUME_LAYOUT_LABEL}=project",
                 self.volume_name,
             ],
             limit=4096,
@@ -171,7 +173,7 @@ class DockerWorkspace:
             {"volume_name": self.volume_name, "attempt_id": request.attempt_id},
         )
         self.cancel_checkpoint()
-        identity = await self.runner.prepare_execution(request)
+        identity = await self.runner.prepare_execution(request, import_volume_root=True)
         self.store.event(self.runner.run_id, "workspace.execution_created", identity.model_dump())
         self.cancel_checkpoint()
         self.control_uncertain = True
@@ -181,6 +183,19 @@ class DockerWorkspace:
         )
         self.control_uncertain = False
         self.cancel_checkpoint()
+        # The import container is never started. Measure using the same subpath as every tool.
+        self.store.event(
+            self.runner.run_id, "workspace.imported", {"attempt_id": request.attempt_id}
+        )
+        await self.runner.result_committed(identity)
+        request = self._prepare_request()
+        self.store.event(
+            self.runner.run_id,
+            "workspace.monitor_intent",
+            {"attempt_id": request.attempt_id, "stage": "import"},
+        )
+        identity = await self.runner.prepare_execution(request)
+        self.store.event(self.runner.run_id, "workspace.execution_created", identity.model_dump())
         measurement = await self.runner.execute(request)
         self.cancel_checkpoint()
         if measurement.status != "succeeded":

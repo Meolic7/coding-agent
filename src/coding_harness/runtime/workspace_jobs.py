@@ -26,6 +26,7 @@ from coding_harness.runtime.workspaces import (
 _OPERATIONS = {
     "snapshot",
     "archive",
+    "volume-archive",
     "export",
     "blocked",
     "checkpoint",
@@ -114,9 +115,11 @@ def main() -> int:
                 "snapshot_id": snapshot.snapshot_id,
                 "manifest_hash": snapshot.manifest_hash,
             }
-        elif args.operation == "archive" and len(paths) == 2:
+        elif args.operation in {"archive", "volume-archive"} and len(paths) == 2:
             with paths[1].open("xb") as stream:
-                write_snapshot_archive(paths[0], stream)
+                write_snapshot_archive(
+                    paths[0], stream, for_task_volume=args.operation == "volume-archive"
+                )
             paths[1].chmod(0o600)
             response = {"archived": True}
         elif args.operation == "export" and len(paths) == 3:

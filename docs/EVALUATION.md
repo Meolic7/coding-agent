@@ -1,10 +1,34 @@
 # 独立评测准备（M3 部分实现）
 
 当前实现候选产物校验、冻结重建、local10 静态检查、Docker 评分后端与夹具运行验证入口。
-当前云端资源预检受阻，真实评分执行尚未验证；真实模型 trial 也未运行。候选有效不等于题目通过。
+Windows Docker Desktop 已运行十题评分对照和 DeepSeek Flash 真实 API 批次。[模型实测结果](../README.md#deepseek-flash-十题实测)
 M1 的 F01/F04 仍为草稿，见 [fixtures](../evals/fixtures/README.md)。
 项目记忆当前只通过显式 CLI 管理；run/eval 不读取记忆表，评分 run 不能作为命令记忆来源。
 已有试验的计划绑定、只读汇总与费用边界见 [REPORTING](REPORTING.md)。
+
+## Windows Docker Desktop 十题实测
+
+2026-11-18，本地版本 `local10-dev-1-local-378bdd77ac9c` 使用镜像
+`sha256:378bdd77ac9c79b502f012b9fc58c9600a2be73278ba8c090db53b66fa7f4977`。
+从仓库的 `evals/local10` 复制夹具后，更新 suite 与十份 manifest 的版本号以及各 manifest 的
+`image_ref`。题面、源码、参考修复和评分测试沿用原字节。十份参考修复通过，十份原始代码和
+十份空候选均被测试拒绝。共使用 30 个独立评分任务，模型请求数为 0。候选独立评分与脚本及模拟
+HTTP 批次也在此版本上通过。本机导出镜像 tar 的 SHA-256 为
+`31db454cc64a91d8a6b418576dde8380062280082be2c3e5b82573defabd1171`。
+
+在已准备好本地夹具与镜像的 Windows 项目根目录，可用以下命令复验。每次选择新的状态目录以保留证据。
+
+```powershell
+$suite = (Resolve-Path (Read-Host '已准备的 local10 夹具目录')).Path
+$env:HARNESS_TEST_LOCAL10 = $suite
+$env:HARNESS_TEST_IMAGE = (Get-Content "$suite\F01\manifest.json" -Raw | ConvertFrom-Json).image_ref
+$state = Join-Path $env:TEMP ("harness-grading-" + [guid]::NewGuid())
+uv run harness --state-dir $state eval validate-fixtures --fixtures $suite --suite local10 --json
+uv run pytest -m "docker and not live_llm"
+```
+
+仓库历史版本固定的镜像以 `0ca3de7e` 开头。复验该版本需要持有者提供精确镜像与校验值。
+[镜像导入步骤](../docker/README.md#transfer-the-local10-dev-1-grading-image)
 
 ## 输入与信任边界
 

@@ -33,7 +33,7 @@ def test_real_cli_continues_decided_edit_without_reimporting_deleted_host_projec
     project, control = tmp_path / "project", tmp_path / "control"
     project.mkdir()
     original = "raise RuntimeError('never execute target code')\n"
-    (project / "inert.py").write_text(original)
+    (project / "inert.py").write_text(original, newline="\n")
     config = tmp_path / "ask.toml"
     config.write_text(f'[sandbox]\nimage = "{sandbox.image}"\n[policy]\nprofile = "ask_writes"\n')
     definition = ScriptDefinition(
@@ -95,7 +95,10 @@ def test_real_cli_continues_decided_edit_without_reimporting_deleted_host_projec
         assert summary["attempts"][0]["status"] == "SUCCEEDED"
         assert summary["verification"] == "NOT_GRADED"
         assert store.approvals(run_id)[0].consumed_at is not None
-        assert store.model_requests(run_id) == [] and store.usages(run_id) == []
+        assert store.model_requests(run_id) == []
+        usage = store.usages(run_id)
+        assert len(usage) == 2
+        assert all(item.source == "unknown" and item.cost is None for item in usage)
         assert sum(e.kind == "workspace.prepared" for e in store.events(run_id)) == 1
         assert sum(e.kind == "workspace.reopened" for e in store.events(run_id)) == 1
     finally:

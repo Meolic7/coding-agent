@@ -18,11 +18,12 @@ from coding_harness.contracts.types import (
     action_hash,
 )
 from coding_harness.runtime.docker_client import DockerOutput, DockerTransport
-from coding_harness.runtime.docker_plan import SandboxUnavailable, create_plan
+from coding_harness.runtime.docker_plan import SandboxUnavailable, create_plan, require_sandbox
 from coding_harness.runtime.doctor import DockerReport
 from coding_harness.tools.schema import RunCommand
 
 _WORKER = ["python", "-I", "-m", "coding_harness.runtime.sandbox_worker"]
+VOLUME_LAYOUT_LABEL = "com.coding-harness.workspace-layout"
 _INSPECT = (
     '{"id":{{json .Id}},"name":{{json .Name}},'
     '"labels":{{json .Config.Labels}},"state":{{json .State}}}'
@@ -61,7 +62,9 @@ class DockerRunner:
         if self.cancel_requested:
             raise CancellationRequested()
 
-    async def prepare_execution(self, request: ExecutionRequest) -> ExecutionIdentity:
+    async def prepare_execution(
+        self, request: ExecutionRequest, *, import_volume_root: bool = False
+    ) -> ExecutionIdentity:
         self.cancel_checkpoint()
         if request.run_id != self.run_id or request.attempt_id in self.identities:
             raise ExecutionUncertain("Duplicate or foreign execution attempt")
@@ -71,6 +74,10 @@ class DockerRunner:
         else:
             command, cwd = _WORKER, "."
         try:
+            require_sandbox(self.config, self.report)
+            layout = await self.verify_volume()
+            if import_volume_root and layout != "project":
+                raise ExecutionUncertain("New task volume layout was not confirmed")
             plan = create_plan(
                 self.config,
                 self.report,
@@ -79,6 +86,7 @@ class DockerRunner:
                 command,
                 cwd=cwd,
                 readonly=self.readonly,
+                project_subpath=layout == "project" and not import_volume_root,
             )
         except SandboxUnavailable as exc:
             raise HarnessError(
@@ -88,7 +96,6 @@ class DockerRunner:
                     message="Required Docker capabilities are unavailable",
                 )
             ) from exc
-        await self.verify_volume()
         self.cancel_checkpoint()
         try:
             output = await self.client.call(plan.argv[1:])
@@ -121,7 +128,7 @@ class DockerRunner:
         self.cancel_checkpoint()
         return identity
 
-    async def verify_volume(self) -> None:
+    async def verify_volume(self) -> str | None:
         output = await self.client.call(
             [
                 "volume",
@@ -142,6 +149,12 @@ class DockerRunner:
                 or data["labels"]["com.coding-harness.run"] != self.run_id
             ):
                 raise ValueError("Ownership mismatch")
+            layout = data["labels"].get(VOLUME_LAYOUT_LABEL)
+            if layout is None:
+                return None  # Existing runs mount the volume root.
+            if layout != "project":
+                raise ValueError("Unknown workspace layout")
+            return "project"
         except (ValueError, KeyError, TypeError) as exc:
             raise ExecutionUncertain("Task volume is missing or ownership is unknown") from exc
 

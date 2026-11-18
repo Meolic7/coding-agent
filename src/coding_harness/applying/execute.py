@@ -103,6 +103,8 @@ def _perform(
     root: int,
     atomic: AtomicRename,
 ) -> None:
+    if sys.platform == "win32":
+        raise ApplyOperationRejected("APPLY_ATOMIC_PLATFORM_UNSUPPORTED")
     plan = operation.plan
     project = Path(plan.project_root_ref)
     observed: list[tuple[tuple[int, int], Observation]] = []

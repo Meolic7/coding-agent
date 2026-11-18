@@ -3,12 +3,11 @@
 import asyncio
 import json
 import os
-from pathlib import Path
 
 import httpx
 import pytest
 
-from coding_harness.bootstrap import _tool, prepare_live_model
+from coding_harness.bootstrap import _tool, cleanup_run, prepare_live_model
 from coding_harness.config import Config, SandboxConfig
 from coding_harness.contracts.reporting import EvaluationPlan, TrialSlot
 from coding_harness.contracts.types import StopReason, TextDelta, TurnCompleted, content_hash
@@ -24,21 +23,18 @@ from coding_harness.evaluation.live_runner import LiveBatchRunner
 from coding_harness.evaluation.registry import prepare_registration
 from coding_harness.models.openai_compatible import OpenAICompatibleModel
 from coding_harness.models.scripts import ScriptDefinition
-from coding_harness.runtime.docker_client import DockerCLI
-from coding_harness.runtime.docker_runner import DockerRunner
-from coding_harness.runtime.docker_workspace import DockerWorkspace
 from coding_harness.runtime.doctor import docker_report
-from coding_harness.state.artifacts import LocalArtifacts
 from coding_harness.state.sqlite import SQLiteStore
 from coding_harness.state.trials import TrialRegistry
 
 pytestmark = pytest.mark.docker
-FIXTURES = Path(__file__).resolve().parents[2] / "evals/local10"
 
 
-async def test_real_scripted_batch_keeps_independent_failed_tests_in_its_denominator(tmp_path):
+async def test_real_scripted_batch_keeps_independent_failed_tests_in_its_denominator(
+    tmp_path, local10_fixtures
+):
     config = Config(sandbox=SandboxConfig(image=os.environ.get("HARNESS_TEST_IMAGE")))
-    fixtures = FIXTURES
+    fixtures = local10_fixtures
     bundle = await asyncio.to_thread(load_fixture, fixtures / "F01", "F01")
     report = await asyncio.to_thread(docker_report, config.sandbox)
     if report.status != "PREFLIGHT_READY_NOT_VERIFIED":
@@ -107,21 +103,14 @@ async def test_real_scripted_batch_keeps_independent_failed_tests_in_its_denomin
         assert all(store.model_requests(b.run_id) == [] for b in bindings)
     finally:
         try:
-            for run_id in runner.agent_ids:
-                workspace = DockerWorkspace(
-                    DockerRunner(
-                        config.sandbox, report, run_id, DockerCLI(), LocalArtifacts(state, run_id)
-                    ),
-                    state,
-                    store,
-                )
-                await workspace.cleanup()
+            for run_id in runner.agent_ids + runner.grading_ids:
+                await cleanup_run(state, store, run_id)
         finally:
             store.close()
 
 
 async def test_real_docker_live_controller_batch_with_mock_http_and_no_paid_service(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, local10_fixtures
 ):
     config = Config.model_validate(
         {
@@ -142,7 +131,7 @@ async def test_real_docker_live_controller_batch_with_mock_http_and_no_paid_serv
     report = await asyncio.to_thread(docker_report, config.sandbox)
     if report.status != "PREFLIGHT_READY_NOT_VERIFIED":
         pytest.fail("BLOCKED_ENVIRONMENT: " + ", ".join(report.blockers), pytrace=False)
-    bundle = await asyncio.to_thread(load_fixture, FIXTURES / "F01", "F01")
+    bundle = await asyncio.to_thread(load_fixture, local10_fixtures / "F01", "F01")
     grader_report = await asyncio.to_thread(
         docker_report, config.sandbox.model_copy(update={"image": bundle.manifest.image_ref})
     )
@@ -234,7 +223,7 @@ async def test_real_docker_live_controller_batch_with_mock_http_and_no_paid_serv
     )
     state = tmp_path / "control"
     store = SQLiteStore(state / "state.sqlite3")
-    record = TrialRegistry(store).register(prepare_registration(plan, FIXTURES))
+    record = TrialRegistry(store).register(prepare_registration(plan, local10_fixtures))
     definition = LiveBatch(
         plan_id=plan.plan_id,
         registered_plan_hash=record.plan_hash,
@@ -243,7 +232,7 @@ async def test_real_docker_live_controller_batch_with_mock_http_and_no_paid_serv
             for t in plan.trials
         ],
     )
-    prepared = prepare_live_batch(definition, FIXTURES, state)
+    prepared = prepare_live_batch(definition, local10_fixtures, state)
     runner = LiveBatchRunner(prepared)
     try:
         result = await runner.run()
@@ -267,13 +256,7 @@ async def test_real_docker_live_controller_batch_with_mock_http_and_no_paid_serv
         assert not repeated.allocated_agent_run_ids and not repeated.allocated_grading_run_ids
     finally:
         try:
-            for run_id in runner.agent_ids:
-                await DockerWorkspace(
-                    DockerRunner(
-                        config.sandbox, report, run_id, DockerCLI(), LocalArtifacts(state, run_id)
-                    ),
-                    state,
-                    store,
-                ).cleanup()
+            for run_id in runner.agent_ids + runner.grading_ids:
+                await cleanup_run(state, store, run_id)
         finally:
             store.close()

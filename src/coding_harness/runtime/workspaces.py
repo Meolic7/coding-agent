@@ -8,6 +8,7 @@ import io
 import json
 import os
 import stat
+import sys
 import tarfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -121,6 +122,8 @@ def _copy_blob(read: Callable[[int], bytes], destination: Path, limit: int) -> t
 
 @contextmanager
 def _open_directory(parent_fd: int, name: str) -> Iterator[int]:
+    if sys.platform == "win32":
+        raise WorkspaceError("SECURE_SNAPSHOT_PLATFORM_UNSUPPORTED")
     descriptor = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
     try:
         yield descriptor
@@ -132,7 +135,7 @@ def create_snapshot(
     project: Path, output: Path, limits: WorkspaceLimits = _DEFAULT_LIMITS
 ) -> WorkspaceSnapshot:
     """Import through the platform's anchored file reader."""
-    if os.name == "nt":
+    if sys.platform == "win32":
         from coding_harness.runtime.windows_snapshot import create_windows_snapshot
 
         return create_windows_snapshot(project, output, limits)
@@ -276,7 +279,11 @@ def _read_blob(directory: Path, item: FileEntry, limits: WorkspaceLimits) -> byt
 
 
 def write_snapshot_archive(
-    snapshot_dir: Path, destination: BinaryIO, limits: WorkspaceLimits = _DEFAULT_LIMITS
+    snapshot_dir: Path,
+    destination: BinaryIO,
+    limits: WorkspaceLimits = _DEFAULT_LIMITS,
+    *,
+    for_task_volume: bool = False,
 ) -> None:
     """Build a deterministic import stream from validated byte blobs."""
     snapshot = load_snapshot(snapshot_dir)
@@ -295,12 +302,14 @@ def write_snapshot_archive(
         directories.update(str(parent) for parent in PurePosixPath(path).parents)
     with tarfile.open(fileobj=destination, mode="w|", format=tarfile.PAX_FORMAT) as archive:
         for path in sorted(directories):
-            member = tarfile.TarInfo(path)
+            member = tarfile.TarInfo(
+                str(PurePosixPath("project", path)) if for_task_volume else path
+            )
             member.type, member.mode, member.uid, member.gid = tarfile.DIRTYPE, 0o755, 10001, 10001
             archive.addfile(member)
         for item in snapshot.files:
             data = _read_blob(snapshot_dir, item, limits)
-            member = tarfile.TarInfo(item.path)
+            member = tarfile.TarInfo(f"project/{item.path}" if for_task_volume else item.path)
             member.mode, member.uid, member.gid = 0o755 if item.executable else 0o644, 10001, 10001
             member.size = len(data)
             archive.addfile(member, io.BytesIO(data))

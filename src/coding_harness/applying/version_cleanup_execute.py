@@ -52,6 +52,8 @@ def cleanup_lock(state: Path, cleanup_id: str) -> FileLock:
 
 @contextmanager
 def _read_lease(fd: int) -> Iterator[Callable[[], None]]:
+    if sys.platform == "win32":
+        raise VersionCleanupRejected("VERSION_CLEANUP_PLATFORM_UNSUPPORTED")
     import fcntl
 
     broken = False
@@ -90,6 +92,8 @@ def _unlink_posix(
     operation: VersionCleanupOperation,
     operations: VersionCleanupOperations,
 ) -> None:
+    if sys.platform == "win32":
+        raise VersionCleanupRejected("VERSION_CLEANUP_PLATFORM_UNSUPPORTED")
     approved = operation.plan.version
     reference = operation.plan.review
     atomic = AtomicRename()

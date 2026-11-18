@@ -2,7 +2,8 @@
 
 CLI 省略 --script 时使用显式配置的 OpenAICompatibleModel；传入 --script 时始终使用
 ScriptedModel，不解析实时凭据。严格 Docker 预检、项目/状态路径隔离验证通过后才解析模型。
-不自动探测或发起付费试跑。真实服务、模型能力、十题 grader 与成绩均未验证。
+不自动探测或发起付费试跑。十题 grader 已在 Windows Docker Desktop 的独立夹具版本上验证。
+DeepSeek Flash 已完成真实工具调用、用量核对和十题独立评分。[实测结果](../README.md#deepseek-flash-十题实测)
 单独调用协议库不包含运行账本；预算由 Application / StateStore / ModelBudgetPlanner 组合提供。
 
 ## 显式配置
@@ -16,6 +17,23 @@ resolve_model 只读配置指定的三个引用，不枚举环境、不读取目
 要求远程 HTTPS，明确 localhost / loopback IP 可用 HTTP；api_key_env=None 只允许本地匿名
 服务。禁止 URL userinfo/query/fragment，凭据只进入 Authorization，表示与公开摘要隐藏值。
 没有付费能力探测、模型/服务 fallback 或自动重试。
+
+## 单次真实服务验收
+
+在本机可信环境设置上述三个引用，并按供应商资料填写模型能力、请求预算和所需的金额上限。
+使用仓库内的合成 F01 项目，仅让模型运行一次读取工具，再据返回内容作答。在 PowerShell
+中，`$ExecutionImage` 取自 [Windows 验收](WINDOWS.md)，`$Config` 指向本地模型配置文件。
+
+```powershell
+$state = Join-Path $env:TEMP ("harness-live-" + [guid]::NewGuid())
+$project = (Resolve-Path '.\evals\fixtures\f01\agent_visible').Path
+.\.venv\Scripts\harness.exe --config $Config --state-dir $state run --project $project --task "Use read_file to read calculator.py once, then describe add in one sentence." --image $ExecutionImage --json
+```
+
+用返回的 run ID 查询 `harness --state-dir $state status RUN_ID --json` 与
+`harness --state-dir $state trace RUN_ID --format jsonl`。核对运行完成、真实请求已记账、
+工具结果已返回给模型、回答与源文件一致。保存模型 ID、供应商返回的 token 用量与预留结算结果，
+用供应商用量记录复核费用。缺少供应商用量时保留未知值。单次通过后可再登记并执行十题评测。
 
 ## 支持的协议
 

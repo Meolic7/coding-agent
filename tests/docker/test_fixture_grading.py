@@ -1,7 +1,5 @@
 """Explicit local10 runtime validation. Missing constraints fail setup before any task runs."""
 
-from pathlib import Path
-
 import pytest
 
 from coding_harness.config import SandboxConfig
@@ -16,12 +14,16 @@ from coding_harness.state.artifacts import LocalArtifacts
 from coding_harness.state.sqlite import SQLiteStore
 
 pytestmark = pytest.mark.docker
-ROOT = Path(__file__).resolve().parents[2] / "evals/local10"
 
 
-async def test_local10_original_reference_and_empty_in_fresh_grading_volumes(tmp_path):
-    inspected = inspect_suite(ROOT)
-    bundles = [load_fixture(ROOT / item.fixture_id, item.fixture_id) for item in inspected.fixtures]
+async def test_local10_original_reference_and_empty_in_fresh_grading_volumes(
+    tmp_path, local10_fixtures
+):
+    inspected = inspect_suite(local10_fixtures)
+    bundles = [
+        load_fixture(local10_fixtures / item.fixture_id, item.fixture_id)
+        for item in inspected.fixtures
+    ]
     config = SandboxConfig(image=bundles[0].manifest.image_ref)
     report = docker_report(config)
     if report.status != "PREFLIGHT_READY_NOT_VERIFIED":

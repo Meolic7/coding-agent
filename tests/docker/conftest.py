@@ -20,6 +20,13 @@ _FIXTURES = Path(__file__).resolve().parents[2] / "evals" / "fixtures"
 
 
 @pytest.fixture
+def local10_fixtures():
+    """Choose an explicitly versioned suite, preserving the historical default."""
+    default = Path(__file__).resolve().parents[2] / "evals/local10"
+    return Path(os.environ.get("HARNESS_TEST_LOCAL10", default)).resolve()
+
+
+@pytest.fixture
 async def docker_environment(tmp_path, request):
     config = SandboxConfig(image=os.environ.get("HARNESS_TEST_IMAGE"))
     report = docker_report(config)
