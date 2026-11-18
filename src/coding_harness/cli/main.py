@@ -2041,9 +2041,15 @@ def prepare_rollback_command(
     ctx: typer.Context,
     source_apply_id: str,
     project: Annotated[Path, typer.Option(help="Original project directory; read only.")],
+    recovery_decision_id: Annotated[
+        str | None,
+        typer.Option(
+            "--recovery-decision-id", help="Recorded decision for a pending apply intent."
+        ),
+    ] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """Prepare a separately approved inverse of confirmed writes; never restores files."""
+    """Prepare an approved inverse of confirmed writes or an explicitly accepted result."""
     settings = options(ctx)
     if not (settings.state_dir / "state.sqlite3").is_file():
         output(
@@ -2051,12 +2057,20 @@ def prepare_rollback_command(
         )
         raise typer.Exit(2)
     try:
-        view = asyncio.run(prepare_rollback(settings.state_dir, source_apply_id, project))
+        view = asyncio.run(
+            prepare_rollback(
+                settings.state_dir,
+                source_apply_id,
+                project,
+                recovery_decision_id=recovery_decision_id,
+            )
+        )
         output(view.model_dump(mode="json"), as_json=as_json)
         raise typer.Exit(3)
     except (
         RollbackRejected,
         ApplyRecoveryRejected,
+        ApplyRecoveryDecisionRejected,
         ApplyOperationRejected,
         ApprovalRejected,
     ) as exc:
@@ -2064,7 +2078,12 @@ def prepare_rollback_command(
         output({"status": "ROLLBACK_PREPARATION_REJECTED", "error_code": code}, as_json=as_json)
         raise typer.Exit(
             2
-            if code in {"APPLY_OPERATION_NOT_FOUND", "APPLY_OPERATION_ID_INVALID"}
+            if code
+            in {
+                "APPLY_OPERATION_NOT_FOUND",
+                "APPLY_OPERATION_ID_INVALID",
+                "ROLLBACK_RECOVERY_DECISION_ID_INVALID",
+            }
             else 4
             if code.endswith("UNSUPPORTED")
             else 6

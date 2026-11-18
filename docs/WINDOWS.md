@@ -127,4 +127,8 @@ harness --state-dir $State rollback $ContinuationId --json
 `decision_evidence_hash`，在相同项目锁下核对原生版本。可用 `inspect-apply-recovery-decision`
 查询独立审计记录。该流程的 Windows 原生用例仍待实机运行。
 
+已接受的回写结果可用 `prepare-rollback --recovery-decision-id` 取得独立审批，再执行回滚。
+例如，已接受原件进入保留槽的删除结果，经批准可把同一文件移回空闲目标。当前已在 Windows 句柄
+模拟中验证，原生用例仍待实机运行。
+
 Windows 原生工具链与 GUI 沙箱属于后续工作。 [回写边界](APPLY.md)

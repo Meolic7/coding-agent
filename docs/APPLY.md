@@ -2,7 +2,7 @@
 
 当前提供 POSIX 和 Windows 的只读审查及方案准备。经显式审批，Linux 可进行文本回写和独立回滚，
 Windows 可新建、删除并回滚文本文件。恢复核对、取消和多代续写保留已确认结果及逐文件日志。
-未决决策、版本清理及 Windows 原子替换仍待实现。
+未决回写续跑、版本清理及 Windows 原子替换仍待实现。
 
 ```sh
 harness --state-dir /CONTROL review-apply RUN_ID --project /ORIGINAL/PROJECT --json
@@ -219,7 +219,8 @@ harness --state-dir /CONTROL inspect-apply-recovery-decision APPLY_OPERATION_ID 
 
 固定可信进程在与回写相同的项目锁下重做观察，SQLite 事务再核对原证据，记录独立的
 `apply.recovery_decided` 来源事件。记录绑定用户选择、项目和原生版本。它表达用户接受的观察，
-原 `INTENT`、`APPLY_INCOMPLETE`、未知计数和审批照旧保留。项目文件写入数为 0，执行恢复仍需独立授权。
+原 `INTENT`、`APPLY_INCOMPLETE`、未知计数和审批照旧保留。项目文件写入数为 0。需要恢复原文件时，
+可用决定 ID 请求独立回滚审批。
 
 相同证据和决定重复提交时返回同一记录，另一选择或证据会被拒绝。`inspect-apply-recovery-decision`
 直接查询来源审计，未登记时报告 `NO_DECISION_RECORDED`，无需打开项目。工作进程中断时可用此入口核对
@@ -237,9 +238,21 @@ harness --state-dir /CONTROL approve SOURCE_RUN_ID ROLLBACK_APPROVAL_ID --json
 逆向动作可以是删除已创建文件、重建已删除文件或恢复更新前内容/普通权限。恢复基线取自
 原方案执行前的 current_hash/current_mode，回滚方案引用实际旧版本。Windows 方案支持已确认的
 新建和删除，并记录原生文件版本 hash，POSIX 权限留空。
-跳过和未派发的文件不加入动作，所有原路径仍绑定观察；存在任何未决 INTENT 或偏离则拒绝。
+跳过和未派发的文件不加入动作，所有原路径仍绑定观察。存在偏离或未提供决定的未决 INTENT 时拒绝。
 没有已确认写入时也拒绝生成空方案。有已确认部分写入的 APPLY_INCOMPLETE 可准备相应
 逆向方案，原未知总计数和未完成终态继续保留。
+
+对于已登记的未决观察，显式提供决定 ID 可为同一份观察准备回滚。
+
+```sh
+harness --state-dir /CONTROL prepare-rollback APPLY_OPERATION_ID --project /ORIGINAL/PROJECT \
+  --recovery-decision-id APPLY_RECOVERY_DECISION_ID --json
+```
+
+`accept-result` 将已接受的结果和已记录的写入纳入逆向操作。`accept-baseline` 保留该路径和暂存槽，
+只为先前已确认的写入准备回滚。仍须批准返回的新审批，再执行新回滚 ID。计划绑定完整决定及恢复观察，
+执行前验证当前文件和保留版本，事务再次核对决定及原审计。决定缺失或文件观察不再匹配时拒绝执行。
+原回写的未决状态和记录保持原样；回滚续写也绑定同一决定。
 
 方案包含原操作身份/完整方案、控制证据 hash、此次观察、父身份、当前/保留版本 hash 与
 版本证据、逆向动作范围。独立 rollback ID、host_rollback 动作、host.rollback 审批操作及

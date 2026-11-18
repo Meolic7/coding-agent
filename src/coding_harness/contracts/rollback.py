@@ -11,6 +11,8 @@ from pydantic import Field, JsonValue, model_validator
 from coding_harness.contracts.apply_operation import WINDOWS_APPLY_WRITER, ApplyOperation
 from coding_harness.contracts.apply_recovery import (
     ApplyObservedFile,
+    ApplyRecoveryChoice,
+    ApplyRecoveryDecision,
     ApplyRecoveryReview,
     RecoveryFileObservation,
     WindowsObservedFile,
@@ -76,7 +78,9 @@ def rollback_writer_for(source: ApplyOperation) -> RollbackWriter:
 
 
 def changes_from_review(
-    source: ApplyOperation, review: ApplyRecoveryReview
+    source: ApplyOperation,
+    review: ApplyRecoveryReview,
+    decision: ApplyRecoveryDecision | None = None,
 ) -> list[RollbackChange]:
     windows = rollback_writer_for(source) == WINDOWS_ROLLBACK_WRITER
     observation_type = WindowsObservedFile if windows else ApplyObservedFile
@@ -92,6 +96,17 @@ def changes_from_review(
         or len(review.entries) != len(source.plan.entries)
     ):
         raise ValueError("ROLLBACK_SOURCE_REVIEW_MISMATCH")
+    if decision is not None and (
+        decision.operation_id != source.operation_id
+        or decision.operation_identity_hash != source.identity_hash
+        or decision.source_run_id != source.plan.source_run_id
+        or decision.project_id != review.project_id
+        or decision.project_identity_hash != review.project_identity_hash
+        or decision.control_evidence_hash != review.control_evidence_hash
+        or decision.decision_evidence_hash != review.decision_evidence_hash
+        or decision.entry != review.pending_decision
+    ):
+        raise ValueError("ROLLBACK_RECOVERY_DECISION_EVIDENCE_CHANGED")
     changes = []
     for index, entry in enumerate(review.entries):
         original = source.plan.entries[index]
@@ -101,9 +116,25 @@ def changes_from_review(
             entry.retained is not None and not isinstance(entry.retained, observation_type)
         ):
             raise ValueError("ROLLBACK_REVIEW_WRITER_MISMATCH")
-        if entry.journal_state == "INTENT" or entry.assessment in {"DIVERGED", "UNRESOLVED_INTENT"}:
+        decided = decision is not None and entry == decision.entry
+        if (
+            entry.assessment == "DIVERGED"
+            or not decided
+            and (entry.journal_state == "INTENT" or entry.assessment == "UNRESOLVED_INTENT")
+        ):
             raise ValueError("ROLLBACK_REQUIRES_CONFIRMED_UNCHANGED_FILES")
-        if entry.journal_state != "APPLIED":
+        if decided:
+            assert decision is not None
+            if decision.baseline_hash != original.current_hash:
+                raise ValueError("ROLLBACK_RECOVERY_DECISION_EVIDENCE_CHANGED")
+            if decision.choice == ApplyRecoveryChoice.ACCEPT_BASELINE:
+                if (entry.current.content_hash, entry.current.mode) != (
+                    original.current_hash,
+                    original.current_mode,
+                ):
+                    raise ValueError("ROLLBACK_RECOVERY_DECISION_EVIDENCE_CHANGED")
+                continue
+        elif entry.journal_state != "APPLIED":
             if (entry.journal_state, entry.assessment) not in {
                 ("NOT_DISPATCHED", "NOT_DISPATCHED"),
                 ("SKIPPED", "NO_WRITE_RECORDED"),
@@ -114,7 +145,7 @@ def changes_from_review(
         if windows and original.current_hash is not None and original.new_hash is not None:
             raise ValueError("ROLLBACK_WINDOWS_REPLACEMENT_UNSUPPORTED")
         if (
-            entry.assessment != "RECORDED_RESULT_OBSERVED"
+            entry.assessment != ("UNRESOLVED_INTENT" if decided else "RECORDED_RESULT_OBSERVED")
             or entry.parent_matches_journal is not True
             or (entry.current.content_hash, entry.current.mode)
             != (original.new_hash, source.plan.target_modes[original.path])
@@ -147,18 +178,18 @@ def changes_from_review(
     return changes
 
 
-class RollbackPlan(Contract):
-    schema_version: Literal["rollback-plan-v1"] = "rollback-plan-v1"
+class BaseRollbackPlan(Contract):
+    schema_version: str
     writer_contract: RollbackWriter = POSIX_ROLLBACK_WRITER
     source: ApplyOperation
     review: ApplyRecoveryReview
     changes: list[RollbackChange] = Field(min_length=1, max_length=100)
 
     @model_validator(mode="after")
-    def coherent_scope(self) -> RollbackPlan:
+    def coherent_scope(self) -> BaseRollbackPlan:
         if self.writer_contract != rollback_writer_for(self.source):
             raise ValueError("ROLLBACK_REVIEW_WRITER_MISMATCH")
-        if self.changes != changes_from_review(self.source, self.review):
+        if self.changes != changes_from_review(self.source, self.review, self.source_decision):
             raise ValueError("ROLLBACK_PLAN_SCOPE_MISMATCH")
         return self
 
@@ -169,6 +200,10 @@ class RollbackPlan(Contract):
     @property
     def source_review(self) -> ApplyRecoveryReview:
         return self.review
+
+    @property
+    def source_decision(self) -> ApplyRecoveryDecision | None:
+        return None
 
     @property
     def scope(self) -> list[RollbackScope]:
@@ -185,6 +220,19 @@ class RollbackPlan(Contract):
                 )
             )
         return scope
+
+
+class RollbackPlan(BaseRollbackPlan):
+    schema_version: Literal["rollback-plan-v1"] = "rollback-plan-v1"
+
+
+class DecidedRollbackPlan(BaseRollbackPlan):
+    schema_version: Literal["rollback-after-decision-plan-v1"] = "rollback-after-decision-plan-v1"
+    decision: ApplyRecoveryDecision
+
+    @property
+    def source_decision(self) -> ApplyRecoveryDecision:
+        return self.decision
 
 
 def continuation_changes(
@@ -305,7 +353,8 @@ class RollbackContinuationPlan(Contract):
     schema_version: Literal["rollback-continuation-plan-v1"] = "rollback-continuation-plan-v1"
     writer_contract: ContinuationWriter = POSIX_CONTINUATION_WRITER
     parent_plan: Annotated[
-        RollbackPlan | RollbackContinuationPlan, Field(discriminator="schema_version")
+        RollbackPlan | DecidedRollbackPlan | RollbackContinuationPlan,
+        Field(discriminator="schema_version"),
     ]
     review: RollbackRecoveryReview
     changes: list[RollbackChange] = Field(min_length=1, max_length=100)
@@ -325,6 +374,10 @@ class RollbackContinuationPlan(Contract):
     @property
     def source_review(self) -> ApplyRecoveryReview:
         return self.parent_plan.source_review
+
+    @property
+    def source_decision(self) -> ApplyRecoveryDecision | None:
+        return self.parent_plan.source_decision
 
     @property
     def scope(self) -> list[RollbackScope]:
@@ -360,7 +413,8 @@ class RollbackContinuationPlan(Contract):
 
 
 RollbackPlanType = Annotated[
-    RollbackPlan | RollbackContinuationPlan, Field(discriminator="schema_version")
+    RollbackPlan | DecidedRollbackPlan | RollbackContinuationPlan,
+    Field(discriminator="schema_version"),
 ]
 
 
@@ -410,6 +464,8 @@ class RollbackOperation(Contract):
         }
         if isinstance(self.plan, RollbackContinuationPlan):
             arguments["source_rollback_id"] = self.plan.review.rollback_id
+        if self.plan.source_decision is not None:
+            arguments["source_recovery_decision_id"] = self.plan.source_decision.decision_id
         tool = "host_rollback_continuation" if continuation else "host_rollback"
         return ProposedAction(
             tool_name=tool,
