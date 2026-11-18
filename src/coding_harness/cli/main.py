@@ -17,7 +17,7 @@ from rich.console import Console
 from coding_harness import __version__
 from coding_harness.applying.cancel import cancel_apply
 from coding_harness.applying.execute import apply_in_worker
-from coding_harness.applying.prepare import prepare_apply
+from coding_harness.applying.prepare import prepare_apply, prepare_apply_resume
 from coding_harness.applying.project import ApplyReviewRejected
 from coding_harness.applying.recovery import ApplyRecoveryRejected, recovery_review_in_worker
 from coding_harness.applying.recovery_decision import read_decision, recovery_decision_in_worker
@@ -2385,6 +2385,62 @@ def prepare_apply_command(
             as_json=as_json,
         )
         raise typer.Exit(7) from None
+    except KeyboardInterrupt:
+        output({"status": "PREPARATION_INTERRUPTED", "files_written": 0}, as_json=as_json)
+        raise typer.Exit(130) from None
+
+
+@app.command(name="prepare-apply-resume")
+def prepare_apply_resume_command(
+    ctx: typer.Context,
+    operation_id: str,
+    project: Annotated[Path, typer.Option(help="Original project directory.")],
+    decision_id: Annotated[
+        str, typer.Option("--recovery-decision-id", help="Recorded apply recovery decision.")
+    ],
+    ttl_seconds: Annotated[int, typer.Option(min=1, max=86400)] = 900,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Request new approval for the remaining writes after an interrupted apply."""
+    try:
+        view = asyncio.run(
+            prepare_apply_resume(
+                options(ctx).state_dir, operation_id, project, decision_id, ttl_seconds=ttl_seconds
+            )
+        )
+        output(view.model_dump(mode="json"), as_json=as_json)
+        raise typer.Exit(3)
+    except KeyError:
+        output(
+            {"status": "INVALID_INPUT", "error_code": "APPLY_OPERATION_NOT_FOUND"}, as_json=as_json
+        )
+        raise typer.Exit(2) from None
+    except (
+        ApplyReviewRejected,
+        ApplyRecoveryRejected,
+        ApplyRecoveryDecisionRejected,
+        ApplyOperationRejected,
+        ApprovalRejected,
+        CandidateRejected,
+    ) as exc:
+        code = str(exc)
+        output({"status": "APPLY_RESUME_PREPARATION_REJECTED", "error_code": code}, as_json=as_json)
+        invalid = code in {
+            "APPLY_OPERATION_ID_INVALID",
+            "APPLY_OPERATION_NOT_FOUND",
+            "APPLY_RECOVERY_DECISION_ID_INVALID",
+            "APPLY_RECOVERY_DECISION_NOT_FOUND",
+        }
+        raise typer.Exit(2 if invalid else 4 if code.endswith("UNSUPPORTED") else 6) from None
+    except (OSError, sqlite3.Error, ValueError):
+        output(
+            {
+                "status": "APPLY_RESUME_PREPARATION_REJECTED",
+                "error_code": "CONTROL_STATE_UNAVAILABLE",
+            },
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
     except KeyboardInterrupt:
         output({"status": "PREPARATION_INTERRUPTED", "files_written": 0}, as_json=as_json)
         raise typer.Exit(130) from None

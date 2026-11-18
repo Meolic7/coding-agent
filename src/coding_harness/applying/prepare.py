@@ -2,17 +2,26 @@
 
 import asyncio
 import os
+import re
+from contextlib import ExitStack
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from coding_harness.applying.project import ApplyReviewRejected
+from coding_harness.applying.recovery import recovery_review_in_worker
+from coding_harness.applying.recovery_decision import read_decision
 from coding_harness.applying.review import open_review_paths, review_in_worker
 from coding_harness.contracts.apply_operation import (
     POSIX_APPLY_WRITER,
     WINDOWS_APPLY_WRITER,
     ApplyOperationView,
     ApplyPlan,
+    ApplyPlanType,
     ApplyWriter,
+    ResumedApplyPlan,
 )
+from coding_harness.contracts.apply_recovery import ApplyRecoveryDecision, ApplyRecoveryReview
 from coding_harness.contracts.apply_review import ApplyReview
 from coding_harness.contracts.types import content_hash
 from coding_harness.state.apply import ApplyOperations
@@ -53,7 +62,7 @@ def plan_from_review(
     )
 
 
-def _persist_plan(state_dir: Path, plan: ApplyPlan, ttl_seconds: int) -> ApplyOperationView:
+def _persist_plan(state_dir: Path, plan: ApplyPlanType, ttl_seconds: int) -> ApplyOperationView:
     store = SQLiteStore(state_dir / "state.sqlite3")
     try:
         return ApplyOperations(store).prepare(plan, ttl_seconds=ttl_seconds)
@@ -62,19 +71,43 @@ def _persist_plan(state_dir: Path, plan: ApplyPlan, ttl_seconds: int) -> ApplyOp
 
 
 def _prepare(
-    state_dir: Path, review: ApplyReview, project: Path, ttl_seconds: int
+    state_dir: Path,
+    review: ApplyReview,
+    project: Path,
+    ttl_seconds: int,
+    resume: tuple[ApplyRecoveryReview, ApplyRecoveryDecision] | None = None,
 ) -> ApplyOperationView:
-    if os.name != "nt":
-        return _persist_plan(state_dir, plan_from_review(review, project), ttl_seconds)
-    with open_review_paths(state_dir, project) as (control, canonical, native):
-        assert native is not None
-        if (
-            review.project_id != content_hash(str(canonical))
-            or review.project_identity_hash != native.identity_hash()
-        ):
-            raise ApplyReviewRejected("APPLY_PREPARATION_TARGET_CHANGED")
-        plan = plan_from_review(review, canonical, writer_contract=WINDOWS_APPLY_WRITER)
-        return _persist_plan(control, plan, ttl_seconds)
+    with ExitStack() as pins:
+        writer: ApplyWriter = POSIX_APPLY_WRITER
+        if os.name == "nt":
+            state_dir, project, native = pins.enter_context(open_review_paths(state_dir, project))
+            assert native is not None
+            if (
+                review.project_id != content_hash(str(project))
+                or review.project_identity_hash != native.identity_hash()
+            ):
+                raise ApplyReviewRejected("APPLY_PREPARATION_TARGET_CHANGED")
+            writer = WINDOWS_APPLY_WRITER
+        plan: ApplyPlanType = plan_from_review(review, project, writer_contract=writer)
+        if resume is not None:
+            recovery, decision = resume
+            if all(
+                (entry.current_hash, entry.current_mode)
+                == (entry.new_hash, plan.target_modes[entry.path])
+                for entry in plan.entries
+            ):
+                raise ApplyReviewRejected("APPLY_RESUME_NO_REMAINING_CHANGES")
+            try:
+                plan = ResumedApplyPlan.model_validate(
+                    {
+                        **plan.model_dump(exclude={"schema_version"}),
+                        "recovery": recovery,
+                        "decision": decision,
+                    }
+                )
+            except ValidationError:
+                raise ApplyReviewRejected("APPLY_RESUME_SCOPE_CHANGED") from None
+        return _persist_plan(state_dir, plan, ttl_seconds)
 
 
 async def prepare_apply(
@@ -82,3 +115,20 @@ async def prepare_apply(
 ) -> ApplyOperationView:
     review = await review_in_worker(state_dir, run_id, project)
     return await asyncio.to_thread(_prepare, state_dir, review, project, ttl_seconds)
+
+
+async def prepare_apply_resume(
+    state_dir: Path, operation_id: str, project: Path, decision_id: str, *, ttl_seconds: int = 900
+) -> ApplyOperationView:
+    if re.fullmatch(r"apply_recovery_[a-f0-9]{32}", decision_id) is None:
+        raise ApplyReviewRejected("APPLY_RECOVERY_DECISION_ID_INVALID")
+    decision = await asyncio.to_thread(read_decision, state_dir, operation_id)
+    if decision is None or decision.decision_id != decision_id:
+        raise ApplyReviewRejected("APPLY_RECOVERY_DECISION_NOT_FOUND")
+    recovery = await recovery_review_in_worker(state_dir, operation_id, project)
+    if recovery.decision_evidence_hash != decision.decision_evidence_hash:
+        raise ApplyReviewRejected("APPLY_RESUME_DECISION_EVIDENCE_CHANGED")
+    review = await review_in_worker(state_dir, decision.source_run_id, project)
+    return await asyncio.to_thread(
+        _prepare, state_dir, review, project, ttl_seconds, (recovery, decision)
+    )

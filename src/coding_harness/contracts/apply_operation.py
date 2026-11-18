@@ -4,10 +4,16 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, JsonValue, model_validator
 
+from coding_harness.contracts.apply_recovery import (
+    ApplyRecoveryChoice,
+    ApplyRecoveryDecision,
+    ApplyRecoveryReview,
+    WindowsObservedFile,
+)
 from coding_harness.contracts.apply_review import ApplyReviewEntry
 from coding_harness.contracts.types import (
     ApprovalBinding,
@@ -24,8 +30,8 @@ WINDOWS_APPLY_WRITER: Literal["windows-text-apply-v1"] = "windows-text-apply-v1"
 type ApplyWriter = Literal["posix-text-apply-v1", "windows-text-apply-v1"]
 
 
-class ApplyPlan(Contract):
-    schema_version: Literal["apply-plan-v1"] = "apply-plan-v1"
+class BaseApplyPlan(Contract):
+    schema_version: str
     writer_contract: ApplyWriter = POSIX_APPLY_WRITER
     source_run_id: str = Field(pattern=r"^run_[a-f0-9]{32}$")
     project_root_ref: str = Field(min_length=1, max_length=4096)
@@ -39,7 +45,7 @@ class ApplyPlan(Contract):
     target_modes: dict[str, int | None]
 
     @model_validator(mode="after")
-    def coherent_observations(self) -> ApplyPlan:
+    def coherent_observations(self) -> BaseApplyPlan:
         paths = [entry.path for entry in self.entries]
         if (
             paths != sorted(set(paths))
@@ -96,9 +102,73 @@ class ApplyPlan(Contract):
         return content_hash(self.model_dump_json(include=fields))
 
 
+class ApplyPlan(BaseApplyPlan):
+    schema_version: Literal["apply-plan-v1"] = "apply-plan-v1"
+
+
+class ResumedApplyPlan(BaseApplyPlan):
+    schema_version: Literal["apply-resume-plan-v1"] = "apply-resume-plan-v1"
+    recovery: ApplyRecoveryReview
+    decision: ApplyRecoveryDecision
+
+    @model_validator(mode="after")
+    def coherent_recovery(self) -> ResumedApplyPlan:
+        recovery, decision = self.recovery, self.decision
+        if (
+            recovery.pending_decision is None
+            or decision.entry != recovery.pending_decision
+            or decision.operation_id != recovery.operation_id
+            or decision.operation_identity_hash != recovery.operation_identity_hash
+            or decision.control_evidence_hash != recovery.control_evidence_hash
+            or decision.decision_evidence_hash != recovery.decision_evidence_hash
+            or decision.source_run_id != self.source_run_id
+            or decision.project_id != self.project_id
+            or decision.project_identity_hash != self.project_identity_hash
+            or recovery.project_id != self.project_id
+            or recovery.project_identity_hash != self.project_identity_hash
+            or len(recovery.entries) != len(self.entries)
+        ):
+            raise ValueError("APPLY_RESUME_DECISION_EVIDENCE_CHANGED")
+        windows = self.writer_contract == WINDOWS_APPLY_WRITER
+        has_remaining = False
+        for index, (entry, prior) in enumerate(zip(self.entries, recovery.entries, strict=True)):
+            current = (entry.current_hash, entry.current_mode)
+            desired = (entry.new_hash, self.target_modes[entry.path])
+            if (
+                index != prior.index
+                or entry.path != prior.path
+                or current != (prior.current.content_hash, prior.current.mode)
+                or isinstance(prior.current, WindowsObservedFile) != windows
+                or prior.retained is not None
+                and isinstance(prior.retained, WindowsObservedFile) != windows
+            ):
+                raise ValueError("APPLY_RESUME_SCOPE_CHANGED")
+            if prior == decision.entry:
+                if decision.choice == ApplyRecoveryChoice.ACCEPT_RESULT and current != desired:
+                    raise ValueError("APPLY_RESUME_DECISION_EVIDENCE_CHANGED")
+            elif prior.assessment not in {
+                "RECORDED_RESULT_OBSERVED",
+                "NO_WRITE_RECORDED",
+                "NOT_DISPATCHED",
+            }:
+                raise ValueError("APPLY_RESUME_REQUIRES_UNCHANGED_OBSERVATIONS")
+            elif (
+                prior.assessment in {"RECORDED_RESULT_OBSERVED", "NO_WRITE_RECORDED"}
+                and current != desired
+            ):
+                raise ValueError("APPLY_RESUME_SCOPE_CHANGED")
+            has_remaining |= current != desired
+        if not has_remaining:
+            raise ValueError("APPLY_RESUME_NO_REMAINING_CHANGES")
+        return self
+
+
+ApplyPlanType = Annotated[ApplyPlan | ResumedApplyPlan, Field(discriminator="schema_version")]
+
+
 class ApplyOperation(Contract):
     operation_id: str = Field(pattern=r"^apply_[a-f0-9]{32}$")
-    plan: ApplyPlan
+    plan: ApplyPlanType
     approval_id: str = Field(pattern=r"^approval_[a-f0-9]{32}$")
     created_at: datetime
     status: Literal[
@@ -135,6 +205,9 @@ class ApplyOperation(Contract):
             "project_id": self.plan.project_id,
             "writer_contract": self.plan.writer_contract,
         }
+        if isinstance(self.plan, ResumedApplyPlan):
+            arguments["source_apply_id"] = self.plan.recovery.operation_id
+            arguments["source_recovery_decision_id"] = self.plan.decision.decision_id
         return ProposedAction(
             tool_name="host_apply",
             arguments=arguments,

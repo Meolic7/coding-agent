@@ -2,7 +2,7 @@
 
 当前提供 POSIX 和 Windows 的只读审查及方案准备。经显式审批，Linux 可进行文本回写和独立回滚，
 Windows 可新建、删除并回滚文本文件。恢复核对、取消和多代续写保留已确认结果及逐文件日志。
-未决回写续跑、版本清理及 Windows 原子替换仍待实现。
+版本清理及 Windows 原子替换仍待实现。
 
 ```sh
 harness --state-dir /CONTROL review-apply RUN_ID --project /ORIGINAL/PROJECT --json
@@ -225,6 +225,26 @@ harness --state-dir /CONTROL inspect-apply-recovery-decision APPLY_OPERATION_ID 
 相同证据和决定重复提交时返回同一记录，另一选择或证据会被拒绝。`inspect-apply-recovery-decision`
 直接查询来源审计，未登记时报告 `NO_DECISION_RECORDED`，无需打开项目。工作进程中断时可用此入口核对
 事务是否已提交。登记退出 0，参数或缺失操作退出 2，平台不支持退出 4，版本或控制冲突退出 6。
+
+## 续跑中断的回写
+
+```sh
+harness --state-dir /CONTROL prepare-apply-resume APPLY_OPERATION_ID --project /ORIGINAL/PROJECT \
+  --recovery-decision-id APPLY_RECOVERY_DECISION_ID --json
+harness --state-dir /CONTROL approve SOURCE_RUN_ID NEW_APPROVAL_ID --json
+harness --state-dir /CONTROL apply NEW_APPLY_OPERATION_ID --json
+```
+
+续跑从完整冻结候选重新准备独立 `apply-resume-plan-v1`，要求至少一个文件仍需写入。已记录的结果和
+`accept-result` 确认的结果列为跳过。`accept-baseline` 允许重新准备该文件的候选写入，原暂存和保留件
+继续保留。报告出现偏离或冻结候选缺失时拒绝准备。
+
+新审批绑定原操作、决定、文件观察、冻结候选和当前基线。持项目锁重做观察并验证版本，消费新审批前
+在 SQL 事务内复核原日志和决定。写入前后核对受影响文件及原保留槽，已有结果的文件版本须保持原样。
+`files_written` 只统计本次实际写入，原操作的未知数量、未决日志、审批及版本保持独立。
+
+准备成功退出 3。决定不匹配、文件版本变化、无剩余动作或来源核对失败退出 6。实际执行沿用 `apply`
+的退出码和平台能力约束。Windows 当前支持新建、删除及跳过已达到结果的文件。
 
 ## 准备独立回滚方案
 

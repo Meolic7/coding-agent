@@ -9,8 +9,14 @@ from coding_harness.applying.windows_project import (
     WindowsObservation,
     WindowsProjectReader,
     windows_identity,
+    windows_observed_file,
 )
-from coding_harness.contracts.apply_operation import ApplyFileProgress, ApplyOperation
+from coding_harness.contracts.apply_operation import (
+    ApplyFileProgress,
+    ApplyOperation,
+    ApplyPlanType,
+    ResumedApplyPlan,
+)
 from coding_harness.contracts.workspace import WorkspaceLimits
 from coding_harness.evaluation.files import EvaluationDirectory
 from coding_harness.runtime.windows_files import WindowsVersion
@@ -29,6 +35,29 @@ def _stamp(observation: WindowsObservation) -> tuple[str, WindowsVersion | None,
     )
 
 
+def _check_resume_path(
+    plan: ApplyPlanType,
+    index: int,
+    reader: WindowsProjectReader,
+    current: WindowsObservation,
+    *,
+    unchanged: bool,
+) -> None:
+    if not isinstance(plan, ResumedApplyPlan):
+        return
+    prior = plan.recovery.entries[index]
+    if (
+        _stamp(current)[0] != prior.parent_identity_hash
+        or unchanged
+        and windows_observed_file(current) != prior.current
+    ):
+        raise ApplyOperationRejected("APPLY_RESUME_OBSERVATION_CHANGED")
+    if prior.retained_path is not None:
+        with reader.observe(prior.retained_path, verify_on_exit=True) as retained:
+            if windows_observed_file(retained) != prior.retained:
+                raise ApplyOperationRejected("APPLY_RESUME_RETAINED_CHANGED")
+
+
 def perform_windows(
     state: Path,
     operation: ApplyOperation,
@@ -38,10 +67,11 @@ def perform_windows(
     plan, key = operation.plan, operation.operation_id
     files = reader.files
     observed = []
-    for entry in plan.entries:
+    for index, entry in enumerate(plan.entries):
         with reader.observe(entry.path) as item:
             if (item.digest, item.size) != (entry.current_hash, entry.current_size):
                 raise ApplyOperationRejected("APPLY_PRECONDITION_CHANGED")
+            _check_resume_path(plan, index, reader, item, unchanged=True)
             observed.append(_stamp(item))
 
     with (
@@ -60,6 +90,7 @@ def perform_windows(
                 current = _stamp(target)
                 if current != observed[index]:
                     raise ApplyOperationRejected("APPLY_PRECONDITION_CHANGED")
+                _check_resume_path(plan, index, walk, target, unchanged=True)
                 parent_id = current[0]
                 operations.file_intent(
                     key,
@@ -114,6 +145,13 @@ def perform_windows(
 
         if operations.cancel_at_boundary(key):
             return
+        if isinstance(plan, ResumedApplyPlan):
+            scanned = WindowsProjectReader(files, reader.root)
+            for index, entry in enumerate(plan.entries):
+                with scanned.observe(entry.path, verify_on_exit=True) as item:
+                    _check_resume_path(
+                        plan, index, scanned, item, unchanged=operation.slot_path(index) is None
+                    )
         final = inspect_apply(state, plan.source_run_id, Path(plan.project_root_ref))
         if (
             final.project_identity_hash != plan.project_identity_hash

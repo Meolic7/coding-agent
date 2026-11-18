@@ -14,7 +14,8 @@ from coding_harness.contracts.apply_operation import (
     ApplyFileProgress,
     ApplyOperation,
     ApplyOperationView,
-    ApplyPlan,
+    ApplyPlanType,
+    ResumedApplyPlan,
 )
 from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.types import (
@@ -34,7 +35,7 @@ class ApplyOperationRejected(ValueError):
     """Fixed operation diagnostics only."""
 
 
-def require_apply_writer(plan: ApplyPlan) -> None:
+def require_apply_writer(plan: ApplyPlanType) -> None:
     if plan.writer_contract != POSIX_APPLY_WRITER:
         if sys.platform != "win32":
             raise ApplyOperationRejected("APPLY_WRITER_PLATFORM_UNSUPPORTED")
@@ -46,10 +47,11 @@ class ApplyOperations:
     def __init__(self, store: SQLiteStore, clock: Callable[[], datetime] = utc_now) -> None:
         self.store, self.clock = store, clock
 
-    def prepare(self, plan: ApplyPlan, *, ttl_seconds: int = 900) -> ApplyOperationView:
-        plan = ApplyPlan.model_validate_json(plan.model_dump_json())
-        if len(plan.model_dump_json().encode()) > 1024 * 1024:
+    def prepare(self, plan: ApplyPlanType, *, ttl_seconds: int = 900) -> ApplyOperationView:
+        encoded = plan.model_dump_json()
+        if len(encoded.encode()) > 1024 * 1024:
             raise ApplyOperationRejected("APPLY_PLAN_SIZE_LIMIT")
+        plan = type(plan).model_validate_json(encoded)
         with self.store.transaction():
             run = self.store.read_run(plan.source_run_id)
             if (
@@ -65,6 +67,7 @@ class ApplyOperations:
                 != plan.source_evidence_hash
             ):
                 raise ApplyOperationRejected("APPLY_SOURCE_CHANGED_BEFORE_PREPARATION")
+            self._require_resume_binding(plan)
             operation = ApplyOperation(
                 operation_id=new_id("apply"),
                 plan=plan,
@@ -109,6 +112,55 @@ class ApplyOperations:
                 },
             )
             return self.view(operation.operation_id)
+
+    def _require_resume_binding(self, plan: ApplyPlanType) -> None:
+        if not isinstance(plan, ResumedApplyPlan):
+            return
+        from coding_harness.state.apply_recovery import ApplyRecoveryDecisions
+
+        recovery = plan.recovery
+        try:
+            prior, journal, proof = self.evidence(recovery.operation_id)
+            decision = ApplyRecoveryDecisions(self.store).find(recovery.operation_id)
+        except (KeyError, ValueError):
+            raise ApplyOperationRejected("APPLY_RESUME_DECISION_CHANGED") from None
+        if (
+            proof != recovery.control_evidence_hash
+            or decision != plan.decision
+            or prior.identity_hash != recovery.operation_identity_hash
+            or prior.plan.plan_hash != recovery.plan_hash
+            or prior.status != recovery.operation_status
+            or prior.files_written != recovery.recorded_files_written
+        ):
+            raise ApplyOperationRejected("APPLY_RESUME_DECISION_CHANGED")
+        scope = {
+            "writer_contract",
+            "source_run_id",
+            "project_root_ref",
+            "project_id",
+            "project_identity_hash",
+            "source_evidence_hash",
+            "snapshot_id",
+            "baseline_manifest_hash",
+            "changeset_hash",
+            "target_modes",
+        }
+        frozen = {"path", "operation", "old_hash", "new_hash", "result_executable"}
+        if plan.model_dump(include=scope) != prior.plan.model_dump(include=scope) or [
+            entry.model_dump(include=frozen) for entry in plan.entries
+        ] != [entry.model_dump(include=frozen) for entry in prior.plan.entries]:
+            raise ApplyOperationRejected("APPLY_RESUME_SCOPE_CHANGED")
+        for index, observed in enumerate(recovery.entries):
+            recorded = journal[index] if index < len(journal) else None
+            if observed.journal_state != (recorded.state if recorded else "NOT_DISPATCHED") or (
+                recorded is not None
+                and (
+                    recorded.slot_path != observed.retained_path
+                    or recorded.parent_identity_hash is not None
+                    and recorded.parent_identity_hash != observed.parent_identity_hash
+                )
+            ):
+                raise ApplyOperationRejected("APPLY_RESUME_JOURNAL_MISMATCH")
 
     def record(self, operation_id: str) -> ApplyOperation:
         with self._snapshot():
@@ -334,6 +386,7 @@ class ApplyOperations:
                 != operation.plan.source_evidence_hash
             ):
                 raise ApplyOperationRejected("APPLY_SOURCE_CHANGED_BEFORE_EXECUTION")
+            self._require_resume_binding(operation.plan)
             self.store._consume_approval(operation.binding, self.clock())
             updated = operation.model_copy(update={"status": "APPLYING"})
             self._save(updated)
@@ -414,6 +467,7 @@ class ApplyOperations:
                 raise ApplyOperationRejected("APPLY_FILE_INTENT_INVALID")
             if record.slot_path != operation.slot_path(record.index):
                 raise ApplyOperationRejected("APPLY_FILE_INTENT_INVALID")
+            self._require_resume_binding(operation.plan)
             self._append(operation_id, "file.intent", record.model_dump(mode="json"))
             self._save(operation.model_copy(update={"files_written": None}))
 
@@ -474,6 +528,8 @@ class ApplyOperations:
                 or any(f.state == "INTENT" for f in journal)
             ):
                 raise ApplyOperationRejected("APPLY_RESULT_INCOMPLETE")
+            if status == "APPLIED":
+                self._require_resume_binding(operation.plan)
             updated = operation.model_copy(
                 update={
                     "status": status,

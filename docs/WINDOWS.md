@@ -131,4 +131,7 @@ harness --state-dir $State rollback $ContinuationId --json
 例如，已接受原件进入保留槽的删除结果，经批准可把同一文件移回空闲目标。当前已在 Windows 句柄
 模拟中验证，原生用例仍待实机运行。
 
+已登记决定且仍有待写入的文件时，可使用 `prepare-apply-resume --recovery-decision-id` 取得新审批。
+批准后用 `apply` 执行新操作 ID。已接受或确认的结果保持原位，原回写的日志和保留件继续可查。
+
 Windows 原生工具链与 GUI 沙箱属于后续工作。 [回写边界](APPLY.md)

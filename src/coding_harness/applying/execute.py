@@ -14,6 +14,7 @@ from filelock import FileLock, Timeout
 
 from coding_harness.applying.filesystem import (
     Observation,
+    Parent,
     PrivateSlots,
     observe,
     open_parent,
@@ -21,6 +22,13 @@ from coding_harness.applying.filesystem import (
 )
 from coding_harness.applying.native import AtomicRename, lock_project
 from coding_harness.applying.prepare import plan_from_review
+from coding_harness.applying.project import identity
+from coding_harness.applying.recovery import (
+    ApplyRecoveryRejected,
+    inspect_recovery,
+    observed_file,
+    retained_observation,
+)
 from coding_harness.applying.review import inspect_apply, open_review_paths
 from coding_harness.applying.windows_execute import perform_windows
 from coding_harness.contracts.apply_operation import (
@@ -28,6 +36,8 @@ from coding_harness.contracts.apply_operation import (
     ApplyFileProgress,
     ApplyOperation,
     ApplyOperationView,
+    ApplyPlanType,
+    ResumedApplyPlan,
 )
 from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.types import content_hash
@@ -65,6 +75,27 @@ def settle_after_exit(state: Path, operation_id: str) -> None:
             store.close()
 
 
+def _check_resume_path(
+    plan: ApplyPlanType, index: int, parent: Parent, current: Observation, *, unchanged: bool
+) -> None:
+    if not isinstance(plan, ResumedApplyPlan):
+        return
+    prior = plan.recovery.entries[index]
+    if (
+        content_hash(json.dumps(identity(os.fstat(parent.descriptor))))
+        != prior.parent_identity_hash
+        or unchanged
+        and observed_file(current) != prior.current
+    ):
+        raise ApplyOperationRejected("APPLY_RESUME_OBSERVATION_CHANGED")
+    if (
+        prior.retained_path is not None
+        and observed_file(retained_observation(parent, plan.recovery.operation_id, index))
+        != prior.retained
+    ):
+        raise ApplyOperationRejected("APPLY_RESUME_RETAINED_CHANGED")
+
+
 def _perform(
     state: Path,
     operation: ApplyOperation,
@@ -76,11 +107,12 @@ def _perform(
     project = Path(plan.project_root_ref)
     observed: list[tuple[tuple[int, int], Observation]] = []
     # Read all current affected paths before consuming approval or creating private slots.
-    for entry in plan.entries:
+    for index, entry in enumerate(plan.entries):
         with open_parent(root, project, plan.project_identity_hash, entry.path) as parent:
             item = observe(parent.descriptor, parent.leaf)
             if (item.digest, item.mode) != (entry.current_hash, entry.current_mode):
                 raise ApplyOperationRejected("APPLY_PRECONDITION_CHANGED")
+            _check_resume_path(plan, index, parent, item, unchanged=True)
             metadata = os.fstat(parent.descriptor)
             observed.append(((metadata.st_dev, metadata.st_ino), item))
     operations.begin(operation.operation_id)
@@ -95,6 +127,7 @@ def _perform(
                     initial = observe(parent.descriptor, parent.leaf)
                     if ((metadata.st_dev, metadata.st_ino), initial) != observed[index]:
                         raise ApplyOperationRejected("APPLY_PRECONDITION_CHANGED")
+                    _check_resume_path(plan, index, parent, initial, unchanged=True)
                     desired = (entry.new_hash, plan.target_modes[entry.path])
                     skip = (initial.digest, initial.mode) == desired
                     slot_name = f"{index:04d}.original"
@@ -184,7 +217,7 @@ def _perform(
         if operations.cancel_at_boundary(operation.operation_id):
             return
         # Recheck every final path together before recording completion.
-        for entry in plan.entries:
+        for index, entry in enumerate(plan.entries):
             with open_parent(root, project, plan.project_identity_hash, entry.path) as parent:
                 current = observe(parent.descriptor, parent.leaf)
                 if (current.digest, current.mode) != (
@@ -192,6 +225,9 @@ def _perform(
                     plan.target_modes[entry.path],
                 ):
                     raise ApplyOperationRejected("APPLY_FINAL_STATE_CHANGED")
+                _check_resume_path(
+                    plan, index, parent, current, unchanged=operation.slot_path(index) is None
+                )
         final = inspect_apply(state, plan.source_run_id, project)
         if (
             final.project_identity_hash != plan.project_identity_hash
@@ -264,7 +300,22 @@ def execute_apply(state: Path, operation_id: str) -> ApplyOperationView:
                         project,
                         writer_contract=operation.plan.writer_contract,
                     )
-                    if fresh != operation.plan:
+                    if isinstance(operation.plan, ResumedApplyPlan):
+                        proof = inspect_recovery(
+                            state, operation.plan.recovery.operation_id, project
+                        )
+                        if (
+                            proof.decision_evidence_hash
+                            != operation.plan.decision.decision_evidence_hash
+                        ):
+                            raise ApplyOperationRejected("APPLY_RESUME_DECISION_EVIDENCE_CHANGED")
+                        if fresh.model_dump(
+                            exclude={"schema_version"}
+                        ) != operation.plan.model_dump(
+                            exclude={"schema_version", "recovery", "decision"}
+                        ):
+                            raise ApplyOperationRejected("APPLY_PRECONDITION_CHANGED")
+                    elif fresh != operation.plan:
                         raise ApplyOperationRejected("APPLY_PRECONDITION_CHANGED")
                     if native is None:
                         assert root is not None and atomic is not None
@@ -275,7 +326,7 @@ def execute_apply(state: Path, operation_id: str) -> ApplyOperationView:
                     current = operations.record(operation_id)
                     code = (
                         str(exc)
-                        if isinstance(exc, ApplyOperationRejected)
+                        if isinstance(exc, (ApplyOperationRejected, ApplyRecoveryRejected))
                         else "APPLY_IO_OR_CONTROL_FAILURE"
                     )
                     if current.status == "APPLYING":
