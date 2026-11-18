@@ -20,7 +20,8 @@ Docker Desktop 使用 Linux 容器与 WSL2 后端。在当前 Docker context 准
 ```
 
 此路径只操作新建的合成项目。脚本核对真实冻结 diff、原始宿主字节、冲突保留、审批等待、批准后
-精确写回 CRLF 文件，以及任务资源清理。为 WIN01 测试跨盘符，使用两个不同本地磁盘上的现有目录：
+精确写回 CRLF 文件、独立批准后的回滚、两份文件的身份及任务资源清理。为 WIN01 测试跨盘符，
+使用两个不同本地磁盘上的现有目录：
 
 ```powershell
 .\scripts\windows_acceptance.ps1 -Phase Docker -Image $ExecutionImage `
@@ -93,7 +94,7 @@ harness --state-dir $State prepare-apply $RunId --project $Project --json
 harness --state-dir $State review-apply-recovery $ApplyOperationId --project $Project --json
 ```
 
-该命令为只读审查，未决操作返回退出码 6。已确认的新建和删除可生成独立回滚审批：
+该命令为只读审查，未决操作返回退出码 6。已确认的新建、删除和原子更新可生成独立回滚审批：
 
 ```powershell
 harness --state-dir $State prepare-rollback $ApplyOperationId --project $Project --json
@@ -104,7 +105,8 @@ harness --state-dir $State rollback $RollbackId --json
 
 准备返回退出码 3，方案绑定 `windows-text-rollback-v1`、项目身份和文件版本。用准备结果中的
 `operation.rollback_id` 和 `operation.approval_id` 执行上述各步。回滚把新建的候选移入回滚槽，
-并把已删除的原件移回空闲目标。两种移动都保留文件身份，已有同名文件时拒绝覆盖。
+并把已删除的原件移回空闲目标。回滚更新通过同一个文件事务恢复原件并保留被替换的候选，
+审计记录两份文件各自的版本。已有同名文件时拒绝覆盖，更新回滚要求本地卷具备文件事务能力。
 回滚终止后，`inspect-rollback` 展示日志状态，并可通过下列命令核对当前文件、保留槽和已记录文件版本。
 
 ```powershell

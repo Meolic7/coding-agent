@@ -23,6 +23,7 @@ from coding_harness.contracts.rollback import (
     RollbackScope,
     WindowsRollbackResult,
     uses_windows_rollback,
+    windows_rollback_matches,
 )
 from coding_harness.contracts.rollback_recovery import (
     RollbackCounterAnchor,
@@ -267,9 +268,10 @@ def inspect_windows_entry(
         elif not isinstance(record, WindowsRollbackResult):
             assessment = "RECORDED_RESTORE_VERSION_UNKNOWN"
         else:
-            moved = counter if before is not None else current
             assessment = (
-                "RECORDED_RESTORE_OBSERVED" if moved == record.windows_moved else "DIVERGED"
+                "RECORDED_RESTORE_OBSERVED"
+                if windows_rollback_matches(record, current, counter)
+                else "DIVERGED"
             )
     if (
         any(not ancestor.matches_plan for ancestor in ancestors)

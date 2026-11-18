@@ -979,3 +979,13 @@ Windows 续写使用 `windows-text-rollback-continuation-v1`。恢复审查中�
 两次移动均拒绝目标冲突。提交前检查原件与候选的内容和文件身份，复核属性、文件所有者、组、DACL
 及完整性标签，拒绝命名数据流。提交后重新观察结果才记录文件完成。原生调用或控制器退出无法确认时
 保留逐文件 INTENT 和未知计数。Windows 原子更新回滚待接入。 [Microsoft TxF 文件锁和隔离](https://learn.microsoft.com/en-us/windows/win32/fileio/txf-basic-concepts)
+
+## Windows 更新回滚记录原件和被替换候选
+
+`windows-text-apply-atomic-v2` 的已确认更新可以进入现有独立回滚审批。持有项目锁时核对卷事务能力及
+绑定版本，调用同一原生替换原语，把实际候选移进新的回滚槽并将原件移回原路径。事务成功后核对原槽
+已腾空，以及恢复后原件与候选各自的内容和 Windows 文件身份，再写入结果。
+
+更新回滚的 `file.restored` 同时保存 `windows_moved`（恢复到项目的原件）和 `windows_displaced`
+（移入回滚槽的候选）。恢复审查和续写逐一核对，清理仅接受匹配候选日志的精确版本。既有新建、删除
+回滚的日志形状、审批及数据库 schema 保留。事务后、结果落库前中断仍为未决 INTENT。

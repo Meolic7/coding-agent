@@ -16,6 +16,7 @@ from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.rollback import (
     RollbackJournalEntry,
     RollbackOperation,
+    WindowsRollbackExchangeResult,
     WindowsRollbackResult,
 )
 from coding_harness.contracts.types import Approval, Decision, Event, new_id, utc_now
@@ -107,6 +108,8 @@ class CleanupControl:
             return False
         change = self.operation.plan.changes[index]
         if isinstance(observed, WindowsObservedFile):
+            if isinstance(record, WindowsRollbackExchangeResult):
+                return observed == record.windows_displaced
             return (
                 change.expected.content_hash is not None
                 and isinstance(record, WindowsRollbackResult)

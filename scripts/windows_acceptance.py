@@ -203,6 +203,63 @@ def offline(case: Acceptance) -> None:
     case.report["run_id"] = identifier
 
 
+def verify_windows_rollback(
+    case: Acceptance, project: Path, source_run: str, apply_id: str, backup: Path
+) -> None:
+    source = project / SOURCE
+    baseline, candidate = backup.stat(), source.stat()
+    prepared = case.json_step(
+        "prepare-rollback", "prepare-rollback", apply_id, "--project", str(project), expected=3
+    )
+    operation = prepared["operation"]
+    rollback_id = operation["rollback_id"]
+    require(re.fullmatch(r"rollback_[a-f0-9]{32}", rollback_id), "Invalid rollback identity")
+    case.report["rollback_id"] = rollback_id
+    case.json_step("rollback-before-approval", "rollback", rollback_id, expected=3)
+    approved = case.json_step("approve-rollback", "approve", source_run, operation["approval_id"])
+    require(
+        approved["operation_executed"] is False
+        and source.read_bytes() == CANDIDATE
+        and backup.read_bytes() == BASELINE,
+        "Rollback approval unexpectedly modified the files",
+    )
+    restored = case.json_step("rollback", "rollback", rollback_id)
+    journal = restored["file_journal"]
+    retained = Path(".harness", rollback_id, "0000.original")
+    require(
+        restored["status"] == "ROLLED_BACK"
+        and restored["files_written"] == 1
+        and len(journal) == 1
+        and journal[0]["state"] == "RESTORED"
+        and journal[0]["slot_path"] == retained.as_posix()
+        and journal[0]["windows_moved"]["content_hash"] == hashlib.sha256(BASELINE).hexdigest()
+        and journal[0]["windows_displaced"]["content_hash"]
+        == hashlib.sha256(CANDIDATE).hexdigest(),
+        "Windows rollback did not record both versions",
+    )
+    counter = project / retained
+    current, displaced = source.stat(), counter.stat()
+    require(
+        source.read_bytes() == BASELINE
+        and (current.st_dev, current.st_ino) == (baseline.st_dev, baseline.st_ino)
+        and counter.read_bytes() == CANDIDATE
+        and candidate.st_ino != 0
+        and (displaced.st_dev, displaced.st_ino) == (candidate.st_dev, candidate.st_ino)
+        and not backup.exists(),
+        "Windows rollback did not preserve the original and displaced file identities",
+    )
+    evidence = case.json_step(
+        "review-rolled-back", "review-rollback-recovery", rollback_id, "--project", str(project)
+    )
+    observed = evidence["review"]["entries"]
+    require(
+        len(observed) == 1
+        and observed[0]["assessment"] == "RECORDED_RESTORE_OBSERVED"
+        and observed[0]["counter_state"] == "EXPECTED_CANDIDATE",
+        "Rollback recovery review did not confirm both versions",
+    )
+
+
 def docker_workflow(case: Acceptance, project_parent: Path | None) -> None:
     case.preflight(require_docker=True)
     if project_parent is None:
@@ -305,6 +362,8 @@ def docker_workflow(case: Acceptance, project_parent: Path | None) -> None:
         and observed[0]["retained_state"] == "BASELINE",
         "Recovery review did not confirm the applied file and retained baseline",
     )
+    if os.name == "nt":
+        verify_windows_rollback(case, project, identifier, apply_id, backup)
     cleaned = case.json_step("cleanup", "cleanup", "--run", identifier)
     require(cleaned["status"] == "CLEANED", "Docker cleanup did not confirm completion")
     status = case.json_step("status", "status", identifier)

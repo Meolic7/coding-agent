@@ -338,8 +338,10 @@ def execute_rollback(state: Path, rollback_id: str) -> RollbackOperationView:
                         return operations.finish(
                             rollback_id, "ROLLBACK_CANCELLED", "ROLLBACK_CANCEL_CONFIRMED"
                         )
-                    elif current.status == "WAITING_APPROVAL" and not isinstance(
-                        exc, ApprovalRejected
+                    elif (
+                        current.status == "WAITING_APPROVAL"
+                        and code != "ROLLBACK_WINDOWS_REPLACEMENT_UNSUPPORTED"
+                        and not isinstance(exc, ApprovalRejected)
                     ):
                         operations.finish(rollback_id, "ROLLBACK_CONFLICT", code)
                     raise

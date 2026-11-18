@@ -17,8 +17,10 @@ from coding_harness.contracts.rollback import (
     RollbackOperation,
     RollbackOperationView,
     RollbackPlanType,
+    WindowsRollbackExchangeResult,
     WindowsRollbackResult,
     uses_windows_rollback,
+    windows_rollback_matches,
 )
 from coding_harness.contracts.types import Approval, Decision, content_hash, new_id, utc_now
 from coding_harness.policy.approvals import ApprovalService
@@ -288,8 +290,9 @@ class RollbackOperations:
                 raise RollbackRejected("ROLLBACK_CONTINUATION_JOURNAL_MISMATCH")
             if uses_windows_rollback(plan) and index is not None and expected == "RESTORED":
                 record = journal[index]
-                moved = entry.counter if record.expected_hash is not None else entry.current
-                if not isinstance(record, WindowsRollbackResult) or record.windows_moved != moved:
+                if not isinstance(record, WindowsRollbackResult) or not windows_rollback_matches(
+                    record, entry.current, entry.counter
+                ):
                     raise RollbackRejected("ROLLBACK_CONTINUATION_JOURNAL_MISMATCH")
 
     def _validate_lifecycle(
@@ -392,11 +395,12 @@ class RollbackOperations:
             (operation.rollback_id,),
         ):
             payload = json.loads(raw)
-            record = (
-                WindowsRollbackResult.model_validate(payload)
-                if isinstance(payload, dict) and "windows_moved" in payload
-                else RollbackFileProgress.model_validate(payload)
-            )
+            if isinstance(payload, dict) and "windows_displaced" in payload:
+                record: RollbackJournalEntry = WindowsRollbackExchangeResult.model_validate(payload)
+            elif isinstance(payload, dict) and "windows_moved" in payload:
+                record = WindowsRollbackResult.model_validate(payload)
+            else:
+                record = RollbackFileProgress.model_validate(payload)
             if record.index >= len(operation.plan.changes):
                 raise RollbackRejected("ROLLBACK_JOURNAL_INVALID")
             change = operation.plan.changes[record.index]
@@ -409,6 +413,15 @@ class RollbackOperations:
                 raise RollbackRejected("ROLLBACK_JOURNAL_INVALID")
             if isinstance(record, WindowsRollbackResult) and (
                 kind != "file.restored" or not uses_windows_rollback(operation.plan)
+            ):
+                raise RollbackRejected("ROLLBACK_JOURNAL_INVALID")
+            if (
+                uses_windows_rollback(operation.plan)
+                and kind == "file.restored"
+                and (
+                    isinstance(record, WindowsRollbackExchangeResult)
+                    != (change.operation == "update")
+                )
             ):
                 raise RollbackRejected("ROLLBACK_JOURNAL_INVALID")
             if kind == "file.intent":
@@ -425,7 +438,7 @@ class RollbackOperations:
                 or record.index != len(result) - 1
                 or result[-1].state != "INTENT"
                 or record.state != "RESTORED"
-                or record.model_dump(exclude={"state", "windows_moved"})
+                or record.model_dump(exclude={"state", "windows_moved", "windows_displaced"})
                 != result[-1].model_dump(exclude={"state"})
             ):
                 raise RollbackRejected("ROLLBACK_JOURNAL_INVALID")
@@ -502,16 +515,30 @@ class RollbackOperations:
             self._append(rollback_id, "file.intent", record.model_dump(mode="json"))
             self._save(operation.model_copy(update={"files_written": None}))
 
-    def file_restored(self, rollback_id: str, *, moved: WindowsObservedFile | None = None) -> None:
+    def file_restored(
+        self,
+        rollback_id: str,
+        *,
+        moved: WindowsObservedFile | None = None,
+        displaced: WindowsObservedFile | None = None,
+    ) -> None:
         with self.store.transaction():
             operation = self.record(rollback_id)
             journal = self.journal(operation)
             if operation.status != "ROLLING_BACK" or not journal or journal[-1].state != "INTENT":
                 raise RollbackRejected("ROLLBACK_FILE_RESULT_INVALID")
-            if (moved is not None) != uses_windows_rollback(operation.plan):
+            windows = uses_windows_rollback(operation.plan)
+            change = operation.plan.changes[journal[-1].index]
+            if (moved is not None) != windows or (
+                (displaced is not None) != (windows and change.operation == "update")
+            ):
                 raise RollbackRejected("ROLLBACK_FILE_RESULT_WRITER_MISMATCH")
             record = journal[-1].model_copy(update={"state": "RESTORED"})
-            if moved is not None:
+            if displaced is not None:
+                record = WindowsRollbackExchangeResult.model_validate(
+                    {**record.model_dump(), "windows_moved": moved, "windows_displaced": displaced}
+                )
+            elif moved is not None:
                 record = WindowsRollbackResult.model_validate(
                     {**record.model_dump(), "windows_moved": moved}
                 )

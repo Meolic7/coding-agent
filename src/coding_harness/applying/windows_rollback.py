@@ -1,4 +1,4 @@
-"""Restore confirmed Windows creates and deletes with anchored, no-replace moves."""
+"""Restore confirmed Windows writes using anchored moves and native transactions."""
 
 from contextlib import ExitStack
 from dataclasses import replace
@@ -12,6 +12,12 @@ from coding_harness.applying.windows_project import (
 )
 from coding_harness.contracts.apply_recovery import WindowsObservedFile
 from coding_harness.contracts.rollback import RollbackChange, RollbackOperation, RollbackScope
+from coding_harness.runtime.windows_atomic import (
+    WindowsAtomicReplace,
+    WindowsReplaceConflict,
+    WindowsReplaceSource,
+    WindowsReplaceUnsupported,
+)
 from coding_harness.state.rollback import RollbackOperations, RollbackRejected
 
 _ABSENT = windows_version_observation(None, None)
@@ -42,15 +48,19 @@ def _move_one(
     index: int,
     slots: ExitStack,
     private_directories: dict[str, int],
+    atomic: WindowsAtomicReplace | None,
 ) -> WindowsVersions:
     files, key = project.files, operation.rollback_id
-    if change.operation == "update":
-        raise RollbackRejected("ROLLBACK_WINDOWS_REPLACEMENT_UNSUPPORTED")
+    update = change.operation == "update"
     undo_create = change.operation == "delete"
     reader = WindowsProjectReader(files, project.root)
+    exchanged = None
+    moved_observation = None
     with (
-        reader.observe(change.path, move=undo_create) as current,
-        reader.observe(change.retained_path, move=not undo_create) as original,
+        reader.observe(change.path, move=undo_create, pin_file=not update) as current,
+        reader.observe(
+            change.retained_path, move=not undo_create and not update, pin_file=not update
+        ) as original,
     ):
         if current.parent is None or current.parent_version is None:
             raise RollbackRejected("ROLLBACK_PARENT_IDENTITY_CHANGED")
@@ -61,11 +71,15 @@ def _move_one(
         ) != (change.expected, change.retained):
             raise RollbackRejected("ROLLBACK_PRECONDITION_CHANGED")
         source = current if undo_create else original
-        if source.handle is None or source.parent is None or source.version is None:
+        if (
+            source.parent is None
+            or source.version is None
+            or (not update and source.handle is None)
+        ):
             raise RollbackRejected("ROLLBACK_MOVE_SOURCE_UNAVAILABLE")
         _check_ancestors(reader, scope)
         operations.file_intent(key, index)
-        if undo_create:
+        if undo_create or update:
             destination = private_directories.get(parent)
             if destination is None:
                 namespace = slots.enter_context(
@@ -77,23 +91,58 @@ def _move_one(
         else:
             destination, destination_name = current.parent, current.name
         _check_ancestors(WindowsProjectReader(files, project.root), scope)
-        try:
-            files.move_file(
-                source.parent, source.handle, source.version, destination, destination_name
-            )
-        except FileExistsError:
-            raise RollbackRejected("ROLLBACK_DESTINATION_NAME_COLLISION") from None
-        moved = files.version(source.handle)
-        # A rename may change ChangeTime. The remaining metadata must still match the approved file.
-        if replace(moved, changed=source.version.changed) != source.version:
-            raise RollbackRejected("ROLLBACK_MOVED_FILE_CHANGED")
-        moved_observation = windows_version_observation(source.digest, moved)
-    expected = (
-        (_ABSENT, _ABSENT, moved_observation)
-        if undo_create
-        else (moved_observation, _ABSENT, _ABSENT)
-    )
+        if update:
+            assert atomic is not None and current.version is not None
+            assert current.digest is not None and source.digest is not None
+            try:
+                exchanged = atomic.exchange(
+                    WindowsReplaceSource(
+                        current.parent, current.name, current.version, current.digest
+                    ),
+                    WindowsReplaceSource(source.parent, source.name, source.version, source.digest),
+                    destination,
+                    destination_name,
+                )
+            except (WindowsReplaceConflict, WindowsReplaceUnsupported) as exc:
+                raise RollbackRejected(str(exc)) from None
+        else:
+            assert source.handle is not None
+            try:
+                files.move_file(
+                    source.parent, source.handle, source.version, destination, destination_name
+                )
+            except FileExistsError:
+                raise RollbackRejected("ROLLBACK_DESTINATION_NAME_COLLISION") from None
+            moved = files.version(source.handle)
+            if replace(moved, changed=source.version.changed) != source.version:
+                raise RollbackRejected("ROLLBACK_MOVED_FILE_CHANGED")
+            moved_observation = windows_version_observation(source.digest, moved)
     after = WindowsProjectReader(files, project.root)
+    displaced_observation = None
+    if exchanged is not None:
+        installed, displaced = exchanged
+        with (
+            after.observe(change.path, verify_on_exit=True) as restored,
+            after.observe(operation.slot_path(index), verify_on_exit=True) as candidate,
+        ):
+            if (
+                restored.version is None
+                or candidate.version is None
+                or replace(restored.version, changed=installed.changed) != installed
+                or replace(candidate.version, changed=displaced.changed) != displaced
+                or restored.digest != change.restore_hash
+                or candidate.digest != change.expected.content_hash
+            ):
+                raise RollbackRejected("ROLLBACK_POSTCONDITION_CHANGED")
+            moved_observation = windows_observed_file(restored)
+            displaced_observation = windows_observed_file(candidate)
+        expected = (moved_observation, _ABSENT, displaced_observation)
+    elif undo_create:
+        assert moved_observation is not None
+        expected = (_ABSENT, _ABSENT, moved_observation)
+    else:
+        assert moved_observation is not None
+        expected = (moved_observation, _ABSENT, _ABSENT)
     if (
         _versions(
             after,
@@ -106,7 +155,10 @@ def _move_one(
     ):
         raise RollbackRejected("ROLLBACK_POSTCONDITION_CHANGED")
     _check_ancestors(after, scope)
-    operations.file_restored(key, moved=moved_observation)
+    if displaced_observation is None:
+        operations.file_restored(key, moved=moved_observation)
+    else:
+        operations.file_restored(key, moved=moved_observation, displaced=displaced_observation)
     return expected
 
 
@@ -122,6 +174,13 @@ def perform_windows_rollback(
 ) -> None:
     plan, key = operation.plan, operation.rollback_id
     scope = plan.scope
+    atomic = None
+    if any(change.operation == "update" for change in plan.changes):
+        try:
+            atomic = WindowsAtomicReplace(project.files)
+            atomic.require(project.root)
+        except WindowsReplaceUnsupported:
+            raise RollbackRejected("ROLLBACK_WINDOWS_REPLACEMENT_UNSUPPORTED") from None
     results: dict[int, tuple[str, WindowsVersions]] = {}
     private_directories: dict[str, int] = {}
     for index in range(len(plan.changes)):
@@ -142,6 +201,7 @@ def perform_windows_rollback(
                 index,
                 slots,
                 private_directories,
+                atomic,
             )
             results[change.source_index] = (operation.slot_path(index), versions)
         if operations.cancel_at_boundary(key):

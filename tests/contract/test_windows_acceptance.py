@@ -1,5 +1,6 @@
 """Exercise the acceptance driver independently of Docker Desktop and a Windows console."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -8,6 +9,7 @@ import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -83,14 +85,20 @@ def test_rejects_mutable_images_and_unrelated_recovery_directories(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
-def test_scripted_fixture_retains_crlf_and_requires_approval(tmp_path, monkeypatch):
+@pytest.mark.parametrize("windows", [False, True])
+def test_scripted_fixture_retains_crlf_and_requires_approval(tmp_path, monkeypatch, windows):
     case = acceptance.Acceptance(tmp_path, "Docker", "7.4")
     source = tmp_path / "项目 空格" / acceptance.SOURCE
     commands = []
+    monkeypatch.setattr(acceptance, "os", SimpleNamespace(name="nt" if windows else "posix"))
     monkeypatch.setattr(case, "preflight", lambda **_: None)
     monkeypatch.setattr(case, "trace", lambda *args: [])
     approval = "approval_" + "5" * 32
     operation = "apply_" + "6" * 32
+    rollback = "rollback_" + "7" * 32
+    rollback_approval = "approval_" + "8" * 32
+    backup = source.parent / ".harness" / operation / "0000.original"
+    retained_rollback = Path(".harness", rollback, "0000.original")
 
     def cli(step, *args, expected=0):
         commands.append((step, args[0], expected))
@@ -146,16 +154,63 @@ def test_scripted_fixture_retains_crlf_and_requires_approval(tmp_path, monkeypat
                     ]
                 }
             }
+        if step == "prepare-rollback":
+            assert args[1] == operation and source.read_bytes() == acceptance.CANDIDATE
+            return {"operation": {"rollback_id": rollback, "approval_id": rollback_approval}}
+        if step == "rollback-before-approval":
+            assert args[1] == rollback and expected == 3
+            return {"status": "WAITING_APPROVAL"}
+        if step == "approve-rollback":
+            assert args[1:] == (RUN, rollback_approval)
+            return {"operation_executed": False}
+        if step == "rollback":
+            assert args[1] == rollback
+            preserved = source.parent / retained_rollback
+            preserved.parent.mkdir()
+            source.rename(preserved)
+            backup.rename(source)
+            return {
+                "status": "ROLLED_BACK",
+                "files_written": 1,
+                "file_journal": [
+                    {
+                        "state": "RESTORED",
+                        "slot_path": retained_rollback.as_posix(),
+                        "windows_moved": {
+                            "content_hash": hashlib.sha256(acceptance.BASELINE).hexdigest()
+                        },
+                        "windows_displaced": {
+                            "content_hash": hashlib.sha256(acceptance.CANDIDATE).hexdigest()
+                        },
+                    }
+                ],
+            }
+        if step == "review-rolled-back":
+            assert args[1] == rollback
+            return {
+                "review": {
+                    "entries": [
+                        {
+                            "assessment": "RECORDED_RESTORE_OBSERVED",
+                            "counter_state": "EXPECTED_CANDIDATE",
+                        }
+                    ]
+                }
+            }
         if step == "cleanup":
             return {"status": "CLEANED"}
         return {"run": {"status": "COMPLETED"}}
 
     monkeypatch.setattr(case, "json_step", cli)
     acceptance.docker_workflow(case, None)
-    assert source.read_bytes() == acceptance.CANDIDATE
-    assert (
-        source.parent / ".harness" / operation / "0000.original"
-    ).read_bytes() == acceptance.BASELINE
+    if windows:
+        assert source.read_bytes() == acceptance.BASELINE and not backup.exists()
+        assert (source.parent / retained_rollback).read_bytes() == acceptance.CANDIDATE
+        assert case.report["rollback_id"] == rollback
+        assert ("rollback", "rollback", 0) in commands
+    else:
+        assert source.read_bytes() == acceptance.CANDIDATE
+        assert backup.read_bytes() == acceptance.BASELINE
     assert commands[2:6] == [
         ("review-conflict", "review-apply", 7),
         ("prepare", "prepare-apply", 3),

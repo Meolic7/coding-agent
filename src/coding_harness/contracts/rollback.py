@@ -8,7 +8,11 @@ from typing import Annotated, Literal
 
 from pydantic import Field, JsonValue, model_validator
 
-from coding_harness.contracts.apply_operation import POSIX_APPLY_WRITER, ApplyOperation
+from coding_harness.contracts.apply_operation import (
+    POSIX_APPLY_WRITER,
+    WINDOWS_ATOMIC_APPLY_WRITER,
+    ApplyOperation,
+)
 from coding_harness.contracts.apply_recovery import (
     ApplyObservedFile,
     ApplyRecoveryChoice,
@@ -142,7 +146,12 @@ def changes_from_review(
                 raise ValueError("ROLLBACK_REVIEW_INCONSISTENT")
             continue
         slot = source.slot_path(index)
-        if windows and original.current_hash is not None and original.new_hash is not None:
+        if (
+            windows
+            and source.plan.writer_contract != WINDOWS_ATOMIC_APPLY_WRITER
+            and original.current_hash is not None
+            and original.new_hash is not None
+        ):
             raise ValueError("ROLLBACK_WINDOWS_REPLACEMENT_UNSUPPORTED")
         if (
             entry.assessment != ("UNRESOLVED_INTENT" if decided else "RECORDED_RESULT_OBSERVED")
@@ -514,7 +523,35 @@ class WindowsRollbackResult(RollbackFileProgress):
         return self
 
 
-type RollbackJournalEntry = RollbackFileProgress | WindowsRollbackResult
+class WindowsRollbackExchangeResult(WindowsRollbackResult):
+    windows_displaced: WindowsObservedFile
+
+    @model_validator(mode="after")
+    def coherent_exchange(self) -> WindowsRollbackExchangeResult:
+        if (
+            self.restored_hash is None
+            or self.expected_hash is None
+            or self.windows_displaced.content_hash != self.expected_hash
+            or self.windows_displaced.version_hash == self.windows_moved.version_hash
+        ):
+            raise ValueError("ROLLBACK_WINDOWS_RESULT_INVALID")
+        return self
+
+
+type RollbackJournalEntry = (
+    RollbackFileProgress | WindowsRollbackResult | WindowsRollbackExchangeResult
+)
+
+
+def windows_rollback_matches(
+    record: WindowsRollbackResult,
+    current: RecoveryFileObservation,
+    counter: RecoveryFileObservation | None,
+) -> bool:
+    if isinstance(record, WindowsRollbackExchangeResult):
+        return current == record.windows_moved and counter == record.windows_displaced
+    moved = counter if record.expected_hash is not None else current
+    return moved == record.windows_moved
 
 
 class RollbackOperationView(Contract):
