@@ -92,6 +92,14 @@ harness --state-dir $State prepare-apply $RunId --project $Project --json
 harness --state-dir $State review-apply-recovery $ApplyOperationId --project $Project --json
 ```
 
-该命令为只读审查，未决操作返回退出码 6，Windows 回滚仍待实现。
+该命令为只读审查，未决操作返回退出码 6。已确认的新建和删除可生成独立回滚审批：
+
+```powershell
+harness --state-dir $State prepare-rollback $ApplyOperationId --project $Project --json
+harness --state-dir $State inspect-rollback $RollbackId --json
+```
+
+准备返回退出码 3，方案绑定 `windows-text-rollback-v1`、项目身份和文件版本。当前
+`execution_available=false`，回滚命令退出 4，审批未消费，原文件及保留件保持原样。
 完整运行、取消、恢复、审查、审批和文件回写仍待 Windows 实机验证。
 Windows 原生工具链与 GUI 沙箱属于后续工作。 [回写边界](APPLY.md)

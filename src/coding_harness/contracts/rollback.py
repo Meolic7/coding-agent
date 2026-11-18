@@ -8,10 +8,11 @@ from typing import Annotated, Literal
 
 from pydantic import Field, JsonValue, model_validator
 
-from coding_harness.contracts.apply_operation import POSIX_APPLY_WRITER, ApplyOperation
+from coding_harness.contracts.apply_operation import WINDOWS_APPLY_WRITER, ApplyOperation
 from coding_harness.contracts.apply_recovery import (
     ApplyObservedFile,
     ApplyRecoveryReview,
+    RecoveryFileObservation,
     WindowsObservedFile,
 )
 from coding_harness.contracts.rollback_recovery import RollbackCounterAnchor, RollbackRecoveryReview
@@ -26,6 +27,9 @@ from coding_harness.contracts.types import (
 
 ROLLBACK_POLICY = "host-rollback-v1"
 CONTINUATION_POLICY = "host-rollback-continue-v1"
+POSIX_ROLLBACK_WRITER: Literal["posix-text-rollback-v1"] = "posix-text-rollback-v1"
+WINDOWS_ROLLBACK_WRITER: Literal["windows-text-rollback-v1"] = "windows-text-rollback-v1"
+type RollbackWriter = Literal["posix-text-rollback-v1", "windows-text-rollback-v1"]
 
 
 class RollbackScope(Contract):
@@ -43,18 +47,24 @@ class RollbackChange(Contract):
     path: str = Field(min_length=1, max_length=1024)
     operation: Literal["create", "update", "delete"]
     parent_identity_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
-    expected: ApplyObservedFile
+    expected: RecoveryFileObservation
     restore_hash: str | None = Field(pattern=r"^[a-f0-9]{64}$")
     restore_mode: int | None = Field(ge=0, le=0o777)
     retained_path: str = Field(min_length=1, max_length=1200)
-    retained: ApplyObservedFile
+    retained: RecoveryFileObservation
+
+
+def rollback_writer_for(source: ApplyOperation) -> RollbackWriter:
+    if source.plan.writer_contract == WINDOWS_APPLY_WRITER:
+        return WINDOWS_ROLLBACK_WRITER
+    return POSIX_ROLLBACK_WRITER
 
 
 def changes_from_review(
     source: ApplyOperation, review: ApplyRecoveryReview
 ) -> list[RollbackChange]:
-    if source.plan.writer_contract != POSIX_APPLY_WRITER:
-        raise ValueError("ROLLBACK_SOURCE_WRITER_UNSUPPORTED")
+    windows = rollback_writer_for(source) == WINDOWS_ROLLBACK_WRITER
+    observation_type = WindowsObservedFile if windows else ApplyObservedFile
     if (
         source.status not in {"APPLIED", "CANCELLED", "APPLY_INCOMPLETE"}
         or review.operation_id != source.operation_id
@@ -72,8 +82,8 @@ def changes_from_review(
         original = source.plan.entries[index]
         if entry.index != index or entry.path != original.path:
             raise ValueError("ROLLBACK_REVIEW_SCOPE_MISMATCH")
-        if isinstance(entry.current, WindowsObservedFile) or isinstance(
-            entry.retained, WindowsObservedFile
+        if not isinstance(entry.current, observation_type) or (
+            entry.retained is not None and not isinstance(entry.retained, observation_type)
         ):
             raise ValueError("ROLLBACK_REVIEW_WRITER_MISMATCH")
         if entry.journal_state == "INTENT" or entry.assessment in {"DIVERGED", "UNRESOLVED_INTENT"}:
@@ -86,6 +96,8 @@ def changes_from_review(
                 raise ValueError("ROLLBACK_REVIEW_INCONSISTENT")
             continue
         slot = source.slot_path(index)
+        if windows and original.current_hash is not None and original.new_hash is not None:
+            raise ValueError("ROLLBACK_WINDOWS_REPLACEMENT_UNSUPPORTED")
         if (
             entry.assessment != "RECORDED_RESULT_OBSERVED"
             or entry.parent_matches_journal is not True
@@ -122,13 +134,15 @@ def changes_from_review(
 
 class RollbackPlan(Contract):
     schema_version: Literal["rollback-plan-v1"] = "rollback-plan-v1"
-    writer_contract: Literal["posix-text-rollback-v1"] = "posix-text-rollback-v1"
+    writer_contract: RollbackWriter = POSIX_ROLLBACK_WRITER
     source: ApplyOperation
     review: ApplyRecoveryReview
     changes: list[RollbackChange] = Field(min_length=1, max_length=100)
 
     @model_validator(mode="after")
     def coherent_scope(self) -> RollbackPlan:
+        if self.writer_contract != rollback_writer_for(self.source):
+            raise ValueError("ROLLBACK_REVIEW_WRITER_MISMATCH")
         if self.changes != changes_from_review(self.source, self.review):
             raise ValueError("ROLLBACK_PLAN_SCOPE_MISMATCH")
         return self
@@ -143,6 +157,8 @@ class RollbackPlan(Contract):
 
     @property
     def scope(self) -> list[RollbackScope]:
+        if self.writer_contract != POSIX_ROLLBACK_WRITER:
+            raise ValueError("ROLLBACK_SCOPE_WRITER_UNSUPPORTED")
         scope = []
         for entry in self.review.entries:
             assert isinstance(entry.current, ApplyObservedFile)
@@ -163,6 +179,8 @@ class RollbackPlan(Contract):
 def continuation_changes(
     parent: RollbackPlan, review: RollbackRecoveryReview
 ) -> list[RollbackChange]:
+    if parent.writer_contract != POSIX_ROLLBACK_WRITER:
+        raise ValueError("ROLLBACK_CONTINUATION_WRITER_UNSUPPORTED")
     if (
         review.operation_status not in {"ROLLBACK_CANCELLED", "ROLLBACK_INCOMPLETE"}
         or not review.source_control_matches_plan

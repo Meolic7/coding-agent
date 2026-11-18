@@ -1,49 +1,68 @@
 """Build an independent rollback request from fresh bounded read-only recovery evidence."""
 
 import asyncio
+from contextlib import ExitStack, closing
 from pathlib import Path
 
+from coding_harness.applying.project import ApplyReviewRejected
 from coding_harness.applying.recovery import recovery_review_in_worker
+from coding_harness.applying.review import open_review_paths
 from coding_harness.applying.rollback_recovery import rollback_recovery_in_worker
-from coding_harness.contracts.apply_recovery import ApplyRecoveryReview
+from coding_harness.contracts.apply_recovery import ApplyRecoveryReview, WindowsObservedFile
 from coding_harness.contracts.rollback import (
     RollbackContinuationPlan,
     RollbackOperationView,
     RollbackPlan,
     changes_from_review,
     continuation_changes,
+    rollback_writer_for,
 )
 from coding_harness.contracts.rollback_recovery import RollbackRecoveryReview
+from coding_harness.contracts.types import content_hash
 from coding_harness.state.apply import ApplyOperations
 from coding_harness.state.rollback import RollbackOperations, RollbackRejected
 from coding_harness.state.sqlite import SQLiteStore
 
 
-def _persist(state: Path, review: ApplyRecoveryReview, ttl_seconds: int) -> RollbackOperationView:
-    reader = SQLiteStore.read_only(state / "state.sqlite3")
-    try:
-        source, _, control_hash = ApplyOperations(reader).evidence(review.operation_id)
-    finally:
-        reader.close()
-    if control_hash != review.control_evidence_hash:
-        raise RollbackRejected("ROLLBACK_SOURCE_CHANGED_BEFORE_PREPARATION")
-    try:
-        changes = changes_from_review(source, review)
-    except ValueError as exc:
-        raise RollbackRejected(str(exc)) from None
-    plan = RollbackPlan(source=source, review=review, changes=changes)
-    store = SQLiteStore(state / "state.sqlite3")
-    try:
-        return RollbackOperations(store).prepare(plan, ttl_seconds=ttl_seconds)
-    finally:
-        store.close()
+def _persist(
+    state: Path, project: Path, review: ApplyRecoveryReview, ttl_seconds: int
+) -> RollbackOperationView:
+    with ExitStack() as pins:
+        if isinstance(review.entries[0].current, WindowsObservedFile):
+            try:
+                state, canonical, native = pins.enter_context(open_review_paths(state, project))
+                if native is None:
+                    raise RollbackRejected("ROLLBACK_WRITER_PLATFORM_UNSUPPORTED")
+                if (
+                    content_hash(str(canonical)) != review.project_id
+                    or native.identity_hash() != review.project_identity_hash
+                ):
+                    raise RollbackRejected("ROLLBACK_PREPARATION_TARGET_CHANGED")
+            except ApplyReviewRejected as exc:
+                raise RollbackRejected(str(exc)) from None
+        with closing(SQLiteStore.read_only(state / "state.sqlite3")) as reader:
+            source, _, control_hash = ApplyOperations(reader).evidence(review.operation_id)
+        if control_hash != review.control_evidence_hash:
+            raise RollbackRejected("ROLLBACK_SOURCE_CHANGED_BEFORE_PREPARATION")
+        try:
+            changes = changes_from_review(source, review)
+        except ValueError as exc:
+            raise RollbackRejected(str(exc)) from None
+        plan = RollbackPlan(
+            writer_contract=rollback_writer_for(source),
+            source=source,
+            review=review,
+            changes=changes,
+        )
+        with closing(SQLiteStore(state / "state.sqlite3")) as store:
+            return RollbackOperations(store).prepare(plan, ttl_seconds=ttl_seconds)
 
 
 async def prepare_rollback(
     state: Path, source_apply_id: str, project: Path, *, ttl_seconds: int = 900
 ) -> RollbackOperationView:
     review = await recovery_review_in_worker(state, source_apply_id, project)
-    return await asyncio.to_thread(_persist, state, review, ttl_seconds)
+    return await asyncio.to_thread(_persist, state, project, review, ttl_seconds)
 
 
 def _persist_continuation(

@@ -35,7 +35,11 @@ from coding_harness.contracts.types import content_hash
 from coding_harness.evaluation.files import EvaluationDirectory
 from coding_harness.runtime.docker_client import BoundedProcess
 from coding_harness.state.apply import ApplyOperationRejected
-from coding_harness.state.rollback import RollbackOperations, RollbackRejected
+from coding_harness.state.rollback import (
+    RollbackOperations,
+    RollbackRejected,
+    require_rollback_writer,
+)
 from coding_harness.state.sqlite import SQLiteStore
 
 
@@ -248,6 +252,7 @@ def execute_rollback(state: Path, rollback_id: str) -> RollbackOperationView:
         try:
             operations = RollbackOperations(store)
             operation = operations.record(rollback_id)
+            require_rollback_writer(operation.plan)
             if operation.status in {"ROLLED_BACK", "ROLLBACK_CANCELLED"}:
                 return operations.view(rollback_id)
             if operation.status == "ROLLING_BACK":
@@ -344,9 +349,10 @@ async def rollback_in_worker(state: Path, rollback_id: str) -> RollbackOperation
     if re.fullmatch(r"rollback_[a-f0-9]{32}", rollback_id) is None:
         raise RollbackRejected("ROLLBACK_OPERATION_ID_INVALID")
     try:
-        await asyncio.to_thread(_read_view, state, rollback_id)
+        verified = await asyncio.to_thread(_read_view, state, rollback_id)
     except KeyError:
         raise RollbackRejected("ROLLBACK_OPERATION_NOT_FOUND") from None
+    require_rollback_writer(verified.operation.plan)
     try:
         result = await BoundedProcess(sys.executable).call(
             ["-I", "-m", "coding_harness.applying.rollback_execute", str(state), rollback_id],

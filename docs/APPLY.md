@@ -105,7 +105,8 @@ Windows 使用按项目文件身份命名的互斥量，并核对受影响路径
 刷盘后发布，已有同名文件会被保留。删除独占打开并复核原文件，通过原句柄把它移到同卷
 `.harness/APPLY_OPERATION_ID/NNNN.original`，保留同一文件 ID 和原内容。完成前核对目标与候选。
 中断时保留文件日志和已有备份，新建阶段可能遗留同目录临时文件。`inspect-apply` 可查看状态，
-`review-apply-recovery` 可核对当前文件和保留原件。Windows 回滚及版本清理仍待适配。
+`review-apply-recovery` 可核对当前文件和保留原件。`prepare-rollback` 可为确认的新建和删除
+生成独立审批。Windows 回滚执行及版本清理仍待适配。
 
 控制器取得独立操作锁和项目根目录的 advisory flock，后者可协调不同状态目录指向同一
 项目 inode 的本产品写入器。重新验证完整来源、原项目根身份、所有文件内容和普通权限；
@@ -211,8 +212,9 @@ harness --state-dir /CONTROL approve SOURCE_RUN_ID ROLLBACK_APPROVAL_ID --json
 ```
 
 准备会运行一次新的恢复核对，选出原日志中 APPLIED 且当前结果/保留版本仍匹配的文件。
-创建的逆向动作是删除已创建文件、重建已删除文件或恢复更新前内容/普通权限。恢复基线为
-原方案执行前的 current_hash/current_mode，保留实际旧版本；不是重新导出冻结候选。
+逆向动作可以是删除已创建文件、重建已删除文件或恢复更新前内容/普通权限。恢复基线取自
+原方案执行前的 current_hash/current_mode，回滚方案引用实际旧版本。Windows 方案支持已确认的
+新建和删除，并记录原生文件版本 hash，POSIX 权限留空。
 跳过和未派发的文件不加入动作，所有原路径仍绑定观察；存在任何未决 INTENT 或偏离则拒绝。
 没有已确认写入时也拒绝生成空方案。有已确认部分写入的 APPLY_INCOMPLETE 可准备相应
 逆向方案，原未知总计数和未完成终态继续保留。
@@ -222,12 +224,16 @@ harness --state-dir /CONTROL approve SOURCE_RUN_ID ROLLBACK_APPROVAL_ID --json
 host-rollback-v1 策略绑定完整方案；原 apply 批准不能授权回滚。方案、通用 ASK、回滚首审计
 及来源 rollback.prepared 事件同事务保存，失败全回滚。事务内重读原操作/审批/日志，拒绝
 观察后的控制变化；SQL 事务不跨越文件进程。文件可能在观察后改变，未来写入必须再次核对。
+Windows 准备在持久化前重新打开项目和控制目录，核对规范项目路径及根文件身份。方案和
+审批绑定 `windows-text-rollback-v1`。
 
 prepare-rollback 退出 3 表示待审批。approve 只记录决定，inspect-rollback 分别显示
 APPROVED_NOT_ROLLED_BACK、DENIED_NOT_ROLLED_BACK、EXPIRED 或 CONSUMED_REQUIRES_ATTENTION。
 准备/批准/查询不消费批准或写原项目，files_written=0；Linux 的 execution_available=true
 仅表示已提供执行适配，不替代实际原子能力检查。每次准备创建新请求，旧批准期限不续期。
 元数据查询只读，不要求原项目/旧版本仍存在，不重新验证当前文件，也不自动迁移旧数据库。
+当前 Windows 回滚方案显示 `execution_available=false`。`rollback` 返回
+`ROLLBACK_WRITER_PLATFORM_UNSUPPORTED`、退出 4，审批未消费，原项目文件无变更。
 
 schema 7 独立保存回滚计划/审计，不复用原回写表。版本 1–6 写入时事务升级，旧 Run/config/
 ApplyOperation JSON 保持原样；失败迁移不留下半张表。只读报告/记忆/审查兼容 schema 3–7，

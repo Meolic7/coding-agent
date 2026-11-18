@@ -13,7 +13,12 @@ from coding_harness.applying.project import ApplyReviewRejected, ProjectReader, 
 from coding_harness.applying.recovery import observed_file
 from coding_harness.applying.rollback_files import open_retained
 from coding_harness.contracts.errors import ApprovalRejected
-from coding_harness.contracts.rollback import RollbackFileProgress, RollbackOperation, RollbackScope
+from coding_harness.contracts.rollback import (
+    WINDOWS_ROLLBACK_WRITER,
+    RollbackFileProgress,
+    RollbackOperation,
+    RollbackScope,
+)
 from coding_harness.contracts.rollback_recovery import (
     RollbackCounterObservation,
     RollbackRecoveryEntry,
@@ -185,6 +190,8 @@ def inspect_rollback_recovery(
     if sys.platform != "linux":
         raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_SECURE_READ_UNSUPPORTED")
     operation, journal, control_hash, source_matches = read_control(state, rollback_id)
+    if operation.plan.writer_contract == WINDOWS_ROLLBACK_WRITER:
+        raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_SECURE_READ_UNSUPPORTED")
     plan = operation.plan.source.plan
     if str(project) != plan.project_root_ref or content_hash(str(project)) != plan.project_id:
         raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_PROJECT_MISMATCH")

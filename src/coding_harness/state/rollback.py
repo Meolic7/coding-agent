@@ -9,6 +9,7 @@ from typing import Literal
 
 from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.rollback import (
+    WINDOWS_ROLLBACK_WRITER,
     RollbackContinuationPlan,
     RollbackFileProgress,
     RollbackOperation,
@@ -24,6 +25,11 @@ from coding_harness.state.sqlite import SQLiteStore
 
 class RollbackRejected(ValueError):
     """Fixed rollback diagnostics only."""
+
+
+def require_rollback_writer(plan: RollbackPlanType) -> None:
+    if plan.writer_contract == WINDOWS_ROLLBACK_WRITER:
+        raise RollbackRejected("ROLLBACK_WRITER_PLATFORM_UNSUPPORTED")
 
 
 class RollbackOperations:
@@ -391,6 +397,7 @@ class RollbackOperations:
     def begin(self, rollback_id: str) -> RollbackOperation:
         with self.store.transaction():
             operation = self.record(rollback_id)
+            require_rollback_writer(operation.plan)
             if operation.status != "WAITING_APPROVAL":
                 raise RollbackRejected("ROLLBACK_OPERATION_NOT_WAITING")
             if operation.cancel_requested:
@@ -550,7 +557,8 @@ class RollbackOperations:
                         "EXPIRED": "EXPIRED",
                         "CONSUMED": "CONSUMED_REQUIRES_ATTENTION",
                     }[gate.status],
-                    "execution_available": sys.platform == "linux",
+                    "execution_available": sys.platform == "linux"
+                    and operation.plan.writer_contract != WINDOWS_ROLLBACK_WRITER,
                     "files_written": None
                     if operation.status == "WAITING_APPROVAL" and gate.status == "CONSUMED"
                     else operation.files_written,

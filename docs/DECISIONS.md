@@ -876,3 +876,13 @@ Windows 原子替换和回滚待适配。需要替换实际内容的方案在消
 
 同一分类规则解释 Windows 和 Linux 证据。只有持久完成的文件记录可呈现已观察到结果，`INTENT` 在
 目标和备份都匹配时仍待确认。Windows 观察不进入 Linux 回滚审批，用户需另行审阅适用的恢复方案。
+
+## Windows 回滚审批绑定原生版本与独立写入契约
+
+`prepare-rollback` 允许 Windows 已确认的新建与删除生成逆向动作。方案需覆盖原回写完整范围，
+拒绝未决日志、偏离、混用平台观察及实际替换动作。持久化前重新打开项目和控制目录，复查
+规范项目路径与根文件身份。回滚与来源审计仍使用同一 SQL 事务。
+
+Windows 方案及审批绑定 `windows-text-rollback-v1`，保存原生版本 hash 和内容 hash，权限位为空。
+旧 POSIX 方案的 JSON 字段、版本、hash 和审批绑定沿用原格式。Windows 执行在消费审批前
+返回 `ROLLBACK_WRITER_PLATFORM_UNSUPPORTED`，不会派发文件动作。恢复执行和原生验收待实现。
