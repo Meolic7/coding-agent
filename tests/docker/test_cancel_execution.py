@@ -1,13 +1,15 @@
-"""CAN01: real CLI cancellation leaves no running task or later marker writes."""
+"""CAN01 and CAN02: cancel real containers with child processes or a pending start."""
 
 import asyncio
 import json
 import sys
+from contextlib import closing
 
 import pytest
 from test_crash_recovery import cleanup_owned
 
-from coding_harness.bootstrap import _tool
+from coding_harness.bootstrap import _tool, build_docker_run
+from coding_harness.config import Config
 from coding_harness.contracts.types import ExecutionRequest, RunStatus, new_id
 from coding_harness.models.scripts import ScriptDefinition
 from coding_harness.runtime.docker_client import DockerCLI
@@ -26,6 +28,9 @@ _WRITER = (
     "while True:\n"
     "    with open('marker.txt','a') as stream: stream.write('M')\n"
     "    time.sleep(0.05)\n"
+)
+_CHILD_WRITER = (
+    f"import subprocess, sys\nsubprocess.run([sys.executable, '-c', {_WRITER!r}], check=True)\n"
 )
 
 
@@ -93,6 +98,30 @@ async def read_marker(root, config, preflight, store, run_id):
         return result.data["content"]
 
 
+async def assert_stopped(root, config, preflight, run_id):
+    with closing(SQLiteStore(root / "state.sqlite3")) as store:
+        run = store.read_run(run_id)
+        assert run.status == RunStatus.CANCELLED and run.cleanup_status == "WORKSPACE_RETAINED"
+        (observed,) = [e for e in store.events(run_id) if e.kind == "cancel.observed"]
+        assert observed.payload["stopped"] is True and observed.payload["blockers"] == []
+        first = await read_marker(root, config, preflight, store, run_id)
+        await asyncio.sleep(0.2)
+        second = await read_marker(root, config, preflight, store, run_id)
+        assert first and first == second
+    active = await DockerCLI().call(
+        [
+            "ps",
+            "--filter",
+            "status=running",
+            "--filter",
+            f"label=com.coding-harness.run={run_id}",
+            "--format",
+            "{{.ID}}",
+        ]
+    )
+    assert active.returncode == 0 and not active.truncated and active.stdout.strip() == b""
+
+
 async def test_cli_cancel_confirms_stop_and_marker_does_not_change(docker_environment, tmp_path):
     env = docker_environment
     root = tmp_path / "cancel-controller"
@@ -101,7 +130,7 @@ async def test_cli_cancel_confirms_stop_and_marker_does_not_change(docker_enviro
     script.write_text(
         ScriptDefinition(
             turns=[
-                _tool("run_command", {"argv": ["python", "-c", _WRITER]}),
+                _tool("run_command", {"argv": ["python", "-c", _CHILD_WRITER]}),
             ]
         ).model_dump_json(),
         encoding="utf-8",
@@ -113,7 +142,7 @@ async def test_cli_cancel_confirms_stop_and_marker_does_not_change(docker_enviro
         "--project",
         str(env["project"]),
         "--task",
-        "CAN01 fixed marker writer",
+        "CAN01 child process marker writer",
         "--script",
         str(script),
         "--image",
@@ -135,28 +164,8 @@ async def test_cli_cancel_confirms_stop_and_marker_does_not_change(docker_enviro
         result = json.loads(stdout)
         assert result["run"]["status"] == "CANCELLED"
         assert result["run"]["cleanup_status"] == "WORKSPACE_RETAINED"
-        store = SQLiteStore(root / "state.sqlite3")
-        try:
-            assert store.read_run(run_id).status == RunStatus.CANCELLED
-            first = await read_marker(root, config, preflight, store, run_id)
-            await asyncio.sleep(0.2)
-            second = await read_marker(root, config, preflight, store, run_id)
-            assert first and first == second
-            assert not (env["project"] / "marker.txt").exists()
-            active = await DockerCLI().call(
-                [
-                    "ps",
-                    "--filter",
-                    "status=running",
-                    "--filter",
-                    f"label=com.coding-harness.run={run_id}",
-                    "--format",
-                    "{{.ID}}",
-                ]
-            )
-            assert active.returncode == 0 and active.stdout.strip() == b""
-        finally:
-            store.close()
+        await assert_stopped(root, config, preflight, run_id)
+        assert not (env["project"] / "marker.txt").exists()
     finally:
         if cancellation is not None and cancellation.returncode is None:
             cancellation.kill()
@@ -165,3 +174,86 @@ async def test_cli_cancel_confirms_stop_and_marker_does_not_change(docker_enviro
             child.kill()
             await child.communicate()
         await cleanup_owned(root, config, preflight)
+
+
+async def test_cli_cancel_during_pending_start_waits_and_stops_late_launch(
+    docker_environment, tmp_path, monkeypatch
+):
+    env = docker_environment
+    root, project = tmp_path / "pending-start-controller", env["project"]
+    sandbox, preflight = env["runner"].config, env["runner"].report
+    config = Config(sandbox=sandbox)
+    (project / "marker.txt").write_bytes(b"original")
+    command = ["python", "-c", _WRITER]
+    script = ScriptDefinition(turns=[_tool("run_command", {"argv": command})])
+    client = DockerCLI()
+    original = client.call
+    pending, release, inspected = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    target = None
+    dispatches = 0
+
+    async def delay_target_start(arguments, **kwargs):
+        nonlocal target, dispatches
+        if arguments[0] == "start" and arguments[-1] == target:
+            pending.set()
+            await release.wait()
+            dispatches += 1
+        result = await original(arguments, **kwargs)
+        if arguments[0] == "create" and arguments[-len(command) :] == command:
+            assert result.returncode == 0 and not result.truncated
+            target = result.stdout.decode("ascii").strip()
+        if (
+            arguments[0] == "inspect"
+            and arguments[-1] == target
+            and pending.is_set()
+            and not release.is_set()
+            and workspace.runner.cancel_requested
+        ):
+            assert (
+                result.returncode == 0 and json.loads(result.stdout)["state"]["Status"] == "created"
+            )
+            inspected.set()
+        return result
+
+    with closing(SQLiteStore(root / "state.sqlite3")) as store:
+        application, run, workspace = build_docker_run(
+            root,
+            config,
+            script,
+            project,
+            "CAN02 pending Docker start",
+            lambda _: None,
+            store,
+            preflight,
+            client=client,
+        )
+        monkeypatch.setattr(client, "call", delay_target_start)
+        # The independent cancellation watcher must discover the late start.
+        workspace.runner.monitor_interval_seconds = 20
+        controller = asyncio.create_task(application.execute(run.run_id))
+        cancel_cli = None
+        try:
+            await asyncio.wait_for(pending.wait(), 30)
+            cancel_cli = await launch("--state-dir", str(root), "cancel", run.run_id, "--json")
+            async with asyncio.timeout(10):
+                stdout, stderr = await cancel_cli.communicate()
+                await inspected.wait()
+            assert cancel_cli.returncode == 6, (stdout, stderr)
+            assert json.loads(stdout)["cancellation_confirmed"] is False
+            during = store.read_run(run.run_id)
+            assert during.status == RunStatus.RUNNING and during.cancel_requested
+            assert not controller.done() and dispatches == 0
+            release.set()
+            result = await asyncio.wait_for(asyncio.shield(controller), 12)
+            assert result.run.status == RunStatus.CANCELLED and dispatches == 1
+            await assert_stopped(root, sandbox, preflight, run.run_id)
+            assert (project / "marker.txt").read_bytes() == b"original"
+        finally:
+            release.set()
+            if cancel_cli is not None and cancel_cli.returncode is None:
+                cancel_cli.kill()
+                await cancel_cli.communicate()
+            if not controller.done():
+                controller.cancel()
+            await asyncio.gather(controller, return_exceptions=True)
+            await cleanup_owned(root, sandbox, preflight)

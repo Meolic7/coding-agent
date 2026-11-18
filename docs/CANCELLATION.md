@@ -14,7 +14,8 @@ harness --state-dir PATH status RUN_ID --json
 - 模型/工具开始意图在事务中检查取消；工具创建、启动、准备与导出边界再次检查。
   已经提交的意图作为待协调请求处理，不丢弃未知结果。
 - 模型等待可中止，用量仍按未知记录。工具准备/启动/导入中的请求等待有界结果，
-  不把客户端被取消等同于 daemon 停止。创建完成但尚未启动时禁止继续启动。
+  尚未发出的启动请求会被取消检查拦截。对已发出请求且仍显示 `created` 的容器，取消
+  控制者在有限时间内复查状态，使晚到的启动也能进入停止流程。
 - 对活动容器发短宽限 stop，必要时 kill，再 inspect，并等待 start/attach 请求结束。
   非 running 但仍 restarting/removing 的状态不能作为停止确认。
 - 当前主流程结束后再次核对所有已知 RPC/执行实体、任务卷归属与最终 run inventory；
@@ -49,6 +50,8 @@ CLI 的未确认 KeyboardInterrupt 出口返回 CONTROLLER_INTERRUPTED / STOP_NO
 离线契约覆盖取消前后意图、独立连接与锁、模型等待、批次配对、创建窗口、延迟 start RPC、
 丢失导入回复、完成竞争、未知实体、宽限停止/强制停止和事务回滚。所有执行面为固定 fake。
 
-tests/docker/test_cancel_execution.py 用真实 CLI/容器写标记，确认 CANCELLED 后用只读验收
-探针检查标记不再增长，并检查无运行任务。当前环境预检失败，测试主体未执行；真实 CAN01/
-CAN02 与完整 M2 不记为通过。具体限制与记录见 PROGRESS。
+`tests/docker/test_cancel_execution.py` 包含两个真实 Docker 用例。CAN01 由工具程序的子进程
+写标记，再通过独立 CLI 取消。CAN02 在工具容器已经创建、启动请求仍在传输边界等待时发出
+取消。确认 CLI 先返回待协调后放行原启动请求。两例均在 CANCELLED 后用只读探针检查标记
+保持稳定，并核对没有活动容器。当前环境在两例的预检阶段拒绝，测试主体尚未运行。
+[验证记录](PROGRESS.md)

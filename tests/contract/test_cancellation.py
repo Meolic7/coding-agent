@@ -379,16 +379,21 @@ async def test_cancel_after_create_before_identity_commit_never_starts_container
 async def test_cancel_waits_for_delayed_start_rpc_and_stops_it_after_it_arrives(tmp_path):
     run_id = new_id("run")
     runner, transport = build_runner(tmp_path, run_id)
-    runner.monitor_interval_seconds = 0.01
+    # Only the cancellation observer can discover the late start within the test deadline.
+    runner.monitor_interval_seconds = 10
     transport.hang = True
-    start_rpc, release = asyncio.Event(), asyncio.Event()
+    start_rpc, release, observed_created = asyncio.Event(), asyncio.Event(), asyncio.Event()
     call = transport.call
 
     async def delayed(arguments, **kwargs):
         if arguments[0] == "start":
             start_rpc.set()
             await release.wait()
-        return await call(arguments, **kwargs)
+        response = await call(arguments, **kwargs)
+        if arguments[0] == "inspect" and start_rpc.is_set() and not release.is_set():
+            assert transport.status == "created"
+            observed_created.set()
+        return response
 
     transport.call = delayed
     request = execution(run_id)
@@ -397,14 +402,19 @@ async def test_cancel_waits_for_delayed_start_rpc_and_stops_it_after_it_arrives(
     await asyncio.wait_for(start_rpc.wait(), 2)
     runner.cancel_requested = True
     cancellation = asyncio.create_task(runner.cancel(identity))
-    await asyncio.sleep(0)
-    assert not cancellation.done()  # Cannot confirm a created-but-not-yet-started entity.
-    release.set()
-    result = await asyncio.wait_for(execution_task, 2)
-    stopped = await asyncio.wait_for(cancellation, 2)
-    assert stopped.stopped and result.status == "cancelled"
-    assert transport.status == "exited" and not runner.active
-    assert sum(args[0] == "start" for args in transport.calls) == 1
+    try:
+        await asyncio.wait_for(observed_created.wait(), 2)
+        assert not cancellation.done()
+        release.set()
+        stopped = await asyncio.wait_for(asyncio.shield(cancellation), 2)
+        result = await asyncio.wait_for(execution_task, 2)
+        assert stopped.stopped and result.status == "cancelled"
+        assert transport.status == "exited" and not runner.active
+        assert sum(args[0] == "start" for args in transport.calls) == 1
+    finally:
+        release.set()
+        transport.stop_event.set()
+        await asyncio.gather(cancellation, execution_task, return_exceptions=True)
 
 
 async def test_unknown_create_reply_prevents_workspace_cancellation_confirmation(store, tmp_path):

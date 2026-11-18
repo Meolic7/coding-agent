@@ -182,7 +182,14 @@ class DockerRunner:
 
     async def cancel(self, identity: ExecutionIdentity) -> CancellationResult:
         try:
+            task = self.active.get(identity.attempt_id)
             state = await self._inspect(identity)
+            if task is not None and state.get("Status") == "created":
+                # The start RPC can take effect while its attach call is still pending.
+                async with asyncio.timeout(5):
+                    while state.get("Status") == "created" and not task.done():
+                        await asyncio.wait([task], timeout=0.1)
+                        state = await self._inspect(identity)
             if state.get("Running") is True or state.get("Paused") is True:
                 if self.cancel_requested:
                     self.cancelled_attempts.add(identity.attempt_id)
@@ -191,7 +198,6 @@ class DockerRunner:
                 )
             if not await self._stop(identity):
                 raise ExecutionUncertain("Container still active")
-            task = self.active.get(identity.attempt_id)
             if task is not None:
                 # The attach/start RPC must settle before a final stop verification.
                 async with asyncio.timeout(5):
