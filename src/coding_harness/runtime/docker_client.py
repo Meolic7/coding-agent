@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -46,10 +47,27 @@ class DockerRPCError(Exception):
     """Fixed diagnostics; the caller must reconcile side effects of interrupted RPCs."""
 
 
+def docker_executable() -> str | None:
+    if os.name != "nt":
+        return shutil.which("docker")
+    # CreateProcess can search the current directory before PATH for an unqualified name.
+    for entry in os.get_exec_path():
+        directory = Path(entry.strip('"'))
+        if not directory.is_absolute():
+            continue
+        candidate = directory / "docker.exe"
+        try:
+            if candidate.is_file():
+                return str(candidate)
+        except OSError:
+            continue
+    return None
+
+
 class BoundedProcess:
     """Transport for a fixed trusted executable, selected only by control-plane code."""
 
-    def __init__(self, executable: str) -> None:
+    def __init__(self, executable: str | None) -> None:
         self.executable = executable
 
     async def _run(
@@ -62,6 +80,8 @@ class BoundedProcess:
         destination: Path | None,
         source: Path | None = None,
     ) -> DockerOutput:
+        if self.executable is None:
+            raise FileNotFoundError("DOCKER_CLI_MISSING")
         output = (
             os.fdopen(os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb")
             if destination is not None
@@ -211,4 +231,4 @@ class BoundedProcess:
 
 class DockerCLI(BoundedProcess):
     def __init__(self) -> None:
-        super().__init__("docker")
+        super().__init__(docker_executable() if os.name == "nt" else "docker")

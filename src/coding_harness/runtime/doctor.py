@@ -1,12 +1,12 @@
 import json
 import platform
 import re
-import shutil
 import subprocess
 import sys
 
 from coding_harness.config import SandboxConfig
 from coding_harness.contracts.types import Contract
+from coding_harness.runtime.docker_client import docker_executable
 
 
 class DockerReport(Contract):
@@ -27,11 +27,12 @@ class DockerReport(Contract):
 
 
 def docker_report(sandbox: SandboxConfig) -> DockerReport:
-    if shutil.which("docker") is None:
+    executable = docker_executable()
+    if executable is None:
         return DockerReport(status="BLOCKED_ENVIRONMENT", blockers=["DOCKER_CLI_MISSING"])
     try:
         process = subprocess.run(
-            ["docker", "info", "--format", "{{json .}}"],
+            [executable, "info", "--format", "{{json .}}"],
             capture_output=True,
             text=True,
             timeout=10,
@@ -66,7 +67,7 @@ def docker_report(sandbox: SandboxConfig) -> DockerReport:
             try:
                 image = subprocess.run(
                     [
-                        "docker",
+                        executable,
                         "image",
                         "inspect",
                         "--format",

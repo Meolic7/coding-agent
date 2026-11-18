@@ -20,7 +20,10 @@ from coding_harness.state.locks import run_lock
 
 pytestmark = [
     pytest.mark.contract,
-    pytest.mark.skipif(os.open not in os.supports_dir_fd, reason="POSIX snapshot reader"),
+    pytest.mark.skipif(
+        os.name != "nt" and os.open not in os.supports_dir_fd,
+        reason="Secure snapshot reader required",
+    ),
 ]
 
 

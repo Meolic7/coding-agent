@@ -18,7 +18,10 @@ from coding_harness.state.locks import run_lock
 
 pytestmark = [
     pytest.mark.contract,
-    pytest.mark.skipif(os.open not in os.supports_dir_fd, reason="POSIX snapshot reader"),
+    pytest.mark.skipif(
+        os.name != "nt" and os.open not in os.supports_dir_fd,
+        reason="Secure snapshot reader required",
+    ),
 ]
 
 
@@ -150,7 +153,7 @@ def test_checkpoint_inspection_rejects_damaged_or_linked_blobs(tmp_path, store, 
         blob = next((directory / "blobs").iterdir())
         if damage == "link":
             original = blob.rename(tmp_path / "linked-bytes")
-            blob.symlink_to(original)
+            os.link(original, blob)
         else:
             blob.write_bytes(b"changed")
     before = list(store.db.iterdump())

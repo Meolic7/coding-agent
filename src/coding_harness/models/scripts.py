@@ -8,6 +8,10 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from coding_harness.contracts.types import Contract, ModelEvent, content_hash
+from coding_harness.evaluation.candidates import CandidateRejected
+from coding_harness.evaluation.files import EvaluationDirectory
+
+_MAX_SCRIPT_BYTES = 1024 * 1024
 
 
 class ScriptDefinition(Contract):
@@ -26,6 +30,15 @@ class ScriptDefinition(Contract):
 
 
 def load_script(path: Path) -> ScriptDefinition:
+    if os.name == "nt":
+        try:
+            with EvaluationDirectory(path.parent) as directory:
+                raw = directory.read_relative(path.name, _MAX_SCRIPT_BYTES)
+        except CandidateRejected as exc:
+            if str(exc) == "EVALUATION_ARTIFACT_SIZE_LIMIT":
+                raise ValueError("Script size limit exceeded") from None
+            raise
+        return ScriptDefinition.model_validate_json(raw)
     descriptor = os.open(
         path,
         os.O_RDONLY
@@ -36,7 +49,7 @@ def load_script(path: Path) -> ScriptDefinition:
     with os.fdopen(descriptor, "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise ValueError("Script must be a regular JSON file")
-        raw = stream.read(1024 * 1024 + 1)
-    if len(raw) > 1024 * 1024:
+        raw = stream.read(_MAX_SCRIPT_BYTES + 1)
+    if len(raw) > _MAX_SCRIPT_BYTES:
         raise ValueError("Script size limit exceeded")
     return ScriptDefinition.model_validate_json(raw)

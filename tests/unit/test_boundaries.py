@@ -1,5 +1,6 @@
 import json
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
@@ -7,6 +8,7 @@ from pydantic import ValidationError
 from coding_harness.config import Config, SandboxConfig, load_config
 from coding_harness.contracts.types import PolicyContext
 from coding_harness.policy.workspace import WorkspacePolicy
+from coding_harness.runtime import docker_client
 from coding_harness.runtime.doctor import docker_report
 from coding_harness.tools.schema import normalize, relative_path
 
@@ -86,14 +88,46 @@ def test_config_rejects_unknown_security_fields_and_bad_limits(data):
 
 
 def test_docker_missing_is_reported_without_host_fallback(monkeypatch):
-    monkeypatch.setattr("coding_harness.runtime.doctor.shutil.which", lambda _: None)
+    monkeypatch.setattr("coding_harness.runtime.doctor.docker_executable", lambda: None)
     report = docker_report(SandboxConfig())
     assert report.status == "BLOCKED_ENVIRONMENT"
     assert report.blockers == ["DOCKER_CLI_MISSING"]
 
 
+async def test_windows_doctor_and_transport_consider_only_absolute_docker_executables(
+    tmp_path, monkeypatch
+):
+    project = tmp_path / "project"
+    installation = tmp_path / "Docker installation"
+    project.mkdir()
+    installation.mkdir()
+    (project / "docker.exe").write_bytes(b"project data")
+    (installation / "docker.cmd").write_bytes(b"command data")
+    monkeypatch.chdir(project)
+    entries = ["", ".", "relative", f'"{installation}"']
+    monkeypatch.setattr(
+        docker_client, "os", SimpleNamespace(name="nt", get_exec_path=lambda: entries)
+    )
+    assert docker_report(SandboxConfig()).blockers == ["DOCKER_CLI_MISSING"]
+    with pytest.raises(FileNotFoundError, match="DOCKER_CLI_MISSING"):
+        await docker_client.DockerCLI().call(["info"])
+
+    executable = installation / "docker.exe"
+    executable.write_bytes(b"synthetic executable location")
+    calls = []
+
+    def capture(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 1, "", "")
+
+    monkeypatch.setattr("coding_harness.runtime.doctor.subprocess.run", capture)
+    assert docker_report(SandboxConfig()).blockers == ["DOCKER_DAEMON_UNREACHABLE"]
+    assert len(calls) == 1 and calls[0][:2] == [str(executable), "info"]
+    assert docker_client.DockerCLI().executable == str(executable)
+
+
 def test_daemon_capability_report_is_not_an_isolation_claim(monkeypatch):
-    monkeypatch.setattr("coding_harness.runtime.doctor.shutil.which", lambda _: "/bin/docker")
+    monkeypatch.setattr("coding_harness.runtime.doctor.docker_executable", lambda: "/bin/docker")
     info = {
         "ServerVersion": "test",
         "OSType": "linux",
@@ -119,7 +153,7 @@ def test_daemon_capability_report_is_not_an_isolation_claim(monkeypatch):
 
 
 def test_malformed_daemon_result_fails_closed(monkeypatch):
-    monkeypatch.setattr("coding_harness.runtime.doctor.shutil.which", lambda _: "/bin/docker")
+    monkeypatch.setattr("coding_harness.runtime.doctor.docker_executable", lambda: "/bin/docker")
     monkeypatch.setattr(
         "coding_harness.runtime.doctor.subprocess.run",
         lambda *a, **k: subprocess.CompletedProcess([], 0, "not-json", ""),
@@ -140,7 +174,7 @@ def test_image_preflight_requires_execution_worker_and_nonroot_image_user(
     user,
     status,
 ):
-    monkeypatch.setattr("coding_harness.runtime.doctor.shutil.which", lambda _: "/bin/docker")
+    monkeypatch.setattr("coding_harness.runtime.doctor.docker_executable", lambda: "/bin/docker")
     image_id = "sha256:" + "f" * 64
     info = {
         "ServerVersion": "test",
@@ -168,7 +202,7 @@ def test_fingerprint_capability_is_optional_for_existing_execution_images(
     monkeypatch, feature, expected
 ):
     image = "sha256:" + "f" * 64
-    monkeypatch.setattr("coding_harness.runtime.doctor.shutil.which", lambda _: "/bin/docker")
+    monkeypatch.setattr("coding_harness.runtime.doctor.docker_executable", lambda: "/bin/docker")
 
     def result(argv, **kwargs):
         value = (

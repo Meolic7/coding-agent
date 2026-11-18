@@ -67,7 +67,7 @@ def test_real_run_does_not_use_demo_fallback(tmp_path, monkeypatch):
 
 
 def test_doctor_json_and_required_preflight_exit(monkeypatch):
-    monkeypatch.setattr("coding_harness.runtime.doctor.shutil.which", lambda _: None)
+    monkeypatch.setattr("coding_harness.runtime.doctor.docker_executable", lambda: None)
     result = cli_runner.invoke(cli, ["doctor", "--json"])
     assert result.exit_code == 0
     assert json.loads(result.stdout)["docker"]["status"] == "BLOCKED_ENVIRONMENT"

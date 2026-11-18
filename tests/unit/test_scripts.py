@@ -1,9 +1,11 @@
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
 from coding_harness.contracts.types import ModelRequest, StopReason, TextDelta, TurnCompleted
+from coding_harness.models import scripts
 from coding_harness.models.scripted import ScriptedModel
 from coding_harness.models.scripts import ScriptDefinition, load_script
 
@@ -56,6 +58,17 @@ def test_script_byte_and_event_limits_are_enforced(tmp_path):
         load_script(path)
     with pytest.raises(ValueError, match="event"):
         ScriptDefinition(turns=[[TextDelta(text="")] * 10001])
+
+
+def test_windows_script_reader_rejects_linked_payload(tmp_path, monkeypatch):
+    path = tmp_path / "script.json"
+    path.write_text('{"turns":[[{"kind":"turn_completed","stop_reason":"end"}]]}')
+    linked = tmp_path / "linked.json"
+    os.link(path, linked)
+    monkeypatch.setattr(scripts, "os", SimpleNamespace(name="nt"))
+    with pytest.raises(ValueError, match="EVALUATION_ARTIFACT_TYPE_INVALID"):
+        load_script(linked)
+    assert path.read_bytes() == linked.read_bytes()
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO loader boundary")

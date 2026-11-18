@@ -267,6 +267,16 @@ class WindowsFiles:
 
     @contextmanager
     def project(self, source: Path) -> Iterator[tuple[Path, int]]:
+        with self._open_path(source, allow_missing=False) as opened:
+            yield opened
+
+    def control_path(self, source: Path) -> Path:
+        """Resolve a control path relative to existing handles without creating directories."""
+        with self._open_path(source, allow_missing=True) as (path, _):
+            return path
+
+    @contextmanager
+    def _open_path(self, source: Path, *, allow_missing: bool) -> Iterator[tuple[Path, int]]:
         if ".." in source.parts:
             raise WindowsReadUnsupported("WINDOWS_PROJECT_PATH_UNSUPPORTED")
         source = source.absolute()
@@ -276,6 +286,9 @@ class WindowsFiles:
             or self.drive_type(source.anchor) not in {2, 3}
         ):
             raise WindowsReadUnsupported("WINDOWS_LOCAL_DRIVE_REQUIRED")
+        components = source.parts[1:]
+        for component in components:
+            validate_component(component)
         handle = self.open_absolute(
             "\\\\?\\" + source.anchor,
             1 | _TRAVERSE | _READ_ATTRIBUTES | _SYNCHRONIZE,
@@ -292,8 +305,15 @@ class WindowsFiles:
             volume = self.version(handle)
             if volume.unsafe or not volume.directory:
                 raise WindowsReparsePoint("PROJECT_ROOT_REPARSE")
-            for component in source.parts[1:]:
-                handle = pins.enter_context(self.child(handle, component, directory=True))
+            missing: tuple[str, ...] = ()
+            for index, component in enumerate(components):
+                try:
+                    handle = pins.enter_context(self.child(handle, component, directory=True))
+                except FileNotFoundError:
+                    if not allow_missing:
+                        raise
+                    missing = components[index:]
+                    break
                 node = self.version(handle)
                 if node.unsafe or not node.directory or node.volume != volume.volume:
                     raise WindowsReparsePoint("PROJECT_ROOT_REPARSE")
@@ -307,7 +327,7 @@ class WindowsFiles:
                 or canonical.drive.casefold() != source.drive.casefold()
             ):
                 raise WindowsReadUnsupported("WINDOWS_PROJECT_PATH_UNSUPPORTED")
-            yield canonical, handle
+            yield canonical.joinpath(*missing), handle
 
     def _require_success(self, code: int, error: str) -> None:
         if code >= 0:

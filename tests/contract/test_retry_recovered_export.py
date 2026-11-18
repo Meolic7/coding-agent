@@ -19,7 +19,10 @@ from coding_harness.state.sqlite import SQLiteStore
 
 pytestmark = [
     pytest.mark.contract,
-    pytest.mark.skipif(os.open not in os.supports_dir_fd, reason="POSIX snapshot reader"),
+    pytest.mark.skipif(
+        os.name != "nt" and os.open not in os.supports_dir_fd,
+        reason="Secure snapshot reader required",
+    ),
 ]
 
 REPLY = "The marker was written."
@@ -158,15 +161,14 @@ def test_retry_after_crash_during_preservation_of_promoted_output(tmp_path, monk
     old_tar = (saved / "candidate.tar").read_bytes()
     promoted = (root / "changes" / "changes.json").read_bytes()
     observed = reconcile(state, run_id, restore=False)
-    rename = os.rename
+    move = export_recovery._ExportDirectory.move_changes_to
 
-    def crash_after_move(src, dst, **kwargs):
-        rename(src, dst, **kwargs)
-        if src == "changes":
-            raise ControllerGone
+    def crash_after_move(source, destination):
+        move(source, destination)
+        raise ControllerGone
 
     with monkeypatch.context() as patch:
-        patch.setattr(export_recovery.os, "rename", crash_after_move)
+        patch.setattr(export_recovery._ExportDirectory, "move_changes_to", crash_after_move)
         with pytest.raises(ControllerGone):
             continue_run(state, run_id, observed["observation_hash"])
     assert (saved / "candidate.tar").read_bytes() == old_tar
@@ -226,7 +228,12 @@ def test_retry_refuses_changed_attachment_or_symlinked_artifact(tmp_path, monkey
     foreign = tmp_path / "foreign"
     foreign.write_bytes(b"external bytes")
     source = root / "recovery-exports" / intents(store, run_id)[0]["attempt_id"] / "candidate.tar"
-    source.symlink_to(foreign)
+    try:
+        source.symlink_to(foreign)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Symlink creation unavailable on this Windows runner")
+        raise
     observed = reconcile(state, run_id, restore=False)
     result = continue_run(state, run_id, observed["observation_hash"])
     assert result.exit_code == 6

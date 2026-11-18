@@ -1,6 +1,5 @@
 import asyncio
 import json
-import os
 import re
 import sqlite3
 import unicodedata
@@ -89,10 +88,12 @@ from coding_harness.runtime.diff import DiffRejected, read_run_diff
 from coding_harness.runtime.docker_cleanup import CleanupBlocked
 from coding_harness.runtime.docker_plan import SandboxUnavailable
 from coding_harness.runtime.doctor import DockerReport, doctor
+from coding_harness.runtime.host_paths import validate_host_paths
 from coding_harness.runtime.recovered_export import finish_recovered_export
 from coding_harness.runtime.recovered_workspace import capture_workspace
 from coding_harness.runtime.run_setup import SetupRejected, load_setup
 from coding_harness.runtime.trace_export import read_otlp_trace
+from coding_harness.runtime.workspaces import WorkspaceError
 from coding_harness.state.apply import ApplyOperationRejected, ApplyOperations
 from coding_harness.state.checkpoints import Checkpoints
 from coding_harness.state.locks import run_lock
@@ -1420,7 +1421,10 @@ def continue_recovered_command(
         effective_config = setup.config.model_copy(
             update={"sandbox": setup.config.sandbox.model_copy(update={"image": setup.image_id})}
         )
-        report = _checkpoint_docker(effective_config, as_json) if plan.frozen is None else None
+        report = None
+        if plan.frozen is None:
+            report = _strict_docker_report(effective_config, as_json)
+            validate_host_paths(settings.state_dir)
         sink = (
             (lambda _: None) if as_json else lambda value: console.print(safe_text(value), end="")
         )
@@ -1597,14 +1601,10 @@ def inspect_checkpoint_command(
         raise typer.Exit(6) from None
 
 
-def _checkpoint_docker(config: Config, as_json: bool) -> DockerReport:
+def _strict_docker_report(config: Config, as_json: bool) -> DockerReport:
     diagnostics = doctor(config.sandbox)
     docker = diagnostics.get("docker")
-    if (
-        not isinstance(docker, dict)
-        or docker.get("status") != "PREFLIGHT_READY_NOT_VERIFIED"
-        or os.open not in os.supports_dir_fd
-    ):
+    if not isinstance(docker, dict) or docker.get("status") != "PREFLIGHT_READY_NOT_VERIFIED":
         output(
             {
                 "status": "BLOCKED_ENVIRONMENT",
@@ -1645,7 +1645,8 @@ def capture_recovery_workspace_command(
             config = config.model_copy(
                 update={"sandbox": config.sandbox.model_copy(update={"image": image})}
             )
-        report = _checkpoint_docker(config, as_json)
+        report = _strict_docker_report(config, as_json)
+        validate_host_paths(settings.state_dir)
         with closing(SQLiteStore(database)) as store:
             checkpoint = asyncio.run(
                 capture_workspace(
@@ -1765,7 +1766,8 @@ def restart_checkpoint_command(
                 _recorded_checkpoint_restart(existing, request_hash, as_json, current_workspace)
             operations.source(run_id, current_workspace=current_workspace)
 
-        report = _checkpoint_docker(config, as_json)
+        report = _strict_docker_report(config, as_json)
+        validate_host_paths(settings.state_dir)
         sink = (
             (lambda _: None) if as_json else lambda value: console.print(safe_text(value), end="")
         )
@@ -2451,29 +2453,9 @@ def run(
             as_json=as_json,
         )
         raise typer.Exit(2) from None
-    diagnostics = doctor(config.sandbox)
-    docker = diagnostics["docker"]
-    if (
-        not isinstance(docker, dict)
-        or docker.get("status") != "PREFLIGHT_READY_NOT_VERIFIED"
-        or os.open not in os.supports_dir_fd
-        or os.scandir not in os.supports_fd
-    ):
-        output(
-            {
-                "status": "BLOCKED_ENVIRONMENT",
-                "error_code": "STRICT_DOCKER_PREFLIGHT_REQUIRED",
-                "doctor": diagnostics,
-            },
-            as_json=as_json,
-        )
-        raise typer.Exit(4)
     try:
-        source, control = project.resolve(strict=True), settings.state_dir.resolve()
-        if control.is_relative_to(source) or source.is_relative_to(control):
-            raise ValueError("Control directory overlaps selected project")
-        report = DockerReport.model_validate(docker)
-        validate_run_preflight(config, report)
+        report = _strict_docker_report(config, as_json)
+        validate_host_paths(settings.state_dir, project=project)
         if reference is not None:
             if config.memory is not None:
                 raise RegistryRejected("EVALUATION_MEMORY_DISABLED")
@@ -2500,6 +2482,9 @@ def run(
             as_json=as_json,
         )
         raise typer.Exit(5 if is_budget else 2) from None
+    except WorkspaceError as exc:
+        output({"status": "INVALID_INPUT", "error_code": str(exc)}, as_json=as_json)
+        raise typer.Exit(2) from None
     except (OSError, ValueError):
         output(
             {

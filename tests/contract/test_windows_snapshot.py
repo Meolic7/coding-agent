@@ -14,7 +14,7 @@ from pathlib import PureWindowsPath
 import pytest
 
 from coding_harness.contracts.workspace import WorkspaceLimits
-from coding_harness.runtime import windows_snapshot
+from coding_harness.runtime import windows_files, windows_snapshot
 from coding_harness.runtime.windows_files import (
     WindowsEntry,
     WindowsFiles,
@@ -113,6 +113,43 @@ def test_rejects_network_roots_before_opening_any_native_handle():
         with pytest.raises(WindowsReadUnsupported, match="WINDOWS_LOCAL_DRIVE_REQUIRED"):
             with reader.project(AbsoluteWindowsPath(path)):
                 pytest.fail("Remote drive exposed an opened handle")
+
+
+def test_control_path_resolves_existing_handles_and_checks_missing_components(monkeypatch):
+    reader = WindowsFiles.__new__(WindowsFiles)
+    opened, closed = [], []
+    nodes = {1: "\\\\?\\D:\\", 2: r"\\?\D:\实际目录"}
+    reader.drive_type = lambda root: 3 if root == "D:\\" else 4
+    reader.open_absolute = lambda *_: 1
+    reader.version = lambda handle: node_version(handle, directory=True)
+    reader.close = closed.append
+    monkeypatch.setattr(windows_files, "Path", AbsoluteWindowsPath)
+
+    @contextmanager
+    def open_child(parent, name, *, directory):
+        assert directory
+        opened.append((parent, name))
+        if name != "alias":
+            raise FileNotFoundError
+        try:
+            yield 2
+        finally:
+            reader.close(2)
+
+    def final_path(handle, result, _, __):
+        result.value = nodes[handle]
+        return len(result.value)
+
+    reader.child = open_child
+    reader.final_path = final_path
+    path = AbsoluteWindowsPath(r"D:\alias\new state\nested")
+    assert reader.control_path(path) == AbsoluteWindowsPath(r"D:\实际目录\new state\nested")
+    assert opened == [(1, "alias"), (2, "new state")] and closed == [2, 1]
+    with pytest.raises(FileNotFoundError), reader.project(path):
+        pytest.fail("A project path must exist")
+    with pytest.raises(ValueError, match="Unsafe Windows path component"):
+        reader.control_path(path / "NUL.txt")
+    assert opened == [(1, "alias"), (2, "new state")] * 2 and closed == [2, 1] * 2
 
 
 def node_version(handle, *, directory=False, links=1, size=1, attributes=None):

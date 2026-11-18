@@ -1,7 +1,9 @@
 import json
 import os
 import shutil
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_docker_runner import report
@@ -13,12 +15,14 @@ from coding_harness.cli.main import app
 from coding_harness.config import Config
 from coding_harness.contracts.types import StopReason, TextDelta, TurnCompleted, content_hash
 from coding_harness.models.scripts import ScriptDefinition
+from coding_harness.runtime import host_paths
+from coding_harness.runtime.windows_files import WindowsReparsePoint
 
 pytestmark = [
     pytest.mark.contract,
     pytest.mark.skipif(
-        os.open not in os.supports_dir_fd,
-        reason="Scripted Docker entry uses POSIX snapshot adapter",
+        os.name != "nt" and os.open not in os.supports_dir_fd,
+        reason="Scripted Docker entry requires a secure snapshot adapter",
     ),
 ]
 
@@ -27,7 +31,7 @@ def scenario(tmp_path):
     project = tmp_path / "项目"
     project.mkdir()
     original, fixed = "return_value = 1\n", "return_value = 2\n"
-    (project / "code.py").write_text(original, encoding="utf-8")
+    (project / "code.py").write_bytes(original.encode())
     (project / "untrusted_hook.py").write_text(
         "raise RuntimeError('never import')\n", encoding="utf-8"
     )
@@ -120,6 +124,71 @@ def test_cli_rejects_script_and_state_errors_before_creating_control_state(
     result = CliRunner().invoke(app, args)
     assert result.exit_code == 2, result.output
     assert not state.exists() and not transport.calls
+
+
+@pytest.mark.parametrize(
+    "boundary", ["valid", "preflight", "control_link", "project_link", "overlap"]
+)
+def test_windows_host_paths_and_docker_gate_before_state_allocation(
+    tmp_path, monkeypatch, boundary
+):
+    project, script, original = scenario(tmp_path)
+    state = tmp_path / "状态 control"
+    transport = ready(monkeypatch)
+    checked = []
+
+    class HostPaths:
+        def control_path(self, path):
+            assert path == state and not path.exists()
+            checked.append(path)
+            if boundary == "control_link":
+                raise WindowsReparsePoint
+            return project / "state" if boundary == "overlap" else path
+
+        @contextmanager
+        def project(self, path):
+            assert path == project and not state.exists()
+            checked.append(path)
+            if boundary == "project_link":
+                raise WindowsReparsePoint
+            yield path, 2
+
+    monkeypatch.setattr(host_paths, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(host_paths, "WindowsFiles", HostPaths)
+    if boundary == "preflight":
+        blocked = report().model_copy(update={"cpu_limit": False})
+        monkeypatch.setattr(
+            "coding_harness.cli.main.doctor", lambda _: {"docker": blocked.model_dump()}
+        )
+    result = CliRunner().invoke(
+        app,
+        [
+            "--state-dir",
+            str(state),
+            "run",
+            "--project",
+            str(project),
+            "--task",
+            "repair",
+            "--script",
+            str(script),
+            "--json",
+        ],
+    )
+    assert (project / "code.py").read_bytes() == original.encode()
+    output = json.loads(result.stdout)
+    if boundary == "valid":
+        assert result.exit_code == 0 and output["run"]["status"] == "COMPLETED"
+        assert checked == [state, project] and (state / "state.sqlite3").is_file()
+    else:
+        expected = {
+            "preflight": (4, "STRICT_DOCKER_PREFLIGHT_REQUIRED", []),
+            "control_link": (2, "CONTROL_ROOT_REPARSE", [state]),
+            "project_link": (2, "PROJECT_ROOT_REPARSE", [state, project]),
+            "overlap": (2, "CONTROL_DIRECTORY_OVERLAPS_PROJECT", [state, project]),
+        }[boundary]
+        assert (result.exit_code, output["error_code"], checked) == expected
+        assert not state.exists() and not transport.calls
 
 
 def test_tool_budget_retains_frozen_candidate_and_matching_unexecuted_results(

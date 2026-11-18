@@ -72,5 +72,9 @@ Ctrl+C。再在新 PowerShell 终端从同一仓库打开证据目录：
 冻结导出通过同卷目录句柄发布，重试保留各自的归档和变更。发布后若控制器中断，可按已记录的
 尝试把未提交变更归回。发布和归回都拒绝覆盖已有目标。原生导出用例待 Windows 实机验证。
 
-完整运行、恢复和宿主项目原子回写仍待适配。真实 Docker 入口继续使用严格资源预检和完整宿主能力检查。
+`run`、`continue-recovered`、`capture-recovery-workspace` 和 `restart-checkpoint` 已接入
+Windows 宿主路径检查。需使用本地盘符，并将控制目录放在项目以外。`PATH` 中应包含 Docker
+Desktop 提供 `docker.exe` 的绝对目录。入口仍要求 Linux 容器、固定镜像和全部沙箱资源限制。
+
+完整运行、取消和恢复仍待 Windows 实机验证。宿主项目原子回写仍待适配。
 Windows 原生工具链与 GUI 沙箱属于后续工作。 [回写边界](APPLY.md)
