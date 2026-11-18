@@ -34,6 +34,14 @@ class ApplyOperationRejected(ValueError):
     """Fixed operation diagnostics only."""
 
 
+def require_apply_writer(plan: ApplyPlan) -> None:
+    if plan.writer_contract != POSIX_APPLY_WRITER:
+        if sys.platform != "win32":
+            raise ApplyOperationRejected("APPLY_WRITER_PLATFORM_UNSUPPORTED")
+        if any(e.operation == "update" and e.current_hash != e.new_hash for e in plan.entries):
+            raise ApplyOperationRejected("APPLY_WINDOWS_ATOMIC_REPLACE_UNSUPPORTED")
+
+
 class ApplyOperations:
     def __init__(self, store: SQLiteStore, clock: Callable[[], datetime] = utc_now) -> None:
         self.store, self.clock = store, clock
@@ -263,6 +271,13 @@ class ApplyOperations:
     def _view(self, operation_id: str) -> ApplyOperationView:
         operation = self.record(operation_id)
         gate = ApprovalService._gate(self.approval(operation), self.clock())
+        available = sys.platform == "linux"
+        if operation.plan.writer_contract != POSIX_APPLY_WRITER:
+            try:
+                require_apply_writer(operation.plan)
+                available = True
+            except ApplyOperationRejected:
+                available = False
         return ApplyOperationView.model_validate(
             {
                 "operation": operation,
@@ -280,8 +295,7 @@ class ApplyOperations:
                     "EXPIRED": "EXPIRED",
                     "CONSUMED": "CONSUMED_REQUIRES_ATTENTION",
                 }[gate.status],
-                "execution_available": sys.platform == "linux"
-                and operation.plan.writer_contract == POSIX_APPLY_WRITER,
+                "execution_available": available,
                 "files_written": None
                 if operation.status == "WAITING_APPROVAL" and gate.status == "CONSUMED"
                 else operation.files_written,
@@ -308,8 +322,7 @@ class ApplyOperations:
     def begin(self, operation_id: str) -> ApplyOperation:
         with self.store.transaction():
             operation = self.record(operation_id)
-            if operation.plan.writer_contract != POSIX_APPLY_WRITER:
-                raise ApplyOperationRejected("APPLY_WRITER_PLATFORM_UNSUPPORTED")
+            require_apply_writer(operation.plan)
             if operation.status != "WAITING_APPROVAL":
                 raise ApplyOperationRejected("APPLY_OPERATION_NOT_WAITING")
             if operation.cancel_requested:
@@ -326,6 +339,12 @@ class ApplyOperations:
             self._save(updated)
             self._append(operation_id, "operation.started", {"plan_hash": operation.plan.plan_hash})
             return updated
+
+    def cancel_at_boundary(self, operation_id: str) -> bool:
+        if not self.record(operation_id).cancel_requested:
+            return False
+        self.finish(operation_id, "CANCELLED", "APPLY_CANCEL_CONFIRMED")
+        return True
 
     def journal(self, operation: ApplyOperation) -> list[ApplyFileProgress]:
         result: list[ApplyFileProgress] = []

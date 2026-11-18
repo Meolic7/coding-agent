@@ -11,7 +11,11 @@ from pathlib import Path
 
 from coding_harness.applying.filesystem import Observation, Parent, observe, open_parent
 from coding_harness.applying.project import identity
-from coding_harness.contracts.apply_operation import ApplyFileProgress, ApplyOperation
+from coding_harness.contracts.apply_operation import (
+    POSIX_APPLY_WRITER,
+    ApplyFileProgress,
+    ApplyOperation,
+)
 from coding_harness.contracts.apply_recovery import (
     ApplyObservedFile,
     ApplyRecoveryEntry,
@@ -168,6 +172,8 @@ def inspect_recovery(state: Path, operation_id: str, project: Path) -> ApplyReco
         raise ApplyRecoveryRejected("APPLY_RECOVERY_SECURE_READ_UNSUPPORTED")
     operation, journal, control_hash = read_control(state, operation_id)
     plan = operation.plan
+    if plan.writer_contract != POSIX_APPLY_WRITER:
+        raise ApplyRecoveryRejected("APPLY_RECOVERY_SECURE_READ_UNSUPPORTED")
     if plan.project_root_ref != str(project) or plan.project_id != content_hash(str(project)):
         raise ApplyRecoveryRejected("APPLY_RECOVERY_PROJECT_MISMATCH")
     if operation.status not in {"APPLIED", "CONFLICT", "APPLY_INCOMPLETE", "CANCELLED"}:

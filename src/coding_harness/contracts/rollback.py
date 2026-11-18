@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, JsonValue, model_validator
 
-from coding_harness.contracts.apply_operation import ApplyOperation
+from coding_harness.contracts.apply_operation import POSIX_APPLY_WRITER, ApplyOperation
 from coding_harness.contracts.apply_recovery import (
     ApplyObservedFile,
     ApplyRecoveryReview,
@@ -52,6 +52,8 @@ class RollbackChange(Contract):
 def changes_from_review(
     source: ApplyOperation, review: ApplyRecoveryReview
 ) -> list[RollbackChange]:
+    if source.plan.writer_contract != POSIX_APPLY_WRITER:
+        raise ValueError("ROLLBACK_SOURCE_WRITER_UNSUPPORTED")
     if (
         source.status not in {"APPLIED", "CANCELLED", "APPLY_INCOMPLETE"}
         or review.operation_id != source.operation_id

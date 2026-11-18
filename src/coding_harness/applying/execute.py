@@ -1,4 +1,4 @@
-"""Explicit Linux host apply, isolated from model tools and journaled before every file effect."""
+"""Explicit host apply, isolated from model tools and journaled before every file effect."""
 
 import argparse
 import asyncio
@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+from contextlib import ExitStack
 from pathlib import Path, PurePosixPath
 
 from filelock import FileLock, Timeout
@@ -20,7 +21,8 @@ from coding_harness.applying.filesystem import (
 )
 from coding_harness.applying.native import AtomicRename, lock_project
 from coding_harness.applying.prepare import plan_from_review
-from coding_harness.applying.review import inspect_apply
+from coding_harness.applying.review import inspect_apply, open_review_paths
+from coding_harness.applying.windows_execute import perform_windows
 from coding_harness.contracts.apply_operation import (
     POSIX_APPLY_WRITER,
     ApplyFileProgress,
@@ -31,7 +33,7 @@ from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.types import content_hash
 from coding_harness.evaluation.files import EvaluationDirectory
 from coding_harness.runtime.docker_client import BoundedProcess
-from coding_harness.state.apply import ApplyOperationRejected, ApplyOperations
+from coding_harness.state.apply import ApplyOperationRejected, ApplyOperations, require_apply_writer
 from coding_harness.state.sqlite import SQLiteStore
 
 
@@ -86,7 +88,7 @@ def _perform(
     try:
         with EvaluationDirectory(state / "runs" / plan.source_run_id / "changes/blobs") as blobs:
             for index, entry in enumerate(plan.entries):
-                if stop_at_boundary(operations, operation.operation_id):
+                if operations.cancel_at_boundary(operation.operation_id):
                     return
                 with open_parent(root, project, plan.project_identity_hash, entry.path) as parent:
                     metadata = os.fstat(parent.descriptor)
@@ -179,7 +181,7 @@ def _perform(
                     if (current.digest, current.mode) != desired:
                         raise ApplyOperationRejected("APPLY_POSTCONDITION_CHANGED")
                     operations.file_completed(operation.operation_id, "APPLIED")
-        if stop_at_boundary(operations, operation.operation_id):
+        if operations.cancel_at_boundary(operation.operation_id):
             return
         # Recheck every final path together before recording completion.
         for entry in plan.entries:
@@ -202,13 +204,6 @@ def _perform(
         slots.close()
 
 
-def stop_at_boundary(operations: ApplyOperations, operation_id: str) -> bool:
-    if not operations.record(operation_id).cancel_requested:
-        return False
-    operations.finish(operation_id, "CANCELLED", "APPLY_CANCEL_CONFIRMED")
-    return True
-
-
 def execute_apply(state: Path, operation_id: str) -> ApplyOperationView:
     state = state.absolute()
     if ".." in state.parts or not (state / "state.sqlite3").is_file():
@@ -218,8 +213,7 @@ def execute_apply(state: Path, operation_id: str) -> ApplyOperationView:
         operations = ApplyOperations(store)
         try:
             operation = operations.record(operation_id)
-            if operation.plan.writer_contract != POSIX_APPLY_WRITER:
-                raise ApplyOperationRejected("APPLY_WRITER_PLATFORM_UNSUPPORTED")
+            require_apply_writer(operation.plan)
             if operation.status in {"APPLIED", "CANCELLED"}:
                 return operations.view(operation_id)
             if operation.status == "APPLYING":
@@ -240,20 +234,43 @@ def execute_apply(state: Path, operation_id: str) -> ApplyOperationView:
                 )
             if approval.consumed_at is not None:
                 raise ApprovalRejected("APPROVAL_ALREADY_CONSUMED")
-            atomic = AtomicRename()
+            atomic = (
+                AtomicRename() if operation.plan.writer_contract == POSIX_APPLY_WRITER else None
+            )
             if len(operation.plan.entries) > 100:
                 raise ApplyOperationRejected("APPLY_EXECUTION_FILE_LIMIT")
             project = Path(operation.plan.project_root_ref)
-            with EvaluationDirectory(project) as directory:
-                assert directory.descriptor is not None
-                lock_project(directory.descriptor)
+            with ExitStack() as locks:
+                native = None
+                root = None
+                if atomic is not None:
+                    directory = locks.enter_context(EvaluationDirectory(project))
+                    root = directory.descriptor
+                    assert root is not None
+                    lock_project(root)
+                else:
+                    control, project, native = locks.enter_context(
+                        open_review_paths(state, project)
+                    )
+                    assert native is not None
+                    state = control
+                    try:
+                        locks.enter_context(native.files.project_lock(native.identity_hash()))
+                    except BlockingIOError:
+                        raise ApplyOperationRejected("APPLY_PROJECT_LOCK_BUSY") from None
                 try:
                     fresh = plan_from_review(
-                        inspect_apply(state, operation.plan.source_run_id, project), project
+                        inspect_apply(state, operation.plan.source_run_id, project),
+                        project,
+                        writer_contract=operation.plan.writer_contract,
                     )
                     if fresh != operation.plan:
                         raise ApplyOperationRejected("APPLY_PRECONDITION_CHANGED")
-                    _perform(state, operation, operations, directory.descriptor, atomic)
+                    if native is None:
+                        assert root is not None and atomic is not None
+                        _perform(state, operation, operations, root, atomic)
+                    else:
+                        perform_windows(state, operation, operations, native)
                 except Exception as exc:
                     current = operations.record(operation_id)
                     code = (
@@ -307,8 +324,7 @@ async def apply_in_worker(state: Path, operation_id: str) -> ApplyOperationView:
         verified = await asyncio.to_thread(_read_view, state, operation_id)
     except KeyError:
         raise ApplyOperationRejected("APPLY_OPERATION_NOT_FOUND") from None
-    if verified.operation.plan.writer_contract != POSIX_APPLY_WRITER:
-        raise ApplyOperationRejected("APPLY_WRITER_PLATFORM_UNSUPPORTED")
+    require_apply_writer(verified.operation.plan)
     try:
         result = await BoundedProcess(sys.executable).call(
             ["-I", "-m", "coding_harness.applying.execute", str(state), operation_id],

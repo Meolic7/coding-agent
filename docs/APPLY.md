@@ -1,8 +1,8 @@
 # 审查、审批与 Linux 回写（M5 部分实现）
 
-当前提供 POSIX 和 Windows 的只读审查及方案准备，以及 Linux 上显式审批后的文本回写、
-独立回滚、各自取消、恢复核对及首代受控续写，保留原/被替换版本和逐文件日志。未决决策、多代续写、
-版本清理及 Windows 原子回写仍待实现。
+当前提供 POSIX 和 Windows 的只读审查及方案准备。经显式审批，Linux 可进行文本回写和独立回滚，
+Windows 可新建和删除文本文件。Linux 的取消、恢复核对与首代受控续写保留原版本和逐文件日志。
+未决决策、多代续写、版本清理及 Windows 替换和恢复仍待实现。
 
 ```sh
 harness --state-dir /CONTROL review-apply RUN_ID --project /ORIGINAL/PROJECT --json
@@ -82,8 +82,9 @@ plan_hash、原文件观察 hash、project_id、host-apply-v1 策略及对应平
 approve 只改变审批记录。查询会显示 WAITING_APPROVAL、APPROVED_NOT_APPLIED、
 DENIED_NOT_APPLIED、EXPIRED 或 CONSUMED_REQUIRES_ATTENTION；批准记录不会被本阶段消费。
 操作执行前的持久状态为 WAITING_APPROVAL，当前审批阶段由 view.status 呈现。Linux 上的 POSIX
-方案会显示 `execution_available=true`，实际执行仍需检查审批、平台和全部当前文件。Windows 方案显示
-`execution_available=false`。调用 `apply` 返回 `APPLY_WRITER_PLATFORM_UNSUPPORTED`、退出码 4，审批保留。
+方案会显示 `execution_available=true`。Windows 上，以新建、删除和已经达到候选结果的文件为范围的方案
+也可执行。实际执行仍需检查审批、平台和全部当前文件。Windows 上需要替换已有内容的方案返回
+`APPLY_WINDOWS_ATOMIC_REPLACE_UNSUPPORTED`、退出码 4，审批保留。
 
 准备阶段会事务升级数据库至当前 schema 7；schema 6 新增 apply_operations/apply_events，
 schema 7 新增 rollback_operations/rollback_events。旧 Run JSON
@@ -96,9 +97,15 @@ harness --state-dir /CONTROL apply APPLY_OPERATION_ID --json
 ```
 
 这里使用独立 apply_ 操作 ID，避免同一来源 run 存在多个方案时隐式选择“最新”审批。
-只支持 Linux 的 renameat2 原子 exchange/no-replace，不提供普通覆盖回退；Windows 或
-缺原语的环境拒绝。每操作最多 100 个变更，父目录须已存在；更新/删除文件须归当前 UID/
+Linux 使用 renameat2 原子 exchange/no-replace，缺原语的环境拒绝执行。每操作最多 100 个变更，
+父目录须已存在。Linux 更新/删除文件须归当前 UID/
 默认有效 GID，带 ACL/xattr、特殊权限、链接和未知类型时拒绝，不静默丢掉元数据。
+
+Windows 使用按项目文件身份命名的互斥量，并核对受影响路径。新建在目标父目录写入同目录临时文件，
+刷盘后发布，已有同名文件会被保留。删除独占打开并复核原文件，通过原句柄把它移到同卷
+`.harness/APPLY_OPERATION_ID/NNNN.original`，保留同一文件 ID 和原内容。完成前核对目标与候选。
+中断时保留文件日志和已有备份，新建阶段可能遗留同目录临时文件。`inspect-apply` 可查看状态，Windows
+恢复审查、回滚及版本清理仍待适配。
 
 控制器取得独立操作锁和项目根目录的 advisory flock，后者可协调不同状态目录指向同一
 项目 inode 的本产品写入器。重新验证完整来源、原项目根身份、所有文件内容和普通权限；

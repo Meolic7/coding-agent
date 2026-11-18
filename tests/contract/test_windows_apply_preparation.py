@@ -67,13 +67,18 @@ def test_windows_prepare_and_decision_do_not_enable_linux_or_consume_approval(wi
     assert invoke(app, [*prefix, "approve", run.run_id, approval_id, "--json"]).exit_code == 0
     result = invoke(app, [*prefix, "apply", operation_id, "--json"])
     assert result.exit_code == 4
-    assert json.loads(result.stdout)["error_code"] == "APPLY_WRITER_PLATFORM_UNSUPPORTED"
-    with pytest.raises(ApplyOperationRejected, match="APPLY_WRITER_PLATFORM_UNSUPPORTED"):
+    unsupported = (
+        "APPLY_WINDOWS_ATOMIC_REPLACE_UNSUPPORTED"
+        if os.name == "nt"
+        else "APPLY_WRITER_PLATFORM_UNSUPPORTED"
+    )
+    assert json.loads(result.stdout)["error_code"] == unsupported
+    with pytest.raises(ApplyOperationRejected, match=unsupported):
         execute_apply(state, operation_id)
 
     with closing(SQLiteStore(state / "state.sqlite3")) as store:
         operations = ApplyOperations(store)
-        with pytest.raises(ApplyOperationRejected, match="APPLY_WRITER_PLATFORM_UNSUPPORTED"):
+        with pytest.raises(ApplyOperationRejected, match=unsupported):
             operations.begin(operation_id)
         persisted = operations.view(operation_id)
         operation, approval = persisted.operation, persisted.approval.approval

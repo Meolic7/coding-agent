@@ -17,6 +17,7 @@ _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 _UNSAFE_ATTRIBUTES = _FILE_ATTRIBUTE_REPARSE_POINT | 0x40 | 0x1000 | 0x40000 | 0x400000
 _CASE_INSENSITIVE = 0x40
 _DONT_REPARSE = 0x1000
+_READ_DATA = 1
 _READ_ATTRIBUTES = 0x80
 _TRAVERSE = 0x20
 _DELETE = 0x10000
@@ -264,6 +265,36 @@ class WindowsFiles:
         self.close = kernel.CloseHandle
         self.close.argtypes = [ctypes.c_void_p]
         self.close.restype = ctypes.c_int32
+        self.create_mutex = kernel.CreateMutexW
+        self.create_mutex.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_wchar_p]
+        self.create_mutex.restype = ctypes.c_void_p
+        self.wait_mutex = kernel.WaitForSingleObject
+        self.wait_mutex.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        self.wait_mutex.restype = ctypes.c_uint32
+        self.release_mutex = kernel.ReleaseMutex
+        self.release_mutex.argtypes = [ctypes.c_void_p]
+        self.release_mutex.restype = ctypes.c_int32
+
+    @contextmanager
+    def project_lock(self, identity: str) -> Iterator[None]:
+        """Serialize cooperating Windows writers regardless of their control directories."""
+        if re.fullmatch(r"[a-f0-9]{64}", identity) is None:
+            raise ValueError("Invalid Windows project identity")
+        handle = self.create_mutex(None, 0, f"Global\\CodingHarnessApply-{identity}")
+        if not handle:
+            raise OSError("WINDOWS_PROJECT_LOCK_UNAVAILABLE")
+        try:
+            acquired = self.wait_mutex(handle, 0)
+            if acquired == 258:  # WAIT_TIMEOUT
+                raise BlockingIOError("WINDOWS_PROJECT_LOCK_BUSY")
+            if acquired not in {0, 128}:  # WAIT_OBJECT_0 or WAIT_ABANDONED
+                raise OSError("WINDOWS_PROJECT_LOCK_UNAVAILABLE")
+            try:
+                yield
+            finally:
+                self.release_mutex(handle)
+        finally:
+            self.close(handle)
 
     @contextmanager
     def project(self, source: Path) -> Iterator[tuple[Path, int]]:
@@ -442,6 +473,33 @@ class WindowsFiles:
         ) as handle:
             self._checked_child(source, handle, directory=True)
             self._rename_new(handle, name, destination=destination)
+
+    @contextmanager
+    def movable_file(self, parent: int, name: str) -> Iterator[int]:
+        """Keep data and the exact file protected while its contents are checked and moved."""
+        with self._relative_handle(
+            parent,
+            name,
+            _READ_DATA | _READ_ATTRIBUTES | _SYNCHRONIZE | _DELETE,
+            0,
+            _OPEN,
+            _NON_DIRECTORY_FILE,
+        ) as handle:
+            self._checked_child(parent, handle, directory=False)
+            yield handle
+
+    def move_file(
+        self, source: int, handle: int, expected: WindowsVersion, destination: int, name: str
+    ) -> None:
+        """Move a verified open file to a free name, without reopening its source path."""
+        validate_component(name)
+        self._checked_child(source, handle, directory=False)
+        target = self.version(destination)
+        if target.unsafe or not target.directory or target.volume != expected.volume:
+            raise OSError("WINDOWS_CONTROL_FILE_TYPE_INVALID")
+        if self.version(handle) != expected:
+            raise OSError("WINDOWS_MOVE_SOURCE_CHANGED")
+        self._rename_new(handle, name, destination=destination)
 
     def write_new(self, parent: int, name: str, data: bytes) -> None:
         """Publish flushed bytes as a new sibling of an exclusively held staging file."""

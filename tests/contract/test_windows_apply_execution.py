@@ -1,0 +1,252 @@
+"""Exercise approved Windows create/delete execution and its failure boundaries."""
+
+import json
+import os
+import stat
+from contextlib import closing, contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from test_apply_review import source
+
+from coding_harness.applying import prepare, review
+from coding_harness.applying.execute import apply_in_worker, execute_apply
+from coding_harness.contracts.errors import ApprovalRejected
+from coding_harness.policy.approvals import ApprovalService
+from coding_harness.runtime.docker_client import DockerOutput
+from coding_harness.runtime.windows_files import WindowsEntry, WindowsVersion
+from coding_harness.state import apply
+from coding_harness.state.apply import ApplyOperations
+from coding_harness.state.sqlite import SQLiteStore
+
+pytestmark = pytest.mark.contract
+ORIGINAL = {"delete.txt": b"old\r\n", "keep.txt": b"unchanged\n"}
+CANDIDATE = {"create.txt": b"new\r\n", "keep.txt": b"unchanged\n"}
+
+
+class FilesystemHandles:
+    def __init__(self):
+        self.paths = {}
+        self.positions = {}
+        self.handle = 0
+        self.locked = False
+        self.before_create = lambda: None
+
+    @contextmanager
+    def opened(self, path):
+        self.handle += 1
+        handle = self.handle
+        self.paths[handle] = path
+        self.positions[handle] = 0
+        try:
+            yield handle
+        finally:
+            del self.paths[handle], self.positions[handle]
+
+    @contextmanager
+    def project(self, path):
+        with self.opened(path) as handle:
+            yield path, handle
+
+    @contextmanager
+    def project_lock(self, identity):
+        assert len(identity) == 64 and not self.locked
+        self.locked = True
+        try:
+            yield
+        finally:
+            self.locked = False
+
+    def version(self, handle):
+        data = self.paths[handle].lstat()
+        directory = stat.S_ISDIR(data.st_mode)
+        return WindowsVersion(
+            0x10 if directory else 0x20,
+            data.st_dev,
+            data.st_ino.to_bytes(16, "little"),
+            data.st_size,
+            data.st_mtime_ns,
+            data.st_ctime_ns,
+            data.st_nlink,
+            directory,
+        )
+
+    def entries(self, handle):
+        for path in self.paths[handle].iterdir():
+            with self.opened(path) as child:
+                version = self.version(child)
+                yield WindowsEntry(
+                    path.name,
+                    version.attributes,
+                    version.file_id,
+                    version.size,
+                    version.modified,
+                    version.changed,
+                )
+
+    @contextmanager
+    def child(self, parent, name, *, directory):
+        path = self.paths[parent] / name
+        if not path.exists():
+            raise FileNotFoundError
+        if directory is not None:
+            assert path.is_dir() == directory
+        with self.opened(path) as handle:
+            yield handle
+
+    def movable_file(self, parent, name):
+        assert self.locked
+        return self.child(parent, name, directory=False)
+
+    def read(self, file, length):
+        start = self.positions[file]
+        data = self.paths[file].read_bytes()[start : start + length]
+        self.positions[file] += len(data)
+        return data
+
+    @contextmanager
+    def directory(self, parent, name, *, create=False, exist_ok=False):
+        assert self.locked
+        if create:
+            (self.paths[parent] / name).mkdir(exist_ok=exist_ok)
+        with self.child(parent, name, directory=True) as handle:
+            yield handle
+
+    def write_new(self, parent, name, data):
+        assert self.locked
+        self.before_create()
+        with (self.paths[parent] / name).open("xb") as output:
+            output.write(data)
+
+    def move_file(self, parent, handle, expected, destination, name):
+        assert self.locked and self.paths[handle].parent == self.paths[parent]
+        assert expected == self.version(handle)
+        target = self.paths[destination] / name
+        if target.exists():
+            raise FileExistsError
+        self.paths[handle] = self.paths[handle].rename(target)
+
+
+@pytest.fixture
+def windows_host(monkeypatch):
+    files = FilesystemHandles()
+    host = SimpleNamespace(name="nt")
+    monkeypatch.setattr(prepare, "os", host)
+    monkeypatch.setattr(review, "os", host)
+    monkeypatch.setattr(review, "WindowsFiles", lambda: files)
+    monkeypatch.setattr(apply, "sys", SimpleNamespace(platform="win32"))
+
+    async def local_worker(_, args, **kwargs):
+        if args[2] == "coding_harness.applying.review":
+            reviewed = review.inspect_apply(Path(args[3]), args[4], Path(args[5]))
+            payload = {
+                "review": reviewed.model_dump(mode="json"),
+                "review_hash": reviewed.review_hash,
+            }
+        else:
+            assert args[2] == "coding_harness.applying.execute" and kwargs["timeout_seconds"] == 60
+            result = execute_apply(Path(args[3]), args[4])
+            payload = {
+                "operation_id": result.operation.operation_id,
+                "identity_hash": result.operation.identity_hash,
+                "status": result.status,
+            }
+        return DockerOutput(0, json.dumps(payload).encode(), b"")
+
+    monkeypatch.setattr(review.BoundedProcess, "call", local_worker)
+    yield files
+    assert not files.paths and not files.locked
+
+
+def apply_fixture(tmp_path):
+    return source(tmp_path, original=ORIGINAL, proposed=CANDIDATE)
+
+
+def approve(state, view):
+    with closing(SQLiteStore(state / "state.sqlite3")) as store:
+        ApprovalService(store).decide(
+            view.operation.plan.source_run_id, view.operation.approval_id, True
+        )
+
+
+def assert_applied(result, project):
+    assert result.status == "APPLIED" and result.files_written == 2
+    assert result.approval.approval.consumed_at and len(result.file_journal) == 2
+    assert (project / "create.txt").read_bytes() == b"new\r\n"
+    assert (project / "keep.txt").read_bytes() == b"unchanged\n"
+    assert not (project / "delete.txt").exists()
+    slot = result.file_journal[1].slot_path
+    assert slot is not None
+    retained = project / slot
+    assert retained.read_bytes() == b"old\r\n"
+
+
+async def test_windows_create_delete_consumes_only_explicit_approval(tmp_path, windows_host):
+    state, run, project, _ = apply_fixture(tmp_path)
+    view = await prepare.prepare_apply(state, run.run_id, project)
+    assert view.execution_available
+    key = view.operation.operation_id
+    with pytest.raises(ApprovalRejected, match="WAITING_APPROVAL"):
+        await apply_in_worker(state, key)
+    assert (project / "delete.txt").exists()
+    approve(state, view)
+    result = await apply_in_worker(state, key)
+    assert_applied(result, project)
+    assert await apply_in_worker(state, key) == result
+
+
+@pytest.mark.parametrize("race", ["create", "delete"])
+async def test_late_user_changes_are_preserved_and_leave_a_settled_journal(
+    tmp_path, windows_host, race
+):
+    state, run, project, _ = apply_fixture(tmp_path)
+    view = await prepare.prepare_apply(state, run.run_id, project)
+    approve(state, view)
+    target = project / f"{race}.txt"
+    windows_host.before_create = lambda: target.write_bytes(b"user bytes\r\n")
+    code = "APPLY_TARGET_NAME_COLLISION" if race == "create" else "APPLY_PRECONDITION_CHANGED"
+    with pytest.raises(apply.ApplyOperationRejected, match=code):
+        execute_apply(state, view.operation.operation_id)
+    assert target.read_bytes() == b"user bytes\r\n"
+    assert (project / "delete.txt").is_file() and not (project / ".harness").exists()
+    with closing(SQLiteStore.read_only(state / "state.sqlite3")) as store:
+        result = ApplyOperations(store).view(view.operation.operation_id)
+        assert result.status == "APPLY_INCOMPLETE" and len(result.file_journal) == 1
+        assert result.file_journal[0].state == ("INTENT" if race == "create" else "APPLIED")
+
+
+async def test_interrupted_windows_delete_retains_the_exact_old_file(tmp_path, windows_host):
+    state, run, project, _ = apply_fixture(tmp_path)
+    view = await prepare.prepare_apply(state, run.run_id, project)
+    approve(state, view)
+    move = windows_host.move_file
+
+    class ControllerInterrupted(BaseException):
+        pass
+
+    def interrupted(*args):
+        move(*args)
+        raise ControllerInterrupted
+
+    windows_host.move_file = interrupted
+    with pytest.raises(ControllerInterrupted):
+        await apply_in_worker(state, view.operation.operation_id)
+    with closing(SQLiteStore.read_only(state / "state.sqlite3")) as store:
+        result = ApplyOperations(store).view(view.operation.operation_id)
+        assert result.status == "APPLY_INCOMPLETE" and result.files_written is None
+        assert [entry.state for entry in result.file_journal] == ["APPLIED", "INTENT"]
+        slot = result.file_journal[-1].slot_path
+        assert slot is not None and (project / slot).read_bytes() == b"old\r\n"
+    assert not (project / "delete.txt").exists()
+    assert (project / "create.txt").read_bytes() == b"new\r\n"
+
+
+@pytest.mark.windows
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows handle-relative file effects")
+async def test_native_windows_approved_create_delete_from_the_installed_worker(tmp_path):
+    state, run, project, _ = apply_fixture(tmp_path)
+    prepared = await prepare.prepare_apply(state, run.run_id, project)
+    approve(state, prepared)
+    result = await apply_in_worker(state, prepared.operation.operation_id)
+    assert_applied(result, project)

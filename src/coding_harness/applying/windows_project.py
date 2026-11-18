@@ -2,7 +2,9 @@
 
 import hashlib
 import json
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 
 from coding_harness.applying.project import ApplyReviewRejected
 from coding_harness.contracts.types import content_hash
@@ -14,6 +16,21 @@ from coding_harness.runtime.windows_files import (
     WindowsVersion,
     validate_component,
 )
+
+
+def windows_identity(version: WindowsVersion) -> str:
+    return content_hash(json.dumps(["windows", version.volume, version.file_id.hex()]))
+
+
+@dataclass(frozen=True)
+class WindowsObservation:
+    parent: int | None
+    parent_version: WindowsVersion | None
+    name: str
+    handle: int | None = None
+    version: WindowsVersion | None = None
+    digest: str | None = None
+    size: int = 0
 
 
 class WindowsProjectReader:
@@ -39,8 +56,7 @@ class WindowsProjectReader:
         return version
 
     def identity_hash(self) -> str:
-        version = self._root_version()
-        return content_hash(json.dumps(["windows", version.volume, version.file_id.hex()]))
+        return windows_identity(self._root_version())
 
     def _check_version(self, handle: int, expected: WindowsVersion) -> None:
         if self.files.version(handle) != expected:
@@ -74,7 +90,7 @@ class WindowsProjectReader:
             raise ApplyReviewRejected("APPLY_REVIEW_TARGET_CASE_COLLISION")
         return matches[0]
 
-    def _digest(self, handle: int, version: WindowsVersion) -> tuple[str, int, bool]:
+    def digest_file(self, handle: int, version: WindowsVersion) -> tuple[str, int]:
         if version.links != 1:
             raise ApplyReviewRejected("APPLY_REVIEW_TARGET_TYPE_INVALID")
         if not 0 <= version.size <= self.limits.max_file_bytes:
@@ -92,9 +108,14 @@ class WindowsProjectReader:
         if size != version.size:
             raise ApplyReviewRejected("APPLY_REVIEW_TARGET_CHANGED")
         self._check_version(handle, version)
-        return digest.hexdigest(), size, False
+        return digest.hexdigest(), size
 
     def read(self, path: str) -> tuple[str | None, int, bool | None]:
+        with self.observe(path) as observed:
+            return observed.digest, observed.size, False if observed.digest is not None else None
+
+    @contextmanager
+    def observe(self, path: str, *, move: bool = False) -> Iterator[WindowsObservation]:
         parts = path.split("/")
         try:
             for part in parts:
@@ -104,32 +125,40 @@ class WindowsProjectReader:
         parent = self.root
         version = self._root_version()
         opened = {parent: version}
-        observation: tuple[str | None, int, bool | None] = (None, 0, None)
+        observation = WindowsObservation(None, None, parts[-1])
         try:
             with ExitStack() as children:
                 for index, name in enumerate(parts):
                     entry = self._entry(parent, version, name)
-                    if entry is None:
-                        break
                     directory = index < len(parts) - 1
+                    if entry is None:
+                        if not directory:
+                            observation = WindowsObservation(parent, version, name)
+                        break
                     if entry.unsafe or entry.directory != directory:
                         raise ApplyReviewRejected("APPLY_REVIEW_TARGET_TYPE_INVALID")
                     try:
-                        child = children.enter_context(
-                            self.files.child(parent, name, directory=directory)
+                        opener = (
+                            self.files.movable_file(parent, name)
+                            if move and not directory
+                            else self.files.child(parent, name, directory=directory)
                         )
+                        child = children.enter_context(opener)
                     except FileNotFoundError:
                         raise ApplyReviewRejected("APPLY_REVIEW_TARGET_CHANGED") from None
                     current = self.files.version(child)
                     if not current.matches(entry, self.identity[0]):
                         raise ApplyReviewRejected("APPLY_REVIEW_TARGET_CHANGED")
                     if not directory:
-                        observation = self._digest(child, current)
+                        digest, length = self.digest_file(child, current)
+                        observation = WindowsObservation(
+                            parent, version, name, child, current, digest, length
+                        )
                         break
                     opened[child] = current
                     parent, version = child, current
                 for handle, before in opened.items():
                     self._check_version(handle, before)
-                return observation
+                yield observation
         except WindowsReparsePoint:
             raise ApplyReviewRejected("APPLY_REVIEW_TARGET_TYPE_INVALID") from None
