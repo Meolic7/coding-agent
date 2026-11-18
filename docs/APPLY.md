@@ -1,8 +1,8 @@
 # 审查、审批与 Linux 回写（M5 部分实现）
 
-当前提供 POSIX 的只读审查/方案准备，以及 Linux 上显式审批后的文本回写、独立回滚、
-各自取消、恢复核对及首代受控续写，保留原/被替换版本和逐文件日志。未决决策/多代续写、版本清理及 Windows
-安全适配仍待实现。
+当前提供 POSIX 和 Windows 的只读审查、POSIX 的方案准备，以及 Linux 上显式审批后的文本回写、
+独立回滚、各自取消、恢复核对及首代受控续写，保留原/被替换版本和逐文件日志。未决决策、多代续写、
+版本清理及 Windows 原子回写仍待实现。
 
 ```sh
 harness --state-dir /CONTROL review-apply RUN_ID --project /ORIGINAL/PROJECT --json
@@ -24,12 +24,12 @@ agent 的 COMPLETED、FAILED 或 BUDGET_EXCEEDED，不能有取消、未决 atte
 创建、更新、删除均只支持普通 UTF-8 文本；旧/新内容含 NUL 或非 UTF-8 时拒绝，更新中的
 可执行标志变化拒绝。大小写重命名及文件/目录类型转换需要后续协议，不作为独立操作放行。
 
-只核对受影响的当前路径。逐层使用 descriptor-relative / O_NOFOLLOW 读取，拒绝链接、
-硬链接和特殊文件，检查相关目录的大小写别名、读取前后文件版本、父目录和项目根身份。
+只核对受影响的当前路径。POSIX 使用目录描述符与 `O_NOFOLLOW`，Windows 使用本地盘符下的原生
+目录句柄。两者检查链接、硬链接和特殊文件，核对目录大小写别名、读取前后文件版本、父目录和根身份。
+Windows 检查同卷文件 ID，并拒绝通过短名称访问其他目录条目。
 普通用户在读取期间修改或替换文件/父目录时拒绝该次观察，不返回部分有效审查。
-检查可执行标志；当前导出格式没有完整权限模式，审查不宣称完整权限/ACL 已匹配。
-审查额外记录当前文件的普通 POSIX 权限位及项目根身份 hash，供后续方案绑定；这些不是
-原始导入时的完整权限记录，也不包含 ACL。
+POSIX 记录当前文件模式及可执行标志。Windows 当前普通文件沿用导入时的不可执行语义，
+`current_mode` 为 null，涉及 POSIX 可执行标志的变更被拒绝。审查保存项目根身份 hash；ACL 匹配尚未核验。
 
 原项目只检查受影响目录的名称和受影响文件字节；控制 artifacts 的全部冻结字节都会核对。
 单文件 2 MiB，冻结基线/最终候选各 100 MiB，当前受影响文件累计 100 MiB，枚举 10,000 项；
@@ -67,6 +67,8 @@ prepare-apply 先重新执行可信审查，拒绝冲突、空改动和特殊权
 审计、完整候选与基线 hash、原项目路径/根身份、每个当前文件 hash/权限和目标权限。更新
 计划保留所观察的普通权限位；新建计划默认为 0600，显式可执行文本为 0700；删除为 null。
 这些是方案字段，当前步骤不会写入或 chmod。
+Windows 调用 `prepare-apply` 返回退出码 4 和 `APPLY_PREPARATION_PLATFORM_UNSUPPORTED`，
+在审批记录创建前退出。
 
 方案和通用 ASK 审批请求在一个 SQL 事务内保存，另有独立 apply_events 审计；请求同时绑定
 plan_hash、原文件观察 hash、project_id、host-apply-v1 策略和 posix-text-apply-v1 契约。

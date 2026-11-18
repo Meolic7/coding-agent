@@ -22,7 +22,10 @@ from coding_harness.state.sqlite import SQLiteStore
 
 pytestmark = [
     pytest.mark.contract,
-    pytest.mark.skipif(os.open not in os.supports_dir_fd, reason="POSIX read-only project adapter"),
+    pytest.mark.skipif(
+        os.name != "nt" and os.open not in os.supports_dir_fd,
+        reason="A secure project reader is required",
+    ),
 ]
 
 
@@ -35,6 +38,7 @@ def source(tmp_path, *, original=None, proposed=None, mode=False, status=RunStat
     )
     project, state = tmp_path / "project 中文 space", tmp_path / "state"
     project.mkdir()
+    project = project.resolve(strict=True)
     for name, data in original.items():
         target = project / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -121,7 +125,15 @@ def test_current_files_already_equal_to_result_are_reported_without_writing(tmp_
     assert review.status == "REVIEWED_NOT_AUTHORIZED" and review.files_written == 0
 
 
-@pytest.mark.parametrize("change", ["content", "mode", "missing", "new_exists"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "content",
+        pytest.param("mode", marks=pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")),
+        "missing",
+        "new_exists",
+    ],
+)
 def test_current_edits_and_executable_bit_changes_are_conflicts(tmp_path, change):
     state, run, project, _ = source(tmp_path)
     if change == "content":
@@ -138,18 +150,35 @@ def test_current_edits_and_executable_bit_changes_are_conflicts(tmp_path, change
     assert changed.conflict_code == ("MODE_CHANGED" if change == "mode" else "CONTENT_CHANGED")
 
 
-@pytest.mark.parametrize("unsafe", ["symlink", "parent_symlink", "hardlink", "fifo", "directory"])
+@pytest.mark.parametrize(
+    "unsafe",
+    [
+        "symlink",
+        "parent_symlink",
+        "hardlink",
+        pytest.param(
+            "fifo", marks=pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO")
+        ),
+        "directory",
+    ],
+)
 def test_affected_links_and_special_files_are_rejected_without_reading_targets(tmp_path, unsafe):
     state, run, project, _ = source(tmp_path)
     canary = tmp_path / "canary"
     canary.write_bytes(b"SECRET_CANARY")
     target = project / "src/main.py"
     target.unlink()
-    if unsafe == "symlink":
-        target.symlink_to(canary)
-    elif unsafe == "parent_symlink":
-        target.parent.rmdir()
-        target.parent.symlink_to(tmp_path)
+    if unsafe in {"symlink", "parent_symlink"}:
+        try:
+            if unsafe == "symlink":
+                target.symlink_to(canary)
+            else:
+                target.parent.rmdir()
+                target.parent.symlink_to(tmp_path, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("Symlink creation unavailable on this Windows runner")
+            raise
     elif unsafe == "hardlink":
         os.link(canary, target)
     elif unsafe == "fifo":
@@ -164,7 +193,11 @@ def test_affected_links_and_special_files_are_rejected_without_reading_targets(t
 @pytest.mark.parametrize("case", ["leaf", "parent"])
 def test_target_case_collisions_are_rejected(tmp_path, case):
     state, run, project, _ = source(tmp_path)
-    if case == "leaf":
+    if os.name == "nt":
+        original = project / ("src/main.py" if case == "leaf" else "src")
+        temporary = original.rename(original.with_name("temporary"))
+        temporary.rename(original.with_name(original.name.upper()))
+    elif case == "leaf":
         (project / "src/MAIN.py").write_text("another file")
     else:
         (project / "SRC").mkdir()
@@ -266,6 +299,7 @@ def test_no_changes_is_explicit_and_never_means_apply_authorized(tmp_path):
     assert review.status == "NO_CHANGES" and review.entries == [] and not review.apply_authorized
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX reader used directly")
 @pytest.mark.parametrize("limit", ["file", "entries", "total"])
 def test_current_file_and_enumeration_budgets_are_enforced(tmp_path, limit):
     state, run, project, _ = source(tmp_path)
@@ -301,6 +335,7 @@ def test_missing_state_cli_does_not_create_state_or_invoke_worker(tmp_path, monk
     assert result.exit_code == 2 and not state.exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX descriptor substitution")
 def test_file_changed_after_read_is_rejected_and_user_edit_is_preserved(tmp_path, monkeypatch):
     _, _, project, _ = source(tmp_path)
     real_stat = os.stat
@@ -319,6 +354,7 @@ def test_file_changed_after_read_is_rejected_and_user_edit_is_preserved(tmp_path
     assert target.read_bytes() == b"concurrent user change"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX descriptor substitution")
 def test_parent_directory_replaced_during_read_cannot_produce_a_matching_review(
     tmp_path, monkeypatch
 ):

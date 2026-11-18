@@ -7,9 +7,12 @@ import json
 import os
 import re
 import sys
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 from coding_harness.applying.project import ApplyReviewRejected, ProjectReader, identity
+from coding_harness.applying.windows_project import WindowsProjectReader
 from coding_harness.contracts.apply_review import ApplyReview, ApplyReviewEntry
 from coding_harness.contracts.evaluation import CandidateReview
 from coding_harness.contracts.types import RunStatus, content_hash, utc_now
@@ -18,6 +21,7 @@ from coding_harness.evaluation.files import EvaluationDirectory
 from coding_harness.evaluation.sources import source_evidence
 from coding_harness.runtime.docker_client import BoundedProcess
 from coding_harness.runtime.frozen_export import FrozenExportRejected, read_frozen_export
+from coding_harness.runtime.windows_files import WindowsFiles, WindowsReadUnsupported
 from coding_harness.runtime.workspaces import PathInventory, WorkspaceError, _newline
 from coding_harness.state.sqlite import SQLiteStore
 
@@ -34,19 +38,49 @@ def text_blob(directory: EvaluationDirectory, digest: str, size: int) -> bytes:
     return raw
 
 
-def inspect_apply(state_dir: Path, run_id: str, project: Path) -> ApplyReview:
-    """Synchronous trusted reader; production CLI always runs this in a killable worker."""
-    if re.fullmatch(r"run_[a-f0-9]{32}", run_id) is None:
-        raise ApplyReviewRejected("APPLY_REVIEW_RUN_ID_INVALID")
+@contextmanager
+def _review_paths(
+    state_dir: Path, project: Path
+) -> Iterator[tuple[Path, Path, WindowsProjectReader | None]]:
     state_dir, project = state_dir.absolute(), project.absolute()
     if ".." in state_dir.parts or ".." in project.parts:
         raise ApplyReviewRejected("APPLY_REVIEW_DIRECTORY_INVALID")
     if state_dir.is_relative_to(project) or project.is_relative_to(state_dir):
         raise ApplyReviewRejected("APPLY_REVIEW_CONTROL_OVERLAP")
-    if os.open not in os.supports_dir_fd or os.scandir not in os.supports_fd:
-        raise ApplyReviewRejected("APPLY_REVIEW_SECURE_READ_UNSUPPORTED")
-    store = SQLiteStore.read_only(state_dir / "state.sqlite3")
-    try:
+    if os.name != "nt":
+        if os.open not in os.supports_dir_fd or os.scandir not in os.supports_fd:
+            raise ApplyReviewRejected("APPLY_REVIEW_SECURE_READ_UNSUPPORTED")
+        yield state_dir, project, None
+        return
+    with ExitStack() as pins:
+        try:
+            native = WindowsFiles()
+            state_dir, _ = pins.enter_context(native.project(state_dir))
+            project, handle = pins.enter_context(native.project(project))
+            reader = WindowsProjectReader(native, handle)
+        except WindowsReadUnsupported:
+            raise ApplyReviewRejected("APPLY_REVIEW_SECURE_READ_UNSUPPORTED") from None
+        except (OSError, ValueError):
+            raise ApplyReviewRejected("APPLY_REVIEW_DIRECTORY_INVALID") from None
+        if state_dir.is_relative_to(project) or project.is_relative_to(state_dir):
+            raise ApplyReviewRejected("APPLY_REVIEW_CONTROL_OVERLAP")
+        yield state_dir, project, reader
+
+
+def _windows_binding(state_dir: Path, project: Path) -> tuple[str, str]:
+    with _review_paths(state_dir, project) as (_, canonical, native):
+        assert native is not None
+        return content_hash(str(canonical)), native.identity_hash()
+
+
+def inspect_apply(state_dir: Path, run_id: str, project: Path) -> ApplyReview:
+    """Synchronous trusted reader; production CLI always runs this in a killable worker."""
+    if re.fullmatch(r"run_[a-f0-9]{32}", run_id) is None:
+        raise ApplyReviewRejected("APPLY_REVIEW_RUN_ID_INVALID")
+    with (
+        _review_paths(state_dir, project) as (control, project, native),
+        closing(SQLiteStore.read_only(control / "state.sqlite3")) as store,
+    ):
         run = store.read_run(run_id)
         if (
             run.execution_mode != "docker"
@@ -60,7 +94,7 @@ def inspect_apply(state_dir: Path, run_id: str, project: Path) -> ApplyReview:
         project_id = content_hash(str(project))
         if store.read_session(run.session_id).project_id != project_id:
             raise ApplyReviewRejected("APPLY_REVIEW_PROJECT_MISMATCH")
-        root = state_dir / "runs" / run_id
+        root = control / "runs" / run_id
         snapshot, changes, final = read_frozen_export(root)
         if snapshot.source_root_ref != str(project):
             raise ApplyReviewRejected("APPLY_REVIEW_PROJECT_MISMATCH")
@@ -91,9 +125,13 @@ def inspect_apply(state_dir: Path, run_id: str, project: Path) -> ApplyReview:
         with (
             EvaluationDirectory(root / "snapshot/blobs") as old_blobs,
             EvaluationDirectory(root / "changes/blobs") as new_blobs,
-            EvaluationDirectory(project) as directory,
+            ExitStack() as opened_project,
         ):
-            reader = ProjectReader(directory)
+            reader: ProjectReader | WindowsProjectReader = (
+                native
+                if native is not None
+                else ProjectReader(opened_project.enter_context(EvaluationDirectory(project)))
+            )
             for change in sorted(changes.changes, key=lambda item: item.path):
                 old = originals.get(change.path)
                 if old:
@@ -107,6 +145,8 @@ def inspect_apply(state_dir: Path, run_id: str, project: Path) -> ApplyReview:
                     old is not None
                     and change.operation == "update"
                     and old.executable != change.executable
+                    or native is not None
+                    and (change.executable or old is not None and old.executable)
                 ):
                     raise ApplyReviewRejected("APPLY_REVIEW_MODE_CHANGE_UNSUPPORTED")
                 try:
@@ -137,19 +177,24 @@ def inspect_apply(state_dir: Path, run_id: str, project: Path) -> ApplyReview:
                             current_hash=current_hash,
                             current_size=size,
                             current_executable=executable,
-                            current_mode=reader.modes.get(change.path),
+                            current_mode=reader.modes.get(change.path)
+                            if isinstance(reader, ProjectReader)
+                            else None,
                             result_executable=result_mode,
                             status=status,
                             conflict_code=conflict,
                         )
                     )
                 )
-            # A replaced project root cannot silently redirect the final observation.
-            with EvaluationDirectory(project) as current:
-                assert current.descriptor is not None
-                if identity(os.fstat(reader.root)) != identity(os.fstat(current.descriptor)):
-                    raise ApplyReviewRejected("APPLY_REVIEW_TARGET_CHANGED")
-            project_identity = content_hash(json.dumps(identity(os.fstat(reader.root))))
+            if native is not None:
+                project_identity = native.identity_hash()
+            else:
+                # A replaced project root cannot silently redirect the final observation.
+                with EvaluationDirectory(project) as current:
+                    assert current.descriptor is not None
+                    if identity(os.fstat(reader.root)) != identity(os.fstat(current.descriptor)):
+                        raise ApplyReviewRejected("APPLY_REVIEW_TARGET_CHANGED")
+                project_identity = content_hash(json.dumps(identity(os.fstat(reader.root))))
         return ApplyReview(
             run_id=run_id,
             project_id=project_id,
@@ -166,8 +211,6 @@ def inspect_apply(state_dir: Path, run_id: str, project: Path) -> ApplyReview:
             changeset_hash=changes.changeset_hash,
             entries=entries,
         )
-    finally:
-        store.close()
 
 
 async def review_in_worker(state_dir: Path, run_id: str, project: Path) -> ApplyReview:
@@ -196,11 +239,16 @@ async def review_in_worker(state_dir: Path, run_id: str, project: Path) -> Apply
                 raise ApplyReviewRejected(code)
             raise ApplyReviewRejected("APPLY_REVIEW_WORKER_UNAVAILABLE")
         review = ApplyReview.model_validate_json(json.dumps(payload["review"]))
-        if (
-            review.run_id != run_id
-            or review.project_id != content_hash(str(project))
-            or payload["review_hash"] != review.review_hash
-        ):
+        if review.run_id != run_id or payload["review_hash"] != review.review_hash:
+            raise ApplyReviewRejected("APPLY_REVIEW_WORKER_BINDING_MISMATCH")
+        expected_project = content_hash(str(project))
+        if os.name == "nt":
+            expected_project, project_identity = await asyncio.to_thread(
+                _windows_binding, state_dir, project
+            )
+            if review.project_identity_hash != project_identity:
+                raise ApplyReviewRejected("APPLY_REVIEW_WORKER_BINDING_MISMATCH")
+        if review.project_id != expected_project:
             raise ApplyReviewRejected("APPLY_REVIEW_WORKER_BINDING_MISMATCH")
         return review
     except ApplyReviewRejected:

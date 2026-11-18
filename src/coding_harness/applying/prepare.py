@@ -1,6 +1,7 @@
 """Prepare an immutable proposal from a fresh trusted read; never consumes approval or writes."""
 
 import asyncio
+import os
 from pathlib import Path
 
 from coding_harness.applying.project import ApplyReviewRejected
@@ -52,5 +53,7 @@ def _persist(
 async def prepare_apply(
     state_dir: Path, run_id: str, project: Path, *, ttl_seconds: int = 900
 ) -> ApplyOperationView:
+    if os.name == "nt":
+        raise ApplyReviewRejected("APPLY_PREPARATION_PLATFORM_UNSUPPORTED")
     review = await review_in_worker(state_dir, run_id, project)
     return await asyncio.to_thread(_persist, state_dir, review, project, ttl_seconds)

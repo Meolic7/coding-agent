@@ -76,5 +76,11 @@ Ctrl+C。再在新 PowerShell 终端从同一仓库打开证据目录：
 Windows 宿主路径检查。需使用本地盘符，并将控制目录放在项目以外。`PATH` 中应包含 Docker
 Desktop 提供 `docker.exe` 的绝对目录。入口仍要求 Linux 容器、固定镜像和全部沙箱资源限制。
 
-完整运行、取消和恢复仍待 Windows 实机验证。宿主项目原子回写仍待适配。
+`review-apply` 已接入原生只读审查，核对冻结变更和当前项目文件，报告匹配或冲突。
+
+```powershell
+harness --state-dir $State review-apply $RunId --project $Project --json
+```
+
+完整运行、取消、恢复及原生审查仍待 Windows 实机验证。审批准备和宿主项目原子回写仍待适配。
 Windows 原生工具链与 GUI 沙箱属于后续工作。 [回写边界](APPLY.md)
