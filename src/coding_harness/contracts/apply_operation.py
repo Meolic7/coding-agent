@@ -19,11 +19,14 @@ from coding_harness.contracts.types import (
 )
 
 APPLY_POLICY = "host-apply-v1"
+POSIX_APPLY_WRITER: Literal["posix-text-apply-v1"] = "posix-text-apply-v1"
+WINDOWS_APPLY_WRITER: Literal["windows-text-apply-v1"] = "windows-text-apply-v1"
+type ApplyWriter = Literal["posix-text-apply-v1", "windows-text-apply-v1"]
 
 
 class ApplyPlan(Contract):
     schema_version: Literal["apply-plan-v1"] = "apply-plan-v1"
-    writer_contract: Literal["posix-text-apply-v1"] = "posix-text-apply-v1"
+    writer_contract: ApplyWriter = POSIX_APPLY_WRITER
     source_run_id: str = Field(pattern=r"^run_[a-f0-9]{32}$")
     project_root_ref: str = Field(min_length=1, max_length=4096)
     project_id: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -46,10 +49,27 @@ class ApplyPlan(Contract):
             raise ValueError("Apply plan scope is inconsistent")
         for entry in self.entries:
             mode = self.target_modes[entry.path]
-            if (
-                entry.status == "CONFLICT"
-                or entry.conflict_code is not None
-                or (entry.current_hash is None) != (entry.current_mode is None)
+            if entry.status == "CONFLICT" or entry.conflict_code is not None:
+                raise ValueError("Apply plan contains an unsupported observation")
+            if self.writer_contract == WINDOWS_APPLY_WRITER:
+                expected = (
+                    entry.new_hash if entry.status == "ALREADY_RESULT_AT_REVIEW" else entry.old_hash
+                )
+                if (
+                    mode is not None
+                    or entry.current_mode is not None
+                    or entry.current_hash != expected
+                    or (entry.old_hash is None) != (entry.operation == "create")
+                    or (entry.new_hash is None) != (entry.operation == "delete")
+                    or entry.current_executable is not (False if expected is not None else None)
+                    or entry.result_executable
+                    is not (False if entry.new_hash is not None else None)
+                    or expected is None
+                    and entry.current_size != 0
+                ):
+                    raise ValueError("Windows apply plan contains an unsupported observation")
+            elif (
+                (entry.current_hash is None) != (entry.current_mode is None)
                 or entry.current_mode is not None
                 and entry.current_mode & 0o7000
                 or mode is not None
@@ -70,9 +90,10 @@ class ApplyPlan(Contract):
 
     @property
     def current_baseline_hash(self) -> str:
-        return content_hash(
-            self.model_dump_json(include={"project_id", "project_identity_hash", "entries"})
-        )
+        fields = {"project_id", "project_identity_hash", "entries"}
+        if self.writer_contract == WINDOWS_APPLY_WRITER:
+            fields.add("writer_contract")
+        return content_hash(self.model_dump_json(include=fields))
 
 
 class ApplyOperation(Contract):

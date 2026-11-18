@@ -22,6 +22,7 @@ from coding_harness.applying.native import AtomicRename, lock_project
 from coding_harness.applying.prepare import plan_from_review
 from coding_harness.applying.review import inspect_apply
 from coding_harness.contracts.apply_operation import (
+    POSIX_APPLY_WRITER,
     ApplyFileProgress,
     ApplyOperation,
     ApplyOperationView,
@@ -217,6 +218,8 @@ def execute_apply(state: Path, operation_id: str) -> ApplyOperationView:
         operations = ApplyOperations(store)
         try:
             operation = operations.record(operation_id)
+            if operation.plan.writer_contract != POSIX_APPLY_WRITER:
+                raise ApplyOperationRejected("APPLY_WRITER_PLATFORM_UNSUPPORTED")
             if operation.status in {"APPLIED", "CANCELLED"}:
                 return operations.view(operation_id)
             if operation.status == "APPLYING":
@@ -301,9 +304,11 @@ async def apply_in_worker(state: Path, operation_id: str) -> ApplyOperationView:
     if re.fullmatch(r"apply_[a-f0-9]{32}", operation_id) is None:
         raise ApplyOperationRejected("APPLY_OPERATION_ID_INVALID")
     try:
-        await asyncio.to_thread(_read_view, state, operation_id)
+        verified = await asyncio.to_thread(_read_view, state, operation_id)
     except KeyError:
         raise ApplyOperationRejected("APPLY_OPERATION_NOT_FOUND") from None
+    if verified.operation.plan.writer_contract != POSIX_APPLY_WRITER:
+        raise ApplyOperationRejected("APPLY_WRITER_PLATFORM_UNSUPPORTED")
     try:
         result = await BoundedProcess(sys.executable).call(
             ["-I", "-m", "coding_harness.applying.execute", str(state), operation_id],

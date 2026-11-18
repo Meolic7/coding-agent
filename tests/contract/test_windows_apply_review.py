@@ -8,12 +8,10 @@ from types import SimpleNamespace
 import pytest
 from test_apply_review import source, sql_facts
 from test_windows_snapshot import FixtureHandles
-from typer.testing import CliRunner
 
-from coding_harness.applying import prepare, review
+from coding_harness.applying import review
 from coding_harness.applying.project import ApplyReviewRejected
 from coding_harness.applying.windows_project import WindowsProjectReader
-from coding_harness.cli.main import app
 from coding_harness.contracts.types import content_hash
 from coding_harness.contracts.workspace import WorkspaceLimits
 from coding_harness.runtime.docker_client import DockerOutput
@@ -132,26 +130,4 @@ async def test_worker_review_binds_canonical_project_and_windows_file_identity(
         assert all(entry.current_mode is None for entry in result.entries)
         assert {entry.status for entry in result.entries} == {"BASELINE_MATCH_AT_REVIEW"}
     assert selected == [state, alias] * 2 and sql_facts(state, run.run_id) == facts
-    assert (project / "src/main.py").read_bytes() == b"old\r\n"
-
-
-def test_windows_prepare_cannot_persist_a_posix_writer_approval(tmp_path, monkeypatch):
-    state, run, project, _ = source(tmp_path)
-    before = sql_facts(state, run.run_id)
-    monkeypatch.setattr(prepare, "os", SimpleNamespace(name="nt"))
-    result = CliRunner().invoke(
-        app,
-        [
-            "--state-dir",
-            str(state),
-            "prepare-apply",
-            run.run_id,
-            "--project",
-            str(project),
-            "--json",
-        ],
-    )
-    assert result.exit_code == 4
-    assert json.loads(result.stdout)["error_code"] == "APPLY_PREPARATION_PLATFORM_UNSUPPORTED"
-    assert sql_facts(state, run.run_id) == before
     assert (project / "src/main.py").read_bytes() == b"old\r\n"

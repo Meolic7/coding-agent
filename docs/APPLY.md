@@ -1,6 +1,6 @@
 # 审查、审批与 Linux 回写（M5 部分实现）
 
-当前提供 POSIX 和 Windows 的只读审查、POSIX 的方案准备，以及 Linux 上显式审批后的文本回写、
+当前提供 POSIX 和 Windows 的只读审查及方案准备，以及 Linux 上显式审批后的文本回写、
 独立回滚、各自取消、恢复核对及首代受控续写，保留原/被替换版本和逐文件日志。未决决策、多代续写、
 版本清理及 Windows 原子回写仍待实现。
 
@@ -63,15 +63,14 @@ harness --state-dir /CONTROL approve RUN_ID APPROVAL_ID --json
 harness --state-dir /CONTROL inspect-apply APPLY_OPERATION_ID --json
 ```
 
-prepare-apply 先重新执行可信审查，拒绝冲突、空改动和特殊权限位。ApplyPlan 绑定来源 run/
-审计、完整候选与基线 hash、原项目路径/根身份、每个当前文件 hash/权限和目标权限。更新
-计划保留所观察的普通权限位；新建计划默认为 0600，显式可执行文本为 0700；删除为 null。
-这些是方案字段，当前步骤不会写入或 chmod。
-Windows 调用 `prepare-apply` 返回退出码 4 和 `APPLY_PREPARATION_PLATFORM_UNSUPPORTED`，
-在审批记录创建前退出。
+prepare-apply 先重新执行可信审查，拒绝冲突和空改动。ApplyPlan 绑定来源 run、审计、完整候选与
+基线 hash、原项目路径和根身份，以及受影响文件的当前观察。POSIX 方案拒绝特殊权限位，更新计划保留
+普通权限位，新建计划默认为 0600，显式可执行文本为 0700，删除为 null。
+Windows 方案绑定 `windows-text-apply-v1` 和规范路径，再次核对原生根身份后才持久化。
+当前和目标 POSIX 权限为空。准备阶段不修改项目文件。
 
 方案和通用 ASK 审批请求在一个 SQL 事务内保存，另有独立 apply_events 审计；请求同时绑定
-plan_hash、原文件观察 hash、project_id、host-apply-v1 策略和 posix-text-apply-v1 契约。
+plan_hash、原文件观察 hash、project_id、host-apply-v1 策略及对应平台的写入契约。
 事务内重新核对来源 run/审计，拒绝读取后发生的控制状态变化。失败会同时回滚操作、审批和
 审计，来源 run 的终态、消息、attempt 与 usage 保持不变；来源 trace 增加 apply.prepared。
 
@@ -82,9 +81,9 @@ plan_hash、原文件观察 hash、project_id、host-apply-v1 策略和 posix-te
 
 approve 只改变审批记录。查询会显示 WAITING_APPROVAL、APPROVED_NOT_APPLIED、
 DENIED_NOT_APPLIED、EXPIRED 或 CONSUMED_REQUIRES_ATTENTION；批准记录不会被本阶段消费。
-操作执行前的持久状态为 WAITING_APPROVAL，当前审批阶段由 view.status 呈现。Linux 上
-execution_available=true 表示实现存在，实际执行仍需通过审批、平台和全部当前文件检查。
-查询或批准成功不表示文件已经应用。
+操作执行前的持久状态为 WAITING_APPROVAL，当前审批阶段由 view.status 呈现。Linux 上的 POSIX
+方案会显示 `execution_available=true`，实际执行仍需检查审批、平台和全部当前文件。Windows 方案显示
+`execution_available=false`。调用 `apply` 返回 `APPLY_WRITER_PLATFORM_UNSUPPORTED`、退出码 4，审批保留。
 
 准备阶段会事务升级数据库至当前 schema 7；schema 6 新增 apply_operations/apply_events，
 schema 7 新增 rollback_operations/rollback_events。旧 Run JSON

@@ -10,6 +10,7 @@ from typing import Literal
 
 from coding_harness.contracts.apply_operation import (
     APPLY_POLICY,
+    POSIX_APPLY_WRITER,
     ApplyFileProgress,
     ApplyOperation,
     ApplyOperationView,
@@ -279,7 +280,8 @@ class ApplyOperations:
                     "EXPIRED": "EXPIRED",
                     "CONSUMED": "CONSUMED_REQUIRES_ATTENTION",
                 }[gate.status],
-                "execution_available": sys.platform == "linux",
+                "execution_available": sys.platform == "linux"
+                and operation.plan.writer_contract == POSIX_APPLY_WRITER,
                 "files_written": None
                 if operation.status == "WAITING_APPROVAL" and gate.status == "CONSUMED"
                 else operation.files_written,
@@ -306,6 +308,8 @@ class ApplyOperations:
     def begin(self, operation_id: str) -> ApplyOperation:
         with self.store.transaction():
             operation = self.record(operation_id)
+            if operation.plan.writer_contract != POSIX_APPLY_WRITER:
+                raise ApplyOperationRejected("APPLY_WRITER_PLATFORM_UNSUPPORTED")
             if operation.status != "WAITING_APPROVAL":
                 raise ApplyOperationRejected("APPLY_OPERATION_NOT_WAITING")
             if operation.cancel_requested:

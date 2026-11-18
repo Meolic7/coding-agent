@@ -39,7 +39,7 @@ def text_blob(directory: EvaluationDirectory, digest: str, size: int) -> bytes:
 
 
 @contextmanager
-def _review_paths(
+def open_review_paths(
     state_dir: Path, project: Path
 ) -> Iterator[tuple[Path, Path, WindowsProjectReader | None]]:
     state_dir, project = state_dir.absolute(), project.absolute()
@@ -68,7 +68,7 @@ def _review_paths(
 
 
 def _windows_binding(state_dir: Path, project: Path) -> tuple[str, str]:
-    with _review_paths(state_dir, project) as (_, canonical, native):
+    with open_review_paths(state_dir, project) as (_, canonical, native):
         assert native is not None
         return content_hash(str(canonical)), native.identity_hash()
 
@@ -78,7 +78,7 @@ def inspect_apply(state_dir: Path, run_id: str, project: Path) -> ApplyReview:
     if re.fullmatch(r"run_[a-f0-9]{32}", run_id) is None:
         raise ApplyReviewRejected("APPLY_REVIEW_RUN_ID_INVALID")
     with (
-        _review_paths(state_dir, project) as (control, project, native),
+        open_review_paths(state_dir, project) as (control, project, native),
         closing(SQLiteStore.read_only(control / "state.sqlite3")) as store,
     ):
         run = store.read_run(run_id)

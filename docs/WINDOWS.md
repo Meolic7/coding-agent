@@ -80,7 +80,10 @@ Desktop 提供 `docker.exe` 的绝对目录。入口仍要求 Linux 容器、固
 
 ```powershell
 harness --state-dir $State review-apply $RunId --project $Project --json
+harness --state-dir $State prepare-apply $RunId --project $Project --json
 ```
 
-完整运行、取消、恢复及原生审查仍待 Windows 实机验证。审批准备和宿主项目原子回写仍待适配。
+`prepare-apply` 保存 `windows-text-apply-v1` 审批方案，绑定当前文件和冻结候选，返回退出码 3。
+Windows 方案显示 `execution_available=false`，宿主项目原子回写仍待适配。完整运行、取消、恢复、
+原生审查和审批准备仍待 Windows 实机验证。
 Windows 原生工具链与 GUI 沙箱属于后续工作。 [回写边界](APPLY.md)
