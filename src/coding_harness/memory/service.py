@@ -5,12 +5,13 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from coding_harness.contracts.memory import ProjectMemory
+from coding_harness.contracts.memory import ConfirmedConstraint, ProjectMemory
 from coding_harness.contracts.types import content_hash
 from coding_harness.evaluation.candidates import manifest_hash
 from coding_harness.memory.sources import (
     MemoryRejected,
     admit_command,
+    admit_constraint,
     admit_failure,
     admit_structure,
 )
@@ -43,6 +44,12 @@ class ProjectMemories:
     def record_failure(self, run_id: str, attempt_id: str) -> ProjectMemory:
         memory = admit_failure(self.store, self.state_dir, self.project_id, run_id, attempt_id)
         return self.store.create_memory(memory)
+
+    def record_constraint(self, run_id: str, attempt_id: str, path: str) -> ProjectMemory:
+        memory = admit_constraint(self.store, self.state_dir, self.project_id, run_id, attempt_id)
+        if not isinstance(memory.content, ConfirmedConstraint) or path != memory.content.path:
+            raise MemoryRejected("MEMORY_CONSTRAINT_PATH_MISMATCH")
+        return self.store.create_memory(memory, confirmed_path=path)
 
     def memories(self) -> list[ProjectMemory]:
         return self.store.memories(self.project_id)

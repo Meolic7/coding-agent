@@ -17,7 +17,13 @@ from coding_harness.contracts.errors import (
     HarnessError,
 )
 from coding_harness.contracts.history import history_hash, pending_tool_calls
-from coding_harness.contracts.memory import ProjectMemory
+from coding_harness.contracts.memory import (
+    ConfirmedConstraint,
+    ProjectMemory,
+    bind_constraint_confirmation,
+    constraint_confirmation,
+    revalidate_constraint_confirmation,
+)
 from coding_harness.contracts.recovery import (
     CapturedResult,
     RecoveryDecision,
@@ -232,7 +238,7 @@ class SQLiteStore:
             self.db.execute("ROLLBACK")
             raise
 
-    def _event(self, run_id: str, kind: str, payload: dict[str, object] | None = None) -> None:
+    def _event(self, run_id: str, kind: str, payload: dict[str, object] | None = None) -> Event:
         seq = self.db.execute(
             "SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE run_id=?", (run_id,)
         ).fetchone()[0]
@@ -249,6 +255,7 @@ class SQLiteStore:
         self.db.execute(
             "INSERT INTO events VALUES(?, ?, ?)", (run_id, seq, event.model_dump_json())
         )
+        return event
 
     def event(self, run_id: str, kind: str, payload: dict[str, object] | None = None) -> None:
         with self.transaction():
@@ -315,7 +322,12 @@ class SQLiteStore:
             raise KeyError(memory_id)
         return ProjectMemory.model_validate_json(row[0])
 
-    def create_memory(self, memory: ProjectMemory) -> ProjectMemory:
+    def create_memory(
+        self, memory: ProjectMemory, *, confirmed_path: str | None = None
+    ) -> ProjectMemory:
+        constraint = memory.content if isinstance(memory.content, ConfirmedConstraint) else None
+        if constraint is not None and constraint.path != confirmed_path:
+            raise ValueError("An explicit matching path is required to confirm a constraint")
         with self.transaction():
             run = self.read_run(memory.source_run_id)
             session = self.read_session(run.session_id)
@@ -334,6 +346,12 @@ class SQLiteStore:
             ).fetchone()
             if existing is not None:
                 previous = ProjectMemory.model_validate_json(existing[0])
+                if constraint and previous.kind == memory.kind:
+                    memory = revalidate_constraint_confirmation(
+                        memory, previous, self.events(run.run_id)
+                    )
+                    if previous.source_event_ids != memory.source_event_ids:
+                        raise ValueError("Constraint event lineage changed")
                 if (
                     previous.source_evidence_hash != memory.source_evidence_hash
                     or previous.kind != memory.kind
@@ -341,6 +359,11 @@ class SQLiteStore:
                 ):
                     raise ValueError("Memory source evidence changed")
                 return previous  # Idempotency must preserve disabled and stale states.
+            if constraint:
+                confirmation = self._event(
+                    run.run_id, "memory.constraint_confirmed", constraint_confirmation(memory)
+                )
+                memory = bind_constraint_confirmation(memory, confirmation)
             self.db.execute(
                 "INSERT INTO memories VALUES(?,?,?,?,?)",
                 (

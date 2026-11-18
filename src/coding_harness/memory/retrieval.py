@@ -14,9 +14,15 @@ from coding_harness.contracts.memory import (
     ProjectMemory,
     ProjectReference,
     reference_for,
+    revalidate_constraint_confirmation,
 )
 from coding_harness.contracts.types import RunStatus, content_hash
-from coding_harness.memory.sources import admit_command, admit_failure, admit_structure
+from coding_harness.memory.sources import (
+    admit_command,
+    admit_constraint,
+    admit_failure,
+    admit_structure,
+)
 from coding_harness.runtime.run_setup import validate_snapshot
 from coding_harness.state.sqlite import SQLiteStore
 
@@ -32,6 +38,7 @@ _OBSERVATIONS = {
 _SPECIAL_MEMORY = {
     "observed_project_structure": (admit_structure, "DUPLICATE_STRUCTURE"),
     "observed_command_failure": (admit_failure, "DUPLICATE_FAILURE"),
+    "confirmed_project_constraint": (admit_constraint, "DUPLICATE_CONSTRAINT"),
 }
 
 
@@ -107,6 +114,10 @@ def select_memories(state_dir: Path, run_id: str, config: MemoryConfig) -> Memor
                 observed = admit(
                     store, state_dir, project_id, memory.source_run_id, memory.source_attempt_id
                 )
+                if memory.kind == "confirmed_project_constraint":
+                    observed = revalidate_constraint_confirmation(
+                        observed, memory, store.events(memory.source_run_id)
+                    )
                 if observed.model_dump(exclude=_OBSERVATIONS) != memory.model_dump(
                     exclude=_OBSERVATIONS
                 ):

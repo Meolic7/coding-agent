@@ -12,7 +12,9 @@ mode = "observed_test_commands"
 # Use "observed_project_structure" for file listings only.
 # Use "observed_commands_and_structure" for commands and file listings.
 # Use "observed_command_failures" for recorded nonzero exits only.
-# Use "observed_all" for all supported project memory kinds.
+# Use "observed_all" for all observation-based memories.
+# Use "confirmed_constraints" for explicitly confirmed constraints only.
+# Use "all_project_memories" for observations and confirmed constraints.
 max_input_tokens = 4096
 max_entries = 3
 max_candidates = 16

@@ -75,7 +75,7 @@ APPROVED_NOT_APPLIED。Linux 上可显式 `apply APPLY_OPERATION_ID --json` 执�
 `review-rollback-recovery ROLLBACK_ID --project /ORIGINAL/PROJECT` 可只读核对回滚日志、当前文件和两套保留版本。
 `prepare-rollback-continuation PREDECESSOR_ID --project /ORIGINAL/PROJECT` 可为已确认部分回滚
 生成剩余动作的新方案/审批；批准后用 `rollback NEW_ID` 执行，首版限制一代且拒绝未决意图。
-项目记忆可显式登记测试与构建命令的退出结果，以及经冻结快照校验的文件结构。支持查看、文件检查、禁用和删除。 [MEMORY](docs/MEMORY.md)
+项目记忆可显式登记测试与构建命令的退出结果、观察到的文件结构和用户确认的文件保留约束。支持查看、文件检查、禁用和删除。 [MEMORY](docs/MEMORY.md)
 禁止盲目重放未完成 run。eval 提供只读产物检查与严格 Docker 夹具验证，
 见 [EVALUATION](docs/EVALUATION.md)。
 十题开发集已提供，`eval inspect-fixtures --fixtures /ABSOLUTE/PATH/evals/local10`
@@ -195,7 +195,7 @@ uv run python scripts/check_docker.py --required --image sha256:ACTUAL_IMAGE_ID
 
 长任务可显式选择完整历史、近期完整轮次、确定性证据压缩或结构化模型摘要。受保护的最小视图
 超限时停止，原始消息保留。结构化摘要使用实时运行的同一模型和预算。 [CONTEXT](docs/CONTEXT.md)
-项目记忆默认关闭。可显式配置，在输入预算内引用历史测试、Python 构建、失败退出或文件结构的证据。
+项目记忆默认关闭。可显式配置，在输入预算内引用历史测试、Python 构建、失败退出、文件结构或用户确认约束的证据。
 引用仅作为历史资料，评测保持关闭。 [配置示例](examples/project-memory.toml) [记忆说明](docs/MEMORY.md)
 已有试验可按明确计划生成只读汇总，包含缺失项、失败费用和未知用量，见
 [REPORTING](docs/REPORTING.md)。该报告入口不启动模型或容器。

@@ -194,6 +194,7 @@ def _memory_operation(
     memory_id: str = "",
     run_id: str = "",
     attempt_id: str = "",
+    preserve_file: str = "",
 ) -> None:
     settings = options(ctx)
     store: SQLiteStore | None = None
@@ -219,6 +220,9 @@ def _memory_operation(
                 status="RECORDED",
                 memory=recorders[operation](run_id, attempt_id).model_dump(mode="json"),
             )
+        elif operation == "record-constraint":
+            memory = service.record_constraint(run_id, attempt_id, preserve_file)
+            result.update(status="RECORDED", memory=memory.model_dump(mode="json"))
         elif operation in {"list", "check"}:
             memories = service.memories() if operation == "list" else service.check()
             unavailable = operation == "check" and any(
@@ -299,6 +303,29 @@ def memory_record_failure(
 ) -> None:
     """Record a supported command's nonzero exit against a verified baseline."""
     _memory_operation(ctx, project, "record-failure", as_json, run_id=run_id, attempt_id=attempt_id)
+
+
+@memory_app.command(name="record-constraint")
+def memory_record_constraint(
+    ctx: typer.Context,
+    run_id: str,
+    attempt_id: str,
+    project: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    preserve_file: Annotated[
+        str, typer.Option(help="Confirm preservation of this read_file path.", min=1)
+    ],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Confirm a file-preservation constraint bound to a verified Docker read."""
+    _memory_operation(
+        ctx,
+        project,
+        "record-constraint",
+        as_json,
+        run_id=run_id,
+        attempt_id=attempt_id,
+        preserve_file=preserve_file,
+    )
 
 
 @memory_app.command(name="list")

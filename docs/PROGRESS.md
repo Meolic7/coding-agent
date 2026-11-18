@@ -8,7 +8,7 @@
 | M1 真实沙箱 | PARTIAL：DockerRunner、worker、任务卷、脚本 CLI、监测、导出、变更审阅和镜像已实现 | BLOCKED_ENVIRONMENT：daemon 缺内存/CPU/PID 限制；真实任务未运行 |
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、显式清理和放弃、工具 ASK、审批续接、检查点重启、结果补记、续接、导出恢复及本地 OTLP 追踪 | 离线恢复、审批、取消、清理、检查点、结果补记、续接及本地追踪 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、脚本/显式实时批次、公开输入核对和只读汇总；真实模型批次验收待补齐 | 离线协议/评分/报告/登记/脚本与实时编排 PASS；真实服务/评分与 Windows NOT_RUN |
-| M4 上下文与记忆 | PARTIAL：none/recent_only、确定性证据压缩、结构化模型摘要、测试/构建命令、项目结构及非零退出记忆、失效管理及预算内引用；已确认约束待实现 | 离线视图/摘要/记忆 PASS；真实质量/成本影响 NOT_RUN |
+| M4 上下文与记忆 | COMPLETE：完整和近期视图、确定性证据压缩、结构化模型摘要、四类项目记忆及来源、失效和预算引用 | 离线 CTX01/CTX02 PASS；真实 Docker BLOCKED_ENVIRONMENT；模型质量与成本影响 NOT_RUN |
 | M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 回写/回滚、取消、完整版本核对与首代受控续写；保留原/被替换版本和日志，多代续写/未决决策/清理与 Windows 适配待实现 | Linux 文件/真实进程故障、取消/版本核对/回滚/首代续写 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
 
 ## 已实现
@@ -1384,4 +1384,26 @@ Ruff、格式和 mypy（114 个源文件）通过。wheel 与 sdist 构建通过
 模型调用和用量记录保持为空。
 
 最终 wheel 从仓库外运行完整离线回归，**1418 passed / 31 deselected**。Ruff、格式和 mypy
+（115 个源文件）通过。wheel 与 sdist 构建通过，原开发规格、依赖锁和已固定执行镜像保持一致。
+
+## M4 用户确认的文件保留约束
+
+`memory record-constraint RUN_ID ATTEMPT_ID --preserve-file PATH --project PROJECT` 校验指定路径、
+对应 `read_file` 的完整文件 hash 和冻结版本。登记在同一事务中保存确认事件和记忆，重复登记保留
+已禁用状态。`confirmed_constraints` 或 `all_project_memories` 可在匹配的导入基线下引用。
+
+12 项新离线契约覆盖显式确认、路径不符、模拟或错误 hash、跨项目与评测隔离、确认和记录的
+原子性、去重、视图预算、基线变化、损坏及丢失确认事件。真实 Docker 用例增加约束参数，
+四项均在缺少内存/PID/CPU 限制的预检中退出，测试主体未运行。
+
+记忆定向套件共 **108 passed**。仓库外安装版核对带中文和空格路径的 worker 完整文件 hash，
+在预设 Docker 读取证据下验证 CLI 确认和只读检索。新增文件后跳过历史引用，显式检查返回
+`POSSIBLY_STALE`。登记和检索使用空可执行文件搜索路径。
+上一提交生成的测试命令、结构和失败记忆可原样读取与重新登记，既有 `observed_all` 配置 revision 一致。
+
+安装版长历史夹具再次触发结构化摘要，保守 UTF-8 字节估算由 16,768 降至 4,667（阈值 7,400），
+视图消息从 11 条变为 4 条。四次模拟摘要共报告 48 token，按合成价格入账 0.000112 美元。
+原始历史完整保留。真实模型的成本和质量影响尚未实测。
+
+最终 wheel 从仓库外运行完整离线回归，**1430 passed / 32 deselected**。Ruff、格式与 mypy
 （115 个源文件）通过。wheel 与 sdist 构建通过，原开发规格、依赖锁和已固定执行镜像保持一致。

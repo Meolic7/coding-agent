@@ -17,7 +17,7 @@ from coding_harness.state.sqlite import SQLiteStore
 pytestmark = pytest.mark.docker
 
 
-@pytest.mark.parametrize("kind", ["command", "structure", "failure"])
+@pytest.mark.parametrize("kind", ["command", "structure", "failure", "constraint"])
 async def test_real_imported_baseline_references_a_previous_observation(tmp_path, kind):
     sandbox = SandboxConfig(image=os.environ.get("HARNESS_TEST_IMAGE"))
     report = await asyncio.to_thread(docker_report, sandbox)
@@ -36,11 +36,12 @@ async def test_real_imported_baseline_references_a_previous_observation(tmp_path
         TurnCompleted(stop_reason=StopReason.END),
     ]
     try:
-        observation = (
-            _tool("list_files", {})
-            if kind == "structure"
-            else _tool("run_command", {"argv": ["python", "-m", "pytest", "-q"]})
-        )
+        if kind == "structure":
+            observation = _tool("list_files", {})
+        elif kind == "constraint":
+            observation = _tool("read_file", {"path": "test_smoke.py"})
+        else:
+            observation = _tool("run_command", {"argv": ["python", "-m", "pytest", "-q"]})
         source_script = ScriptDefinition(turns=[observation, finish])
         application, old, workspace = build_docker_run(
             state,
@@ -60,6 +61,12 @@ async def test_real_imported_baseline_references_a_previous_observation(tmp_path
             "command": (memories.record, "observed_test_commands"),
             "structure": (memories.record_structure, "observed_project_structure"),
             "failure": (memories.record_failure, "observed_command_failures"),
+            "constraint": (
+                lambda run_id, attempt_id: memories.record_constraint(
+                    run_id, attempt_id, "test_smoke.py"
+                ),
+                "confirmed_constraints",
+            ),
         }[kind]
         memory = record(old.run_id, observed.attempt_id)
         config = Config(

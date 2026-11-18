@@ -9,6 +9,7 @@ from coding_harness.contracts.interfaces import StateStore
 from coding_harness.contracts.memory import (
     STRUCTURE_SAMPLE_LIMIT,
     CommandKind,
+    ConfirmedConstraint,
     MemoryKind,
     MemoryTrust,
     ObservedCommand,
@@ -25,9 +26,9 @@ from coding_harness.contracts.workspace import (
 from coding_harness.evaluation.candidates import CandidateRejected, manifest_hash
 from coding_harness.runtime.frozen_export import FrozenExportRejected, read_frozen_export
 from coding_harness.runtime.workspaces import WorkspaceError, excluded
-from coding_harness.tools.schema import ListFiles, RunCommand, normalize, relative_path
+from coding_harness.tools.schema import ListFiles, ReadFile, RunCommand, normalize, relative_path
 
-type MemorySource = Literal["command", "structure", "failure"]
+type MemorySource = Literal["command", "structure", "failure", "constraint"]
 
 
 class MemoryRejected(ValueError):
@@ -109,6 +110,12 @@ def admit_failure(
     return _admit_memory(store, state_dir, project_id, run_id, attempt_id, "failure")
 
 
+def admit_constraint(
+    store: StateStore, state_dir: Path, project_id: str, run_id: str, attempt_id: str
+) -> ProjectMemory:
+    return _admit_memory(store, state_dir, project_id, run_id, attempt_id, "constraint")
+
+
 def _admit_memory(
     store: StateStore,
     state_dir: Path,
@@ -181,7 +188,7 @@ def _admit(
         raise MemoryRejected("MEMORY_ATTEMPT_NOT_FOUND")
     attempt = selected[0]
     identity, result = attempt.execution_identity, attempt.result
-    tool = "list_files" if source == "structure" else "run_command"
+    tool = {"structure": "list_files", "constraint": "read_file"}.get(source, "run_command")
     expected_exit = 0 if tool == "run_command" else None
     expected_status = "failed" if source == "failure" else "succeeded"
     if (
@@ -211,6 +218,7 @@ def _admit(
                 "command": "MEMORY_COMMAND_NOT_OBSERVED",
                 "structure": "MEMORY_LISTING_NOT_OBSERVED",
                 "failure": "MEMORY_FAILURE_NOT_OBSERVED",
+                "constraint": "MEMORY_CONSTRAINT_READ_NOT_OBSERVED",
             }[source]
         )
     if normalize(tool, attempt.action.arguments) != attempt.action:
@@ -234,7 +242,7 @@ def _admit(
             )
     kind: MemoryKind
     trust: MemoryTrust = "observed_exit_zero"
-    content: ObservedCommand | ObservedStructure | ObservedCommandFailure
+    content: ObservedCommand | ObservedStructure | ObservedCommandFailure | ConfirmedConstraint
     if tool == "run_command":
         command = RunCommand.model_validate(attempt.action.arguments)
         command_kind = _command_kind(command.argv)
@@ -313,6 +321,19 @@ def _admit(
             ListFiles.model_validate(attempt.action.arguments), result, files
         )
         evidence["listing_hash"] = listing_hash
+    elif tool == "read_file":
+        path = ReadFile.model_validate(attempt.action.arguments).path
+        _path(path)
+        entry = next((item for item in files if item.path == path), None)
+        if (
+            entry is None
+            or result.data.get("simulated") is not False
+            or result.data.get("content_hash") != entry.content_hash
+        ):
+            raise MemoryRejected("MEMORY_CONSTRAINT_FILE_MISMATCH")
+        kind, trust = "confirmed_project_constraint", "user_confirmed"
+        content = ConfirmedConstraint(path=path, file_hash=entry.content_hash)
+        evidence["observed_file_hash"] = entry.content_hash
     return ProjectMemory(
         project_id=project_id,
         kind=kind,
