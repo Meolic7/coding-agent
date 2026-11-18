@@ -64,12 +64,23 @@ class PolicyConfig(Contract):
 
 
 class MemoryConfig(Contract):
-    mode: Literal["observed_test_commands", "observed_test_and_build_commands"]
+    mode: Literal[
+        "observed_test_commands",
+        "observed_test_and_build_commands",
+        "observed_project_structure",
+        "observed_commands_and_structure",
+    ]
     max_input_tokens: int = Field(default=2048, ge=128, le=8192)
     max_entries: int = Field(default=3, ge=1, le=10)
     max_candidates: int = Field(default=16, ge=1, le=32)
 
     def allows(self, kind: MemoryKind) -> bool:
+        if self.mode == "observed_commands_and_structure":
+            return True
+        if kind == "observed_project_structure":
+            return self.mode == "observed_project_structure"
+        if self.mode == "observed_project_structure":
+            return False
         return kind == "observed_test_command" or self.mode == "observed_test_and_build_commands"
 
 

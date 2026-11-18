@@ -1,20 +1,40 @@
+from __future__ import annotations
+
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from coding_harness.contracts.types import Contract, content_hash, new_id, utc_now
 from coding_harness.contracts.workspace import FileEntry
 
 type Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
-type MemoryKind = Literal["observed_test_command", "observed_build_command"]
+type MemoryKind = Literal[
+    "observed_test_command", "observed_build_command", "observed_project_structure"
+]
 type MemoryValidity = Literal["UNCHECKED", "MATCHING", "POSSIBLY_STALE", "UNKNOWN"]
+
+STRUCTURE_SAMPLE_LIMIT = 32
 
 
 class ObservedCommand(Contract):
     argv: list[str] = Field(min_length=1, max_length=100)
     cwd: str
     exit_code: Literal[0] = 0
+
+
+class ObservedStructure(Contract):
+    directory: str
+    file_count: int = Field(ge=1, le=1000)
+    paths: list[str] = Field(min_length=1, max_length=STRUCTURE_SAMPLE_LIMIT)
+
+    @model_validator(mode="after")
+    def consistent_sample(self) -> ObservedStructure:
+        if len(self.paths) != min(self.file_count, STRUCTURE_SAMPLE_LIMIT) or self.paths != sorted(
+            set(self.paths)
+        ):
+            raise ValueError("Invalid observed structure sample")
+        return self
 
 
 class ProjectMemory(Contract):
@@ -25,7 +45,7 @@ class ProjectMemory(Contract):
     project_id: Digest
     namespace: Literal["project"] = "project"
     kind: MemoryKind = "observed_test_command"
-    content: ObservedCommand
+    content: ObservedCommand | ObservedStructure
     source_run_id: str = Field(pattern=r"^run_[a-f0-9]{32}$")
     source_attempt_id: str = Field(pattern=r"^attempt_[a-f0-9]{32}$")
     source_event_ids: list[str] = Field(min_length=4)
@@ -37,17 +57,25 @@ class ProjectMemory(Contract):
     policy_revision: str
     created_at: datetime = Field(default_factory=utc_now)
     validity: MemoryValidity = "UNCHECKED"
-    trust_level: Literal["observed_exit_zero"] = "observed_exit_zero"
+    trust_level: Literal["observed_exit_zero", "observed_frozen_listing"] = "observed_exit_zero"
     disabled: bool = False
     checked_at: datetime | None = None
     checked_manifest_hash: Digest | None = None
     check_reason: str = "NOT_CHECKED"
 
+    @model_validator(mode="after")
+    def content_matches_kind(self) -> ProjectMemory:
+        structure = self.kind == "observed_project_structure"
+        if structure != isinstance(self.content, ObservedStructure) or structure != (
+            self.trust_level == "observed_frozen_listing"
+        ):
+            raise ValueError("Memory kind, content and evidence disagree")
+        return self
 
-class MemoryReference(Contract):
+
+class _ReferenceSource(Contract):
     memory_id: str = Field(pattern=r"^memory_[a-f0-9]{32}$")
     record_hash: Digest
-    command: ObservedCommand
     source_run_id: str = Field(pattern=r"^run_[a-f0-9]{32}$")
     source_attempt_id: str = Field(pattern=r"^attempt_[a-f0-9]{32}$")
     source_event_ids: list[str]
@@ -56,7 +84,19 @@ class MemoryReference(Contract):
     image_id: str
     policy_revision: str
     validity: Literal["IMPORTED_BASELINE_MATCHING"] = "IMPORTED_BASELINE_MATCHING"
+
+
+class MemoryReference(_ReferenceSource):
+    command: ObservedCommand
     trust_level: Literal["observed_exit_zero"] = "observed_exit_zero"
+
+
+class StructureReference(_ReferenceSource):
+    structure: ObservedStructure
+    trust_level: Literal["observed_frozen_listing"] = "observed_frozen_listing"
+
+
+type ProjectReference = MemoryReference | StructureReference
 
 
 class MemorySelection(Contract):
@@ -65,22 +105,24 @@ class MemorySelection(Contract):
     baseline_hash: Digest | None = None
     status: Literal["SELECTED", "SKIPPED", "UNAVAILABLE"]
     reason_code: str
-    references: list[MemoryReference] = Field(default_factory=list, max_length=10)
+    references: list[ProjectReference] = Field(default_factory=list, max_length=10)
     scanned: int = Field(default=0, ge=0, le=32)
     limit_reached: bool = False
     skipped: dict[str, int] = Field(default_factory=dict)
 
 
-def reference_for(memory: ProjectMemory) -> MemoryReference:
-    return MemoryReference(
-        memory_id=memory.memory_id,
-        record_hash=content_hash(memory.model_dump_json()),
-        command=memory.content,
-        source_run_id=memory.source_run_id,
-        source_attempt_id=memory.source_attempt_id,
-        source_event_ids=memory.source_event_ids,
-        source_evidence_hash=memory.source_evidence_hash,
-        source_manifest_hash=memory.source_manifest_hash,
-        image_id=memory.image_id,
-        policy_revision=memory.policy_revision,
-    )
+def reference_for(memory: ProjectMemory) -> ProjectReference:
+    source = {
+        "memory_id": memory.memory_id,
+        "record_hash": content_hash(memory.model_dump_json()),
+        "source_run_id": memory.source_run_id,
+        "source_attempt_id": memory.source_attempt_id,
+        "source_event_ids": memory.source_event_ids,
+        "source_evidence_hash": memory.source_evidence_hash,
+        "source_manifest_hash": memory.source_manifest_hash,
+        "image_id": memory.image_id,
+        "policy_revision": memory.policy_revision,
+    }
+    if isinstance(memory.content, ObservedStructure):
+        return StructureReference.model_validate({**source, "structure": memory.content})
+    return MemoryReference.model_validate({**source, "command": memory.content})

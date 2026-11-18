@@ -9,6 +9,8 @@ reserve_tool_result_tokens = 1024
 [memory]
 mode = "observed_test_commands"
 # Use "observed_test_and_build_commands" to include supported Python builds.
+# Use "observed_project_structure" for file listings only.
+# Use "observed_commands_and_structure" for commands and file listings.
 max_input_tokens = 4096
 max_entries = 3
 max_candidates = 16

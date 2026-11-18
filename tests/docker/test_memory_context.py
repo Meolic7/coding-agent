@@ -17,7 +17,8 @@ from coding_harness.state.sqlite import SQLiteStore
 pytestmark = pytest.mark.docker
 
 
-async def test_real_imported_baseline_references_a_previous_observed_command(tmp_path):
+@pytest.mark.parametrize("kind", ["command", "structure"])
+async def test_real_imported_baseline_references_a_previous_observation(tmp_path, kind):
     sandbox = SandboxConfig(image=os.environ.get("HARNESS_TEST_IMAGE"))
     report = await asyncio.to_thread(docker_report, sandbox)
     if report.status != "PREFLIGHT_READY_NOT_VERIFIED":
@@ -34,15 +35,18 @@ async def test_real_imported_baseline_references_a_previous_observed_command(tmp
         TurnCompleted(stop_reason=StopReason.END),
     ]
     try:
-        source_script = ScriptDefinition(
-            turns=[_tool("run_command", {"argv": ["python", "-m", "pytest", "-q"]}), finish]
+        observation = (
+            _tool("run_command", {"argv": ["python", "-m", "pytest", "-q"]})
+            if kind == "command"
+            else _tool("list_files", {})
         )
+        source_script = ScriptDefinition(turns=[observation, finish])
         application, old, workspace = build_docker_run(
             state,
             Config(sandbox=sandbox),
             source_script,
             project,
-            "Observe public test command",
+            "Observe public test workspace",
             lambda _: None,
             store,
             report,
@@ -50,11 +54,14 @@ async def test_real_imported_baseline_references_a_previous_observed_command(tmp
         workspaces.append(workspace)
         assert (await application.execute(old.run_id)).run.status == RunStatus.COMPLETED
         observed = store.attempts(old.run_id)[0]
-        memory = ProjectMemories(store, state, project).record(old.run_id, observed.attempt_id)
+        memories = ProjectMemories(store, state, project)
+        record = memories.record if kind == "command" else memories.record_structure
+        memory = record(old.run_id, observed.attempt_id)
+        mode = "observed_test_commands" if kind == "command" else "observed_project_structure"
         config = Config(
             sandbox=sandbox,
             context=ContextConfig(strategy="none", max_input_tokens=30000),
-            memory=MemoryConfig(mode="observed_test_commands", max_input_tokens=4096),
+            memory=MemoryConfig(mode=mode, max_input_tokens=4096),
         )
         script = ScriptDefinition(turns=[_tool("read_file", {"path": "test_smoke.py"}), finish])
         application, run, workspace = build_docker_run(

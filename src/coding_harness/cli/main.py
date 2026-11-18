@@ -209,9 +209,10 @@ def _memory_operation(
         store = SQLiteStore(settings.state_dir / "state.sqlite3")
         service = ProjectMemories(store, settings.state_dir, project)
         result: dict[str, object] = {"commands_executed": 0, "project_id": service.project_id}
-        if operation == "record":
+        if operation in {"record", "record-structure"}:
+            record = service.record_structure if operation == "record-structure" else service.record
             result.update(
-                status="RECORDED", memory=service.record(run_id, attempt_id).model_dump(mode="json")
+                status="RECORDED", memory=record(run_id, attempt_id).model_dump(mode="json")
             )
         elif operation in {"list", "check"}:
             memories = service.memories() if operation == "list" else service.check()
@@ -267,6 +268,20 @@ def memory_record(
 ) -> None:
     """Record a supported test or build command from a completed Docker Agent run."""
     _memory_operation(ctx, project, "record", as_json, run_id=run_id, attempt_id=attempt_id)
+
+
+@memory_app.command(name="record-structure")
+def memory_record_structure(
+    ctx: typer.Context,
+    run_id: str,
+    attempt_id: str,
+    project: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Record an observed file listing from a completed Docker Agent run."""
+    _memory_operation(
+        ctx, project, "record-structure", as_json, run_id=run_id, attempt_id=attempt_id
+    )
 
 
 @memory_app.command(name="list")

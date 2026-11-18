@@ -1,10 +1,12 @@
 # 项目记忆：显式登记和文件有效性
 
-当前支持有来源的 `observed_test_command` 和 `observed_build_command`。登记和引用均由用户
-显式启用，引用受上下文预算约束。项目结构、约束、失败经验和结构化模型摘要仍待实现。
+当前支持有来源的 `observed_test_command`、`observed_build_command` 和
+`observed_project_structure`。登记和引用均由用户显式启用，引用受上下文预算约束。
+约束、失败经验和结构化模型摘要仍待实现。
 
 ```sh
 harness --state-dir CONTROL memory record-command RUN_ID ATTEMPT_ID --project PROJECT --json
+harness --state-dir CONTROL memory record-structure RUN_ID ATTEMPT_ID --project PROJECT --json
 harness --state-dir CONTROL memory list --project PROJECT --json
 harness --state-dir CONTROL memory check --project PROJECT --json
 harness --state-dir CONTROL memory disable MEMORY_ID --project PROJECT --json
@@ -19,19 +21,25 @@ RUN_ID/ATTEMPT_ID 可从 `status`/`trace` 的持久化记录查看。每个命�
 
 - 来源必须是同一项目、已 COMPLETED 的常规 Docker Agent run。已登记的评测试次与 grader
   不作为项目记忆来源。
-- 指定 attempt 必须是经 ALLOW 的规范化 run_command，具有匹配的 Docker 执行身份、
-  成功结果和退出码 0，动作 hash/策略与来源绑定。其后不能有修改工作区的 attempt。
+- 指定 attempt 必须经 ALLOW，具有匹配的 Docker 执行身份和成功结果，动作 hash/策略与来源绑定。
+  其后不能有可能修改工作区的 attempt。
+- 命令来源必须是规范化 `run_command`，退出码须为 0。
 - 测试命令接受 `python -m pytest` 或 `pytest`，支持少量无值标志和简单相对测试路径或节点 ID。
 - 构建命令接受 `python -m build --no-isolation --wheel` 或 `python -m build --no-isolation --sdist`，
   两种格式可以同时指定。只支持这三个标志，每个最多一次，无位置参数，通过已核对的 cwd
   选择构建目录。原执行镜像需具备 `build` 和项目所需的构建依赖。登记只读取已有工具记录。
 - 选项值、插件、内联代码、环境变量和自由文本过滤不进入命令记忆。
+- 结构来源必须是实际 worker 格式的 `list_files`。要求 `glob="*"`、完整且未截断、带至少一个文件。
+  以选定目录和规范化相对路径为准，将工具返回的有序列表与冻结最终清单逐项比对。
+  冻结清单记录文件，空目录无法提供这种证据。
 - 使用完整冻结的 snapshot/changes，检查全部原始及新 blob 的大小/hash、修改语义、重复、
   路径碰撞、最终清单和限额。SQLite 的唯一 prepared/started/completed/exported 记录必须
   按顺序匹配。凭据路径和 grader/reference/隐藏测试目录不能成为记忆内容或来源文件清单。
 
-内容只有 argv/cwd/exit_code；不保存 stdout/stderr、源文件内容、凭据或评测答案。
-同时记录 run/attempt/event IDs、最终文件 hash/大小/可执行位、镜像身份、策略版本和证据 hash。
+命令内容保留 argv/cwd/exit_code。结构内容保留目录、匹配文件总数及排序后最多 32 条相对路径。
+`trust_level=observed_frozen_listing` 表示历史列表与该次冻结清单一致，证据摘要包含完整列表的 hash。
+两类记录均排除 stdout/stderr、源文件内容、凭据和评测答案，并记录 run/attempt/event IDs、
+最终文件 hash/大小/可执行位、镜像身份、策略版本和证据 hash。
 `trust_level=observed_exit_zero` 只表示指定命令曾报告退出 0，不能代替独立 grader，亦不证明
 命令适用于之后的文件、策略、依赖或镜像。构建记忆不检查 wheel/sdist 内容或发布状态。
 
@@ -44,7 +52,7 @@ RUN_ID/ATTEMPT_ID 可从 `status`/`trace` 的持久化记录查看。每个命�
 | --- | --- |
 | UNCHECKED | 尚未检查当前项目 |
 | MATCHING | 上次显式检查的文件清单与来源最终清单一致 |
-| POSSIBLY_STALE | 文件清单已变化；不能据旧命令推断当前结果 |
+| POSSIBLY_STALE | 文件清单已变化，旧记忆需要重新观察 |
 | UNKNOWN | 无法完整安全读取；撤销先前的 MATCHING 观察，CLI 退出 6 |
 
 凭据、Git、生成缓存等仍沿用导入排除规则；链接/特殊文件/超限等不完整扫描不能返回匹配。
@@ -62,8 +70,9 @@ SQL schema 4 增加 memories 表及来源外键，schema 1/2/3 事务升级，�
 ## 显式启用预算内引用
 
 示例见 [project-memory.toml](../examples/project-memory.toml)，与普通 run 的 project/image/
-script 或明确模型配置一起使用。`observed_test_commands` 只引用测试命令。选择
-`observed_test_and_build_commands` 时，测试和构建命令共享候选数、引用数和输入预算。
+script 或明确模型配置一起使用。`observed_test_commands` 只引用测试命令。
+`observed_test_and_build_commands` 包含测试与构建命令。`observed_project_structure` 只引用
+文件结构。`observed_commands_and_structure` 同时引用这三种记忆，使用同一组候选、数量和输入预算。
 memory 未配置时保留原完整/近期历史行为，不读取记忆表。
 启用时必须同时声明有界 context；默认 max_input_tokens=2048、max_entries=3、max_candidates=16，
 上限分别为 8192、10、32。命名为 tokens 的限额继续采用保守 UTF-8 JSON 字节估算，不是供应商
@@ -71,15 +80,15 @@ memory 未配置时保留原完整/近期历史行为，不读取记忆表。
 
 每次构建使用固定 -I Python 模块、10 秒可终止的独立只读进程。它仅查询选定控制库及冻结
 snapshot/changes/hash blobs，不访问或导入宿主原项目，不请求 Docker、模型或网络。按
-memory_id 稳定扫描有界候选，去重相同命令；这不是语义排序或模型生成摘要。
+memory_id 稳定扫描有界候选，按类型和内容去重。
 
 读取条件包含：
 
 - 当前为运行中的非评测 Docker Agent，项目身份与来源一致，没有取消请求。
 - 当前导入的完整原始文件清单/全部 blob 通过校验，且与来源最终清单一致；非默认排除使
   基线不完整时不引用。实际镜像与 policy revision 必须相同。
-- 重验来源准入，包括已完成 Agent、实际结构化 attempt、退出码、审计、全部有界冻结字节
-  和对应的命令参数规则。返回后再根据当前配置核对记忆类型和记录内容。
+- 重验来源准入，包括已完成 Agent、结构化 attempt、审计、全部有界冻结字节，以及对应的
+  命令参数或文件列表证据。返回后再根据当前配置核对记忆类型和记录内容。
 - 任意编辑或通用命令曾准备/执行且没有被明确拒绝/标记未执行时，保守停止本轮后续引用。
   命令退出非零也可能写文件，因此同样停止；只读工具不会撤销原始基线匹配。
 - 禁用/删除均生效；进程返回后还要重新核对当前记录及全部引用字段，拒绝并发改变或替换。
@@ -89,9 +98,9 @@ memory_id 稳定扫描有界候选，去重相同命令；这不是语义排序�
 其新路径。实际 Docker 管理权限与控制目录仍为可信边界，不抵御管理员直接改写运行卷。
 
 引用以明确标为 UNTRUSTED HISTORICAL PROJECT REFERENCES 的派生 assistant 数据消息
-进入模型视图，包含 argv/cwd、来源 run/attempt/event IDs、清单/证据 hash、镜像、策略与
-observed_exit_zero。它不是新的用户指令、当前测试结果或工具执行记录；不改写原始消息，
-也不授予权限。模型若提出执行，仍须经统一网关、当前策略、审批和预算。
+进入模型视图。每条引用包含命令或文件结构、对应信任级别、来源 run/attempt/event IDs、
+清单/证据 hash、镜像和策略。原始消息保留。模型若提出执行，仍须经统一网关、当前策略、
+审批和预算。
 
 context.memory_selected 保存选择/跳过原因、来源 IDs/hash、候选截断与输入估算；
 context.view_built 的最终估算覆盖全部引用，derived_message_ids 区分未持久化的视图消息。

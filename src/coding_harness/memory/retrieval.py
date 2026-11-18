@@ -10,13 +10,13 @@ from pathlib import Path
 
 from coding_harness.config import MemoryConfig
 from coding_harness.contracts.memory import (
-    MemoryReference,
     MemorySelection,
     ProjectMemory,
+    ProjectReference,
     reference_for,
 )
 from coding_harness.contracts.types import RunStatus, content_hash
-from coding_harness.memory.sources import admit_command
+from coding_harness.memory.sources import admit_command, admit_structure
 from coding_harness.runtime.run_setup import validate_snapshot
 from coding_harness.state.sqlite import SQLiteStore
 
@@ -74,8 +74,8 @@ def select_memories(state_dir: Path, run_id: str, config: MemoryConfig) -> Memor
             (project_id, config.max_candidates + 1),
         ).fetchall()
         skipped: Counter[str] = Counter()
-        references: list[MemoryReference] = []
-        seen_commands: set[str] = set()
+        references: list[ProjectReference] = []
+        seen: set[tuple[str, str]] = set()
         for (raw,) in rows[: config.max_candidates]:
             try:
                 memory = ProjectMemory.model_validate_json(raw)
@@ -97,7 +97,9 @@ def select_memories(state_dir: Path, run_id: str, config: MemoryConfig) -> Memor
                 ):
                     skipped["EXECUTION_SCOPE_MISMATCH"] += 1
                     continue
-                observed = admit_command(
+                structure = memory.kind == "observed_project_structure"
+                admit = admit_structure if structure else admit_command
+                observed = admit(
                     store, state_dir, project_id, memory.source_run_id, memory.source_attempt_id
                 )
                 if observed.model_dump(exclude=_OBSERVATIONS) != memory.model_dump(
@@ -105,9 +107,9 @@ def select_memories(state_dir: Path, run_id: str, config: MemoryConfig) -> Memor
                 ):
                     skipped["SOURCE_CHANGED"] += 1
                     continue
-                command_hash = content_hash(memory.content.model_dump_json())
-                if command_hash in seen_commands:
-                    skipped["DUPLICATE_COMMAND"] += 1
+                content_key = memory.kind, content_hash(memory.content.model_dump_json())
+                if content_key in seen:
+                    skipped["DUPLICATE_STRUCTURE" if structure else "DUPLICATE_COMMAND"] += 1
                     continue
                 reference = reference_for(memory)
                 if (
@@ -125,7 +127,7 @@ def select_memories(state_dir: Path, run_id: str, config: MemoryConfig) -> Memor
                     skipped["ENTRY_LIMIT"] += 1
                     continue
                 references.append(reference)
-                seen_commands.add(command_hash)
+                seen.add(content_key)
             except (OSError, ValueError, KeyError, RecursionError):
                 skipped["SOURCE_UNAVAILABLE"] += 1
         return MemorySelection(
