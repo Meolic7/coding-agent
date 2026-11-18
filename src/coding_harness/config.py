@@ -46,7 +46,7 @@ class OpenAIModelConfig(Contract):
 
 
 class ContextConfig(Contract):
-    strategy: Literal["none", "recent_only", "evidence_summary"]
+    strategy: Literal["none", "recent_only", "evidence_summary", "structured_summary"]
     max_input_tokens: int = Field(ge=128, le=2000000)
     keep_recent_rounds: int = Field(default=4, ge=1, le=1000)
     reserve_tool_result_tokens: int = Field(default=1024, ge=0, le=65536)
@@ -54,8 +54,11 @@ class ContextConfig(Contract):
 
     @model_validator(mode="after")
     def explicit_summary_budget(self) -> "ContextConfig":
-        if self.summary_max_input_tokens is not None and self.strategy != "evidence_summary":
-            raise ValueError("Summary budget requires the evidence_summary strategy")
+        if self.summary_max_input_tokens is not None and self.strategy not in {
+            "evidence_summary",
+            "structured_summary",
+        }:
+            raise ValueError("Summary budget requires a summary strategy")
         return self
 
 

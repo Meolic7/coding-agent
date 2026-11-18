@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from coding_harness.contracts.compaction import SUMMARY_PROMPT
 from coding_harness.contracts.errors import HarnessError
 from coding_harness.contracts.types import (
     ErrorInfo,
@@ -37,7 +38,17 @@ SYSTEM_PROMPT = (
 
 
 def request_body(request: ModelRequest, settings: ResolvedModel) -> bytes:
-    messages: list[dict[str, object]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+    summary = request.purpose == "context_summary"
+    if summary and (
+        request.tools
+        or len(request.messages) != 1
+        or request.messages[0].role != "user"
+        or request.messages[0].tool_calls
+    ):
+        raise wire_error("MODEL_SUMMARY_ENVELOPE_INVALID")
+    messages: list[dict[str, object]] = [
+        {"role": "system", "content": SUMMARY_PROMPT if summary else SYSTEM_PROMPT}
+    ]
     seen: set[str] = set()
     pending: set[str] = set()
     for message in request.messages:

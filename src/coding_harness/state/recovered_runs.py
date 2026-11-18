@@ -4,6 +4,7 @@ import json
 import re
 from dataclasses import dataclass
 
+from coding_harness.contracts.compaction import StructuredCompactionRecord
 from coding_harness.contracts.errors import ExecutionUncertain, HarnessError
 from coding_harness.contracts.history import history_hash, partition_history
 from coding_harness.contracts.recovery import attempts_hash, observation_hash
@@ -342,11 +343,38 @@ class RecoveredRuns:
             ]
             usages = self.store.usages(run_id)
             requests = self.store.model_requests(run_id)
+            message_turns = {message.message_id: message.model_turn_id for message in assistants}
+            settled_turns: list[str | None] = []
+            summaries: dict[str, StructuredCompactionRecord] = {}
+            previous_summary: str | None = None
+            for event in events:
+                if event.kind == "model.completed":
+                    message_id = event.payload.get("message_id")
+                    settled_turns.append(
+                        message_turns.get(message_id) if isinstance(message_id, str) else None
+                    )
+                if event.kind != "context.compacted" or "model_turn_id" not in event.payload:
+                    continue
+                summary = StructuredCompactionRecord.model_validate(event.payload.get("record"))
+                source = messages[: summary.source_messages]
+                if (
+                    summary.run_id != run_id
+                    or summary.model_turn_id != event.payload["model_turn_id"]
+                    or summary.model_turn_id in summaries
+                    or summary.record_hash != event.payload.get("record_hash")
+                    or summary.previous_record_hash != previous_summary
+                    or len(source) != summary.source_messages
+                    or summary.history_hash != history_hash(source)
+                ):
+                    raise RecoveredRunRejected("RECOVERY_MODEL_HISTORY_UNSETTLED")
+                previous_summary = summary.record_hash
+                summaries[summary.model_turn_id] = summary
+                settled_turns.append(summary.model_turn_id)
             if (
                 not assistants
-                or len(assistants) != run.model_turns
+                or len(assistants) + len(summaries) != run.model_turns
                 or len(usages) != run.model_turns
-                or started != [message.model_turn_id for message in assistants]
+                or started != settled_turns
                 or completed != [(m.message_id, len(m.tool_calls)) for m in assistants]
             ):
                 raise RecoveredRunRejected("RECOVERY_MODEL_HISTORY_UNSETTLED")
@@ -366,16 +394,25 @@ class RecoveredRuns:
             if set(report.blockers) - allowed_blockers:
                 raise RecoveredRunRejected("RECOVERY_WORKSPACE_OBSERVATION_INCOMPLETE")
             if self.model_profile is None:
-                if requests:
+                if requests or summaries:
                     raise RecoveredRunRejected("RECOVERY_MODEL_HISTORY_UNSETTLED")
             elif len(requests) != run.model_turns or any(
                 request.run_id != run_id
-                or request.model_turn_id != message.model_turn_id
+                or request.model_turn_id != turn_id
                 or request.status != "SETTLED"
                 or request.error_code is not None
                 or request.reservation.profile != self.model_profile
                 or request.usage != usage
-                for request, message, usage in zip(requests, assistants, usages, strict=True)
+                or (
+                    (linked := summaries.get(request.model_turn_id)) is not None
+                    and (
+                        linked.prompt_hash != request.reservation.prompt_hash
+                        or linked.profile_hash != self.model_profile.identity_hash
+                        or linked.model != self.model_profile.model
+                        or linked.usage != request.usage
+                    )
+                )
+                for request, turn_id, usage in zip(requests, settled_turns, usages, strict=True)
             ):
                 raise RecoveredRunRejected("RECOVERY_MODEL_HISTORY_UNSETTLED")
             next_profile = self.model_profile if final is None else None
@@ -429,6 +466,7 @@ class RecoveredRuns:
                         expected_observation,
                         frozen.export_hash if frozen else None,
                         export_attempts,
+                        *([list(summaries.values())[-1].record_hash] if summaries else []),
                     ]
                 )
             )

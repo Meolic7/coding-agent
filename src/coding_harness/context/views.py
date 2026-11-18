@@ -1,4 +1,4 @@
-"""Deterministic context baselines. Original facts remain in StateStore; no summarizer is called."""
+"""Bounded context views over the original message history."""
 
 import json
 from collections.abc import Callable
@@ -7,6 +7,7 @@ from typing import Protocol
 from coding_harness.config import ContextConfig
 from coding_harness.context.evidence import compact_evidence
 from coding_harness.context.groups import message_groups
+from coding_harness.context.structured import StructuredSummarizer
 from coding_harness.contracts.errors import HarnessError
 from coding_harness.contracts.interfaces import StateStore
 from coding_harness.contracts.types import ErrorInfo, Message, ToolDefinition, content_hash
@@ -33,9 +34,11 @@ class BoundedHistoryContext:
         context_window_tokens: int | None = None,
         max_output_tokens: int = 0,
         augmenter: ContextAugmenter | None = None,
+        summarizer: StructuredSummarizer | None = None,
     ) -> None:
         self.store, self.config = store, config
         self.augmenter = augmenter
+        self.summarizer = summarizer
         self.limit = config.max_input_tokens
         if context_window_tokens is not None:
             self.limit = min(
@@ -80,14 +83,9 @@ class BoundedHistoryContext:
                 ensure_ascii=True,
             )
         )
-        summarize = (
-            self.config.strategy == "evidence_summary" and self.estimate(original) > self.limit
-        )
-        if (
-            self.config.strategy == "none"
-            or self.config.strategy == "evidence_summary"
-            and not summarize
-        ):
+        compression = self.config.strategy in {"evidence_summary", "structured_summary"}
+        summarize = compression and self.estimate(original) > self.limit
+        if self.config.strategy == "none" or compression and not summarize:
             selected = original
         else:
             # All user constraints are protected, together with at least the latest complete round.
@@ -147,7 +145,20 @@ class BoundedHistoryContext:
                     message="Selected context cannot fit the configured input budget",
                 )
             )
-        if summarize:
+        if summarize and self.config.strategy == "structured_summary":
+            if self.summarizer is None:
+                raise HarnessError(
+                    ErrorInfo(
+                        code="CONTEXT_SUMMARY_MODEL_REQUIRED",
+                        layer="environment",
+                        message="Structured summary requires a budgeted model",
+                    )
+                )
+            selected = await self.summarizer.compact(
+                original, groups, selected, self.envelope_hash, self.estimate, self.limit
+            )
+            estimated = self.estimate(selected)
+        elif summarize:
             record, selected = compact_evidence(
                 original, selected, self.config, self.envelope_hash, self.estimate, self.limit
             )

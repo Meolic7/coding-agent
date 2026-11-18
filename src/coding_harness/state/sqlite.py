@@ -9,6 +9,7 @@ from datetime import date, datetime
 from decimal import Decimal, localcontext
 from pathlib import Path
 
+from coding_harness.contracts.compaction import StructuredCompactionRecord
 from coding_harness.contracts.errors import (
     ApprovalRejected,
     CancellationRequested,
@@ -544,8 +545,55 @@ class SQLiteStore:
                 },
             )
 
+    def record_structured_summary(
+        self, summary: StructuredCompactionRecord
+    ) -> StructuredCompactionRecord:
+        with self.transaction():
+            run = self.read_run(summary.run_id)
+            record = next(
+                (
+                    item
+                    for item in self.model_requests(run.run_id)
+                    if item.model_turn_id == summary.model_turn_id
+                ),
+                None,
+            )
+            if (
+                run.status != RunStatus.RUNNING
+                or record is None
+                or record.status != "RESERVED"
+                or record.reservation.prompt_hash != summary.prompt_hash
+                or record.reservation.profile.identity_hash != summary.profile_hash
+                or record.reservation.profile.model != summary.model
+            ):
+                raise ValueError("Structured compaction does not match its model reservation")
+            usage = self._settle_model(
+                run.run_id, summary.model_turn_id, summary.usage, completed=True
+            )
+            summary = summary.model_copy(update={"usage": usage})
+            self.db.execute(
+                "INSERT INTO usages(run_id, data) VALUES(?, ?)",
+                (run.run_id, usage.model_dump_json()),
+            )
+            self._save_run(run.model_copy(update={"model_turns": run.model_turns + 1}))
+            self._event(
+                run.run_id,
+                "context.compacted",
+                {
+                    "model_turn_id": summary.model_turn_id,
+                    "record_hash": summary.record_hash,
+                    "record": summary.model_dump(mode="json"),
+                },
+            )
+            return summary
+
     def start_model(
-        self, run_id: str, turn_id: str, reservation: ModelReservation | None = None
+        self,
+        run_id: str,
+        turn_id: str,
+        reservation: ModelReservation | None = None,
+        *,
+        reserve_follow_up: bool = False,
     ) -> None:
         with self.transaction():
             run = self.read_run(run_id)
@@ -553,6 +601,12 @@ class SQLiteStore:
                 raise ValueError("Inactive model controller")
             if run.cancel_requested:
                 raise CancellationRequested()
+            if reserve_follow_up and run.model_turns + 2 > run.budget.max_model_turns:
+                raise HarnessError(
+                    ErrorInfo(
+                        code="MODEL_TURN_BUDGET", layer="budget", message="Run budget exhausted"
+                    )
+                )
             if reservation is not None:
                 profile = reservation.profile
                 if profile.identity_hash != run.model_config_hash:
@@ -578,7 +632,11 @@ class SQLiteStore:
                     accounted_tokens=reservation.tokens,
                     accounted_cost_usd=cost,
                 )
-                self._check_model_budget(run, [*self.model_requests(run_id), record])
+                self._check_model_budget(
+                    run,
+                    [*self.model_requests(run_id), record],
+                    profile if reserve_follow_up else None,
+                )
                 self.db.execute(
                     "INSERT INTO model_requests VALUES(?, ?, ?)",
                     (turn_id, run_id, record.model_dump_json()),

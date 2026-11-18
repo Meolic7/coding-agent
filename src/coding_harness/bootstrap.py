@@ -7,6 +7,7 @@ from typing import Literal
 from coding_harness.config import Config
 from coding_harness.context.history import HistoryContext
 from coding_harness.context.memory import ProjectMemoryContext
+from coding_harness.context.structured import StructuredSummarizer
 from coding_harness.context.views import BoundedHistoryContext
 from coding_harness.contracts.checkpoint import (
     CheckpointRejected,
@@ -14,7 +15,7 @@ from coding_harness.contracts.checkpoint import (
     RecoveryCheckpoint,
 )
 from coding_harness.contracts.errors import HarnessError
-from coding_harness.contracts.interfaces import ContextManager, ModelBudget, ModelProvider, TextSink
+from coding_harness.contracts.interfaces import ContextManager, ModelProvider, TextSink
 from coding_harness.contracts.registry import TrialReference
 from coding_harness.contracts.types import (
     ErrorInfo,
@@ -126,6 +127,7 @@ def demo_turns(scenario: DemoScenario) -> list[list[ModelEvent]]:
 def build_demo(
     state_dir: Path, config: Config, scenario: DemoScenario, sink: TextSink, store: SQLiteStore
 ) -> tuple[Application, InMemoryRunner]:
+    _validate_scripted_context(config)
     model = ScriptedModel(demo_turns(scenario))
     runner = InMemoryRunner(
         {"calculator.py": ORIGINAL},
@@ -204,6 +206,11 @@ def validate_run_preflight(config: Config, report: DockerReport) -> None:
     create_plan(config.sandbox, report, new_id("run"), new_id("attempt"), ["true"])
     if config.policy.profile == "ask_writes" and report.workspace_fingerprint_version != "1":
         raise SandboxUnavailable("WORKSPACE_FINGERPRINT_REQUIRED")
+
+
+def _validate_scripted_context(config: Config) -> None:
+    if config.context is not None and config.context.strategy == "structured_summary":
+        raise ValueError("Structured summaries require a budgeted live model")
 
 
 def _initialize_agent(
@@ -307,6 +314,7 @@ def build_docker_run(
     on_created: Callable[[str], None] | None = None,
 ) -> tuple[Application, Run, DockerWorkspace]:
     # A second immutable plan validation protects non-CLI callers from bypassing preflight.
+    _validate_scripted_context(config)
     validate_run_preflight(config, report)
     run = _initialize_agent(
         store,
@@ -346,6 +354,7 @@ def build_checkpoint_run(
     *,
     on_created: Callable[[str], None],
 ) -> tuple[CheckpointRestart, Application, Run, DockerWorkspace]:
+    _validate_scripted_context(config)
     validate_run_preflight(config, report)
     if config.memory is not None:
         raise CheckpointRejected("CHECKPOINT_REQUIRES_FRESH_CONTEXT")
@@ -537,7 +546,7 @@ def _assemble_docker(
     artifacts: LocalArtifacts,
     *,
     client: DockerTransport | None = None,
-    model_budget: ModelBudget | None = None,
+    model_budget: ModelBudgetPlanner | None = None,
     context_window_tokens: int | None = None,
     max_output_tokens: int = 0,
     continuation: RunSetup | None = None,
@@ -565,6 +574,11 @@ def _assemble_docker(
             context_window_tokens=context_window_tokens,
             max_output_tokens=max_output_tokens,
             state_dir=state_dir,
+            summarizer=StructuredSummarizer(store, config.context, model, model_budget)
+            if config.context is not None
+            and config.context.strategy == "structured_summary"
+            and model_budget is not None
+            else None,
         ),
         gateway,
         store,
@@ -716,6 +730,7 @@ def _build_context(
     context_window_tokens: int | None = None,
     max_output_tokens: int = 0,
     state_dir: Path | None = None,
+    summarizer: StructuredSummarizer | None = None,
 ) -> ContextManager:
     if config.context is None:
         return HistoryContext(store)
@@ -731,6 +746,7 @@ def _build_context(
         augmenter=ProjectMemoryContext(store, state_dir, config.memory)
         if config.memory is not None and state_dir is not None
         else None,
+        summarizer=summarizer,
     )
 
 

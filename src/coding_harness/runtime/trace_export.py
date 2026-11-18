@@ -192,9 +192,16 @@ def _model_span(
     turn_id: str, events: list[Event], ledger: ModelRequestRecord | None, provider: str
 ) -> Span:
     terminal = next(
-        (e for e in reversed(events) if e.kind in {"model.completed", "model.failed"}), None
+        (
+            e
+            for e in reversed(events)
+            if e.kind in {"model.completed", "model.failed", "context.compacted"}
+        ),
+        None,
     )
     fields: Attributes = {"harness.model.turn_id": turn_id, "gen_ai.provider.name": provider}
+    if turn_id.startswith("summary_"):
+        fields["harness.model.purpose"] = "context_summary"
     usage = (
         Usage.model_validate(terminal.payload["usage"])
         if terminal and "usage" in terminal.payload
@@ -280,7 +287,7 @@ def _operation_spans(
             if event.kind == "model.completed":
                 message_id = event.payload.get("message_id")
                 turn = message_turns.get(message_id) if isinstance(message_id, str) else None
-            if (identifier := _match(turn, r"turn_[a-f0-9]{32}")) is not None:
+            if (identifier := _match(turn, r"(?:turn|summary)_[a-f0-9]{32}")) is not None:
                 model_events[identifier].append(event)
         elif event.kind in _TOOL_EVENTS:
             if (
@@ -300,6 +307,10 @@ def _operation_spans(
             prepared_workspace = event
         elif event.kind == "context.compacted":
             compacted.append(event)
+            if (
+                identifier := _match(event.payload.get("model_turn_id"), r"summary_[a-f0-9]{32}")
+            ) is not None:
+                model_events[identifier].append(event)
         previous = event
 
     by_turn = {entry.model_turn_id: entry for entry in ledger}

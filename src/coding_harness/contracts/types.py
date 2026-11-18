@@ -360,6 +360,7 @@ class ModelRequest(Contract):
     model_turn_id: str
     messages: list[Message]
     tools: list[ToolDefinition]
+    purpose: Literal["agent", "context_summary"] = "agent"
 
 
 class TextDelta(Contract):

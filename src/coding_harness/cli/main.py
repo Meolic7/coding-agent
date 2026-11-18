@@ -2406,6 +2406,16 @@ def run(
     if not task.strip():
         output({"status": "INVALID_INPUT", "error_code": "TASK_REQUIRED"}, as_json=as_json)
         raise typer.Exit(2)
+    if (
+        config.context is not None
+        and config.context.strategy == "structured_summary"
+        and (script is not None or config.model is None)
+    ):
+        output(
+            {"status": "INVALID_INPUT", "error_code": "CONTEXT_SUMMARY_MODEL_REQUIRED"},
+            as_json=as_json,
+        )
+        raise typer.Exit(2)
     try:
         reference = trial_reference(registered_plan, trial_id)
     except ValueError:
