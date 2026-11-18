@@ -3,9 +3,14 @@
 import os
 import re
 import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Self
 
 from coding_harness.evaluation.files import EvaluationDirectory
+from coding_harness.runtime.windows_files import WindowsFiles, WindowsReadUnsupported
 from coding_harness.runtime.workspaces import WorkspaceError
 
 _EXPORT_ENTRIES = ("candidate.tar", "changes")
@@ -17,76 +22,128 @@ def _attempt_path(root: Path, attempt_id: str) -> Path:
     return root / "recovery-exports" / attempt_id
 
 
-def _export_entry(parent: int, name: str) -> bool:
-    try:
-        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
-    except FileNotFoundError:
-        return False
-    if name == "changes":
-        valid = stat.S_ISDIR(info.st_mode)
-    else:
-        valid = stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-    if not valid:
-        raise WorkspaceError("EXPORT_RECOVERY_ARTIFACT_TYPE_MISMATCH")
-    return True
+@dataclass(frozen=True)
+class _ExportDirectory:
+    handle: int
+    windows: WindowsFiles | None = None
+
+    @contextmanager
+    def directory(
+        self, name: str, *, create: bool = False, exist_ok: bool = False
+    ) -> Iterator[Self]:
+        if self.windows is not None:
+            with self.windows.directory(
+                self.handle, name, create=create, exist_ok=exist_ok
+            ) as child:
+                yield type(self)(child, self.windows)
+            return
+        if create:
+            try:
+                os.mkdir(name, 0o700, dir_fd=self.handle)
+            except FileExistsError:
+                if not exist_ok:
+                    raise
+        child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=self.handle)
+        try:
+            yield type(self)(child)
+        finally:
+            os.close(child)
+
+    def has_entry(self, name: str) -> bool:
+        if self.windows is not None:
+            return self.windows.entry_exists(self.handle, name, directory=name == "changes")
+        try:
+            info = os.stat(name, dir_fd=self.handle, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        if name == "changes":
+            valid = stat.S_ISDIR(info.st_mode)
+        else:
+            valid = stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+        if not valid:
+            raise WorkspaceError("EXPORT_RECOVERY_ARTIFACT_TYPE_MISMATCH")
+        return True
+
+    def move_changes_to(self, destination: Self) -> None:
+        try:
+            if self.windows is not None:
+                self.windows.move_directory(self.handle, destination.handle, "changes")
+            else:
+                os.rename(
+                    "changes", "changes", src_dir_fd=self.handle, dst_dir_fd=destination.handle
+                )
+        except FileExistsError:
+            raise WorkspaceError("EXPORT_RECOVERY_ARTIFACT_CONFLICT") from None
+
+    def sync(self) -> None:
+        if self.windows is None:
+            os.fsync(self.handle)
 
 
-def _write_descriptor(directory: EvaluationDirectory) -> int:
-    if directory.descriptor is None:
-        raise WorkspaceError("EXPORT_RECOVERY_SECURE_WRITE_UNSUPPORTED")
-    return directory.descriptor
+@contextmanager
+def _open_export_directory(root: Path) -> Iterator[_ExportDirectory]:
+    if os.name == "nt":
+        try:
+            windows = WindowsFiles()
+            with windows.project(root) as (_, handle):
+                yield _ExportDirectory(handle, windows)
+        except WindowsReadUnsupported:
+            raise WorkspaceError("EXPORT_RECOVERY_SECURE_WRITE_UNSUPPORTED") from None
+        return
+    with EvaluationDirectory(root) as directory:
+        if directory.descriptor is None:
+            raise WorkspaceError("EXPORT_RECOVERY_SECURE_WRITE_UNSUPPORTED")
+        yield _ExportDirectory(directory.descriptor)
 
 
 def prepare_export(root: Path, attempt_id: str) -> Path:
     path = _attempt_path(root, attempt_id)
-    with EvaluationDirectory(root) as run:
-        run_fd = _write_descriptor(run)
-        try:
-            os.mkdir(path.parent.name, 0o700, dir_fd=run_fd)
-        except FileExistsError:
-            pass
-        with EvaluationDirectory(path.parent) as archive:
-            archive_fd = _write_descriptor(archive)
-            os.mkdir(path.name, 0o700, dir_fd=archive_fd)
-            os.fsync(archive_fd)
-        os.fsync(run_fd)
+    with (
+        _open_export_directory(root) as run,
+        run.directory(path.parent.name, create=True, exist_ok=True) as archive,
+    ):
+        with archive.directory(path.name, create=True):
+            archive.sync()
+        run.sync()
     return path
 
 
 def publish_export(root: Path, attempt: Path) -> None:
-    with EvaluationDirectory(root) as run, EvaluationDirectory(attempt) as stage:
-        run_fd, stage_fd = _write_descriptor(run), _write_descriptor(stage)
-        if _export_entry(run_fd, "changes") or not _export_entry(stage_fd, "changes"):
+    path = _attempt_path(root, attempt.name)
+    if attempt != path:
+        raise WorkspaceError("EXPORT_RECOVERY_ATTEMPT_INVALID")
+    with (
+        _open_export_directory(root) as run,
+        run.directory(path.parent.name) as archive,
+        archive.directory(path.name) as stage,
+    ):
+        if run.has_entry("changes") or not stage.has_entry("changes"):
             raise WorkspaceError("EXPORT_RECOVERY_ARTIFACT_CONFLICT")
-        os.rename("changes", "changes", src_dir_fd=stage_fd, dst_dir_fd=run_fd)
-        os.fsync(stage_fd)
-        os.fsync(run_fd)
+        stage.move_changes_to(run)
+        stage.sync()
+        run.sync()
 
 
 def preserve_export(root: Path, attempt_id: str) -> tuple[str, ...]:
     """Leave old staging intact, returning unpublished output to its attempt if needed."""
     path = _attempt_path(root, attempt_id)
-    with EvaluationDirectory(root) as run:
-        run_fd = _write_descriptor(run)
-        published = _export_entry(run_fd, "changes")
-        if _export_entry(run_fd, "candidate.tar"):
+    with _open_export_directory(root) as run:
+        published = run.has_entry("changes")
+        if run.has_entry("candidate.tar"):
             raise WorkspaceError("EXPORT_RECOVERY_ARTIFACT_CONFLICT")
         try:
-            with EvaluationDirectory(path) as previous:
-                previous_fd = _write_descriptor(previous)
-                kept = [name for name in _EXPORT_ENTRIES if _export_entry(previous_fd, name)]
+            with (
+                run.directory(path.parent.name) as archive,
+                archive.directory(path.name) as previous,
+            ):
+                kept = [name for name in _EXPORT_ENTRIES if previous.has_entry(name)]
                 if published:
                     if "changes" in kept or "candidate.tar" not in kept:
                         raise WorkspaceError("EXPORT_RECOVERY_ARTIFACT_CONFLICT")
-                    os.rename(
-                        "changes",
-                        "changes",
-                        src_dir_fd=run_fd,
-                        dst_dir_fd=previous_fd,
-                    )
+                    run.move_changes_to(previous)
                     kept.append("changes")
-                os.fsync(previous_fd)
-                os.fsync(run_fd)
+                previous.sync()
+                run.sync()
                 return tuple(kept)
         except FileNotFoundError:
             if published:

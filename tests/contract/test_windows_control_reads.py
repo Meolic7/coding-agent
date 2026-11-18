@@ -3,6 +3,7 @@
 import asyncio
 import os
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from test_cli_diff import fixture_export, invoke
@@ -142,6 +143,7 @@ def test_posix_writers_never_use_cwd_when_only_reader_is_available(tmp_path, mon
 
     monkeypatch.setattr(result_capture, "EvaluationDirectory", ReadOnlyDirectory)
     monkeypatch.setattr(export_recovery, "EvaluationDirectory", ReadOnlyDirectory)
+    monkeypatch.setattr(export_recovery, "os", SimpleNamespace(name="posix"))
     capture = result_capture.DockerResultCapture(tmp_path / "control")
     assert capture.save(receipt) is False
     capture.discard(identity)
@@ -149,7 +151,10 @@ def test_posix_writers_never_use_cwd_when_only_reader_is_available(tmp_path, mon
     calls = (
         (export_recovery.prepare_export, identity.attempt_id),
         (export_recovery.preserve_export, identity.attempt_id),
-        (export_recovery.publish_export, tmp_path / "attempt"),
+        (
+            export_recovery.publish_export,
+            tmp_path / "control" / "recovery-exports" / identity.attempt_id,
+        ),
     )
     for operation, value in calls:
         with pytest.raises(WorkspaceError, match="EXPORT_RECOVERY_SECURE_WRITE_UNSUPPORTED"):

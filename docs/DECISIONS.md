@@ -818,3 +818,15 @@ Windows 通过已打开目录的句柄独占创建随机临时名称，单次最
 
 凭据清理限定在原执行尝试名称，通过禁止共享的句柄核对同卷、普通文件和单链接。POSIX 继续使用
 目录描述符、独占创建和原凭据刷盘规则。冻结导出发布和审批后的宿主回写仍需要独立的写入能力检查。
+
+## 冻结导出发布与保留都绑定原尝试目录
+
+发布只接受当前运行下 `recovery-exports/ATTEMPT_ID` 的准确位置。发布、归回和再次读取保留证据
+都通过已打开的运行、归档和尝试目录。Windows 每个目录用原生相对句柄打开，拒绝重解析点、
+跨卷和类型不符的条目。重命名时独占打开源 `changes`，通过目标父目录句柄发布，禁止替换已存在
+的名称。重命名缓冲区遵循 `sizeof(FILE_RENAME_INFORMATION) + FileNameLength` 的要求，控制文件
+的同目录写入也共用这一规则。[Windows 重命名结构](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)
+
+发布后的控制器中断仍按原审计意图处理，只有原尝试保留独立归档且没有重复变更时才可归回。
+归回和重试继续沿用原尝试身份，报告及 SQLite 提交顺序不变。POSIX 保留目录刷盘，Windows
+验证以原生重命名结果、冻结文件核验及审计为准。完整运行与宿主回写保持各自的能力检查。

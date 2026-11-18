@@ -69,6 +69,7 @@ def test_control_publication_flushes_and_renames_only_its_staging_handle(failure
         raw = target.encode("utf-16-le")
         offset = windows_files._RenameInformation.name.offset
         assert info.flags == 0 and info.root_directory is None and info.name_length == len(raw)
+        assert length >= ctypes.sizeof(windows_files._RenameInformation) + len(raw)
         assert bytes(buffer)[offset : offset + len(raw)] == raw
         work.append("rename")
         return -1073741771 if failure == "target_exists" else 0  # STATUS_OBJECT_NAME_COLLISION

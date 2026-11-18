@@ -29,6 +29,7 @@ _BACKUP_SEMANTICS = 0x02000000
 _WIN32_OPEN_REPARSE_POINT = 0x00200000
 _OPEN = 1
 _CREATE = 2
+_OPEN_IF = 3
 _DIRECTORY_FILE = 1
 _NON_DIRECTORY_FILE = 0x40
 _SYNCHRONOUS_IO = 0x20
@@ -374,18 +375,53 @@ class WindowsFiles:
         with self._relative_handle(parent, name, access, share, _OPEN, options) as handle:
             yield handle
 
-    def _regular_child(self, parent: int, handle: int) -> None:
+    def _checked_child(self, parent: int, handle: int, *, directory: bool) -> None:
         root = self.version(parent)
         node = self.version(handle)
         if (
             root.unsafe
             or not root.directory
             or node.unsafe
-            or node.directory
+            or node.directory != directory
             or node.volume != root.volume
-            or node.links != 1
+            or (not directory and node.links != 1)
         ):
             raise OSError("WINDOWS_CONTROL_FILE_TYPE_INVALID")
+
+    @contextmanager
+    def directory(
+        self, parent: int, name: str, *, create: bool = False, exist_ok: bool = False
+    ) -> Iterator[int]:
+        disposition = _OPEN_IF if create and exist_ok else _CREATE if create else _OPEN
+        with self._relative_handle(
+            parent,
+            name,
+            1 | _TRAVERSE | _READ_ATTRIBUTES | _SYNCHRONIZE,
+            _SHARE_READ | _SHARE_WRITE,
+            disposition,
+            _DIRECTORY_FILE,
+        ) as handle:
+            self._checked_child(parent, handle, directory=True)
+            yield handle
+
+    def entry_exists(self, parent: int, name: str, *, directory: bool) -> bool:
+        try:
+            with self.child(parent, name, directory=None) as child:
+                self._checked_child(parent, child, directory=directory)
+                return True
+        except FileNotFoundError:
+            return False
+
+    def move_directory(self, source: int, destination: int, name: str) -> None:
+        """Move an exclusive directory handle to an anchored free name on the same volume."""
+        target = self.version(destination)
+        if target.unsafe or not target.directory or self.version(source).volume != target.volume:
+            raise OSError("WINDOWS_CONTROL_FILE_TYPE_INVALID")
+        with self._relative_handle(
+            source, name, _READ_ATTRIBUTES | _SYNCHRONIZE | _DELETE, 0, _OPEN, _DIRECTORY_FILE
+        ) as handle:
+            self._checked_child(source, handle, directory=True)
+            self._rename_new(handle, name, destination=destination)
 
     def write_new(self, parent: int, name: str, data: bytes) -> None:
         """Publish flushed bytes as a new sibling of an exclusively held staging file."""
@@ -400,7 +436,7 @@ class WindowsFiles:
             _NON_DIRECTORY_FILE,
         ) as handle:
             try:
-                self._regular_child(parent, handle)
+                self._checked_child(parent, handle, directory=False)
                 offset = 0
                 while offset < len(data):
                     chunk = data[offset : offset + 65536]
@@ -412,7 +448,7 @@ class WindowsFiles:
                     offset += count.value
                 if not self.flush_file(handle):
                     raise OSError("WINDOWS_CONTROL_FILE_FLUSH_FAILED")
-                self._rename_sibling(handle, name)
+                self._rename_new(handle, name)
             except BaseException:
                 try:
                     self._mark_delete(handle)
@@ -421,14 +457,13 @@ class WindowsFiles:
                     pass
                 raise
 
-    def _rename_sibling(self, handle: int, name: str) -> None:
+    def _rename_new(self, handle: int, name: str, *, destination: int | None = None) -> None:
         raw = name.encode("utf-16-le")
         offset = _RenameInformation.name.offset
-        buffer = ctypes.create_string_buffer(
-            max(ctypes.sizeof(_RenameInformation), offset + len(raw) + 2)
-        )
+        buffer = ctypes.create_string_buffer(ctypes.sizeof(_RenameInformation) + len(raw))
         info = _RenameInformation.from_buffer(buffer)
-        # Zero ReplaceIfExists and RootDirectory keep the rename exclusive and in this directory.
+        # Zero ReplaceIfExists keeps the destination exclusive. A null root keeps the same parent.
+        info.root_directory = destination
         info.name_length = len(raw)
         ctypes.memmove(ctypes.addressof(buffer) + offset, raw, len(raw))
         code = self.set_information(
@@ -447,7 +482,7 @@ class WindowsFiles:
         with self._relative_handle(
             parent, name, _READ_ATTRIBUTES | _SYNCHRONIZE | _DELETE, 0, _OPEN, _NON_DIRECTORY_FILE
         ) as handle:
-            self._regular_child(parent, handle)
+            self._checked_child(parent, handle, directory=False)
             self._mark_delete(handle)
 
     def _information(self, handle: int, kind: int, layout: struct.Struct) -> tuple[object, ...]:
