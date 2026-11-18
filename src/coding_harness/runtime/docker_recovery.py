@@ -20,6 +20,7 @@ from coding_harness.runtime.docker_runner import _INSPECT
 
 _ATTEMPT = re.compile(r"attempt_[a-f0-9]{32}")
 _ID = re.compile(r"[a-f0-9]{64}")
+VOLUME_ATTEMPT_LABEL = "com.coding-harness.volume-attempt"
 
 
 class ObservationUnavailable(Exception):
@@ -108,7 +109,13 @@ class DockerReconciler:
             raise ObservationUnavailable from exc
 
     async def _observe(
-        self, run_id: str, attempt_id: str, expected: ExecutionIdentity | None, persisted: bool
+        self,
+        run_id: str,
+        attempt_id: str,
+        expected: ExecutionIdentity | None,
+        persisted: bool,
+        *,
+        stop_running: bool,
     ) -> RecoveryObservation:
         identity = None
         try:
@@ -121,8 +128,12 @@ class DockerReconciler:
                     result_persisted=persisted,
                 )
             identity, state = found
+            if not stop_running and expected is None:
+                raise OwnershipMismatch
             stopped_here = False
             if state["Running"] or state["Paused"]:
+                if not stop_running:
+                    raise ObservationUnavailable
                 stopped_here = True
                 await self._call(["stop", "--time", "2", identity.execution_id], limit=4096)
                 found = await self._inspect(run_id, attempt_id, identity)
@@ -166,7 +177,7 @@ class DockerReconciler:
                 result_persisted=persisted,
             )
 
-    async def _workspace(self, run_id: str) -> str:
+    async def workspace_presence(self, run_id: str) -> str:
         name = f"harness-{run_id}"
         try:
             listed = await self._call(
@@ -202,14 +213,10 @@ class DockerReconciler:
         except (ObservationUnavailable, ValueError, KeyError, TypeError, AttributeError):
             return "UNAVAILABLE"
 
-    async def workspace_inventory(
-        self,
-        report: RecoveryReport,
-        previous_helpers: set[str],
-        helper: ExecutionIdentity | None = None,
-    ) -> WorkspaceInventory:
-        """Confirm the owned local volume and every currently attached container are settled."""
-        run_id = report.run_id
+    async def volume_inventory(
+        self, run_id: str
+    ) -> tuple[tuple[str, str, dict[str, str]], list[str]]:
+        """Read an owned local volume's identity and all its mounts, including foreign ones."""
         name = f"harness-{run_id}"
         output = await self._call(["volume", "inspect", "--format", "{{json .}}", name], limit=8192)
         listed = await self._call(
@@ -239,7 +246,17 @@ class DockerReconciler:
                 raise ObservationUnavailable
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise ObservationUnavailable from exc
+        return (name, created_at, labels), ids
 
+    async def workspace_inventory(
+        self,
+        report: RecoveryReport,
+        previous_helpers: set[str],
+        helper: ExecutionIdentity | None = None,
+    ) -> WorkspaceInventory:
+        """Confirm the owned local volume and every currently attached container are settled."""
+        run_id = report.run_id
+        volume, ids = await self.volume_inventory(run_id)
         known = {
             observation.identity.execution_id: observation
             for observation in report.observations
@@ -286,7 +303,6 @@ class DockerReconciler:
             ):
                 raise ObservationUnavailable
             states.append((container, state))
-        volume = [name, created_at, labels]
         return WorkspaceInventory(
             volume_hash=content_hash(json.dumps(volume, sort_keys=True)),
             inventory_hash=content_hash(json.dumps([*volume, states], sort_keys=True)),
@@ -295,6 +311,30 @@ class DockerReconciler:
 
     async def reconcile(
         self, run: Run, attempts: list[ToolAttempt], events: list[Event]
+    ) -> RecoveryReport:
+        return await self._reconcile(run, attempts, events, stop_running=True)
+
+    async def inspect_stopped(
+        self, run: Run, attempts: list[ToolAttempt], events: list[Event]
+    ) -> RecoveryReport:
+        return await self._reconcile(run, attempts, events, stop_running=False)
+
+    async def confirm_stopped(self, identity: ExecutionIdentity) -> bool:
+        """Confirm the recorded container is stopped or absent, without changing Docker state."""
+        observed = await self._observe(
+            identity.run_id, identity.attempt_id, identity, False, stop_running=False
+        )
+        if observed.state not in {"STOPPED", "ABSENT"}:
+            raise ObservationUnavailable
+        return observed.state == "STOPPED"
+
+    async def _reconcile(
+        self,
+        run: Run,
+        attempts: list[ToolAttempt],
+        events: list[Event],
+        *,
+        stop_running: bool,
     ) -> RecoveryReport:
         if re.fullmatch(r"run_[a-f0-9]{32}", run.run_id) is None:
             raise ValueError("Invalid recovery run")
@@ -334,10 +374,12 @@ class DockerReconciler:
                         identity = ExecutionIdentity.model_validate(event.payload)
                         if identity.run_id != run.run_id or identity.backend != "docker":
                             raise ValueError("Foreign helper")
-                        records.setdefault(attempt_id, (identity, False))
                         # Replace an earlier intent's missing identity.
-                        if records[attempt_id][0] is None:
-                            records[attempt_id] = (identity, False)
+                        expected, persisted = records.get(attempt_id, (None, False))
+                        if expected is None:
+                            records[attempt_id] = (identity, persisted)
+                        elif expected != identity:
+                            blockers.append("CONFLICTING_RESOURCE_RECORD")
                     except ValueError:
                         blockers.append("INVALID_HELPER_RECORD")
                 else:
@@ -346,15 +388,22 @@ class DockerReconciler:
             blockers.append("RECOVERY_RESOURCE_LIMIT")
         observations = []
         for attempt_id, (expected, persisted) in list(records.items())[:512]:
-            observations.append(await self._observe(run.run_id, attempt_id, expected, persisted))
+            observations.append(
+                await self._observe(
+                    run.run_id, attempt_id, expected, persisted, stop_running=stop_running
+                )
+            )
         try:
             inventory = await self._call(
                 [
                     "ps",
                     "--all",
                     "--no-trunc",
-                    "--filter",
-                    "label=com.coding-harness.managed=true",
+                    *(
+                        ["--filter", "label=com.coding-harness.managed=true"]
+                        if stop_running
+                        else []
+                    ),
                     "--filter",
                     f"label=com.coding-harness.run={run.run_id}",
                     "--format",
@@ -365,7 +414,11 @@ class DockerReconciler:
             if inventory.returncode or inventory.truncated:
                 raise ObservationUnavailable
             ids = inventory.stdout.decode("ascii").split()
-            if any(_ID.fullmatch(value) is None for value in ids):
+            if (
+                len(ids) > 512
+                or len(ids) != len(set(ids))
+                or any(_ID.fullmatch(value) is None for value in ids)
+            ):
                 raise ObservationUnavailable
             observed_ids = {
                 item.identity.execution_id for item in observations if item.identity is not None
@@ -374,7 +427,7 @@ class DockerReconciler:
                 blockers.append("UNRECORDED_EXECUTION_RESOURCE")
         except (ObservationUnavailable, UnicodeError):
             blockers.append("RUN_INVENTORY_UNAVAILABLE")
-        workspace = await self._workspace(run.run_id)
+        workspace = await self.workspace_presence(run.run_id)
         if workspace != "AVAILABLE":
             blockers.append(f"WORKSPACE_{workspace}")
         if any(item.state in {"UNAVAILABLE", "UNTRUSTED"} for item in observations):

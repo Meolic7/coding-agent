@@ -54,7 +54,7 @@ uv run harness --state-dir /tmp/harness-f01-state run \
 退出码：0 完成、2 参数错误、4 环境受阻、5 预算停止、6 待协调/需恢复、
 7 模型/协议或任务准备失败、130 已确认取消。
 
-`resume` 已开放保守协调入口，支持 abandon、cancel 与审批记录查询/决定；cleanup 尚未开放。
+`resume` 提供保守协调入口，`cleanup --run` 可清理已结束运行的 Docker 资源。
 POSIX 上可显式运行 `review-apply RUN_ID --project /ORIGINAL/PROJECT --json`，只核对冻结改动
 与当前文件并报告冲突，不授予写入权限，见 [APPLY](docs/APPLY.md)。
 `prepare-apply` 可保存独立方案和待审批请求，`inspect-apply` 查询其记录；批准后仍显示
@@ -139,6 +139,13 @@ uv run harness --state-dir PATH status RUN_ID --json
 取消先落库。控制器活动时，cancel 返回 CANCEL_PENDING（退出 6），控制器通过独立异步
 监测停止调度、协调已发出的创建/启动请求，并核对执行停止。只有确认后才记录 CANCELLED，
 运行进程退出 130；再次 cancel 已确认的任务也返回 130。任务卷和已有证据保留，cleanup 状态另记。
+
+```sh
+uv run harness --state-dir PATH cleanup --run RUN_ID --json
+```
+
+清理只处理所选运行已核实归属的停止容器和任务卷。保留原项目、变更产物和 SQLite 审计。
+[取消与清理说明](docs/CANCELLATION.md)
 
 新控制器接管旧运行时，无法确认旧 RPC 结果便保留 RECOVERY_REQUIRED；不会仅凭客户端退出
 或一次停止观察宣布取消。尚未开始且没有执行记录的任务可直接取消，不启动 Docker。

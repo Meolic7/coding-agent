@@ -166,9 +166,9 @@ class Run(Contract):
     execution_mode: Literal["simulated", "docker"]
     purpose: Literal["agent", "grader"] = "agent"
     cancel_requested: bool = False
-    cleanup_status: Literal["NOT_RECORDED", "NOT_REQUIRED", "WORKSPACE_RETAINED", "INCOMPLETE"] = (
-        "NOT_RECORDED"
-    )
+    cleanup_status: Literal[
+        "NOT_RECORDED", "NOT_REQUIRED", "WORKSPACE_RETAINED", "INCOMPLETE", "CLEANED"
+    ] = "NOT_RECORDED"
     policy_revision: str = "m0-workspace-v1"
     model_config_hash: str
     budget: Budget

@@ -1417,6 +1417,24 @@ class SQLiteStore:
             self._event(run_id, "run.cancel_requested")
             return requested
 
+    def record_cleanup(self, expected: Run, evidence: dict[str, object]) -> None:
+        with self.transaction():
+            current = self.read_run(expected.run_id)
+            if (
+                current != expected
+                or current.execution_mode != "docker"
+                or current.status
+                not in {
+                    RunStatus.COMPLETED,
+                    RunStatus.FAILED,
+                    RunStatus.BUDGET_EXCEEDED,
+                    RunStatus.CANCELLED,
+                }
+            ):
+                raise ValueError("Run changed before cleanup completion")
+            self._save_run(current.model_copy(update={"cleanup_status": "CLEANED"}))
+            self._event(current.run_id, "workspace.cleaned", evidence)
+
     def _cancel_approval_tail(self, run: Run) -> None:
         checkpoint = run.approval_checkpoint
         if checkpoint is None or history_hash(self.messages(run.run_id)) != checkpoint.history_hash:

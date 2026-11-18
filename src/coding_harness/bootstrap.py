@@ -39,6 +39,7 @@ from coding_harness.models.scripted import ScriptedModel
 from coding_harness.models.scripts import ScriptDefinition
 from coding_harness.policy.workspace import WorkspacePolicy
 from coding_harness.runtime.docker_approvals import DockerApprovalBinder
+from coding_harness.runtime.docker_cleanup import CleanupReceipt, cleanup_docker_run
 from coding_harness.runtime.docker_client import DockerCLI, DockerTransport
 from coding_harness.runtime.docker_plan import SandboxUnavailable, create_plan
 from coding_harness.runtime.docker_recovery import DockerReconciler
@@ -748,3 +749,7 @@ def build_cancellation(state_dir: Path, store: SQLiteStore) -> CancellationCoord
         DockerReconciler(DockerCLI()),
         lambda run_id: run_lock(state_dir / "locks", run_id),
     )
+
+
+async def cleanup_run(state_dir: Path, store: SQLiteStore, run_id: str) -> CleanupReceipt:
+    return await cleanup_docker_run(state_dir, store, DockerCLI(), run_id)

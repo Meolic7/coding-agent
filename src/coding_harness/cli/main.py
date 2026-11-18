@@ -39,6 +39,7 @@ from coding_harness.bootstrap import (
     build_live_run,
     build_recovered_continuation,
     build_recovery,
+    cleanup_run,
     prepare_live_model,
     validate_run_preflight,
 )
@@ -84,6 +85,7 @@ from coding_harness.memory.sources import MemoryRejected
 from coding_harness.models.scripts import load_script
 from coding_harness.policy.approvals import ApprovalService
 from coding_harness.runtime.checkpoints import inspect_checkpoint
+from coding_harness.runtime.docker_cleanup import CleanupBlocked
 from coding_harness.runtime.docker_plan import SandboxUnavailable
 from coding_harness.runtime.doctor import DockerReport, doctor
 from coding_harness.runtime.recovered_export import finish_recovered_export
@@ -1039,6 +1041,46 @@ def cancel(
     finally:
         if store is not None:
             store.close()
+
+
+@app.command()
+def cleanup(
+    ctx: typer.Context,
+    run_id: Annotated[str, typer.Option("--run", help="Exact run ID to clean up.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Remove stopped Docker resources for one settled run, keeping its local evidence."""
+    settings = options(ctx)
+    database = settings.state_dir / "state.sqlite3"
+    try:
+        if re.fullmatch(r"run_[a-f0-9]{32}", run_id) is None:
+            raise CleanupBlocked("RUN_ID_INVALID")
+        if not database.is_file():
+            raise KeyError(run_id)
+        with closing(SQLiteStore(database)) as store:
+            receipt = asyncio.run(cleanup_run(settings.state_dir, store, run_id))
+        output(receipt.model_dump(mode="json"), as_json=as_json)
+    except KeyError:
+        output({"status": "INVALID_INPUT", "error_code": "RUN_NOT_FOUND"}, as_json=as_json)
+        raise typer.Exit(2) from None
+    except CleanupBlocked as exc:
+        code = str(exc)
+        invalid = code in {"RUN_ID_INVALID", "CLEANUP_NOT_DOCKER"}
+        output(
+            {"status": "INVALID_INPUT" if invalid else "CLEANUP_BLOCKED", "error_code": code},
+            as_json=as_json,
+        )
+        raise typer.Exit(2 if invalid else 6) from None
+    except (KeyboardInterrupt, Timeout, sqlite3.Error, ValueError, OSError) as exc:
+        code = (
+            "CLEANUP_INTERRUPTED"
+            if isinstance(exc, KeyboardInterrupt)
+            else "RUN_CONTROL_LOCK_HELD"
+            if isinstance(exc, Timeout)
+            else "CONTROL_STATE_UNAVAILABLE"
+        )
+        output({"status": "CLEANUP_BLOCKED", "error_code": code}, as_json=as_json)
+        raise typer.Exit(6) from None
 
 
 @app.command(name="continue")

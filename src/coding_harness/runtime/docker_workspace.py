@@ -23,6 +23,7 @@ from coding_harness.contracts.types import (
 from coding_harness.contracts.workspace import EXPORT_ATTEMPT_LAYOUT, WorkspaceFingerprint
 from coding_harness.runtime.docker_plan import create_plan
 from coding_harness.runtime.docker_recovery import (
+    VOLUME_ATTEMPT_LABEL,
     DockerReconciler,
     ObservationUnavailable,
     OwnershipMismatch,
@@ -153,6 +154,8 @@ class DockerWorkspace:
                 "com.coding-harness.managed=true",
                 "--label",
                 f"com.coding-harness.run={self.runner.run_id}",
+                "--label",
+                f"{VOLUME_ATTEMPT_LABEL}={request.attempt_id}",
                 self.volume_name,
             ],
             limit=4096,
@@ -162,6 +165,11 @@ class DockerWorkspace:
         await self._verify_volume()
         self.volume_created = True
         self.control_uncertain = False
+        self.store.event(
+            self.runner.run_id,
+            "workspace.volume_created",
+            {"volume_name": self.volume_name, "attempt_id": request.attempt_id},
+        )
         self.cancel_checkpoint()
         identity = await self.runner.prepare_execution(request)
         self.store.event(self.runner.run_id, "workspace.execution_created", identity.model_dump())
