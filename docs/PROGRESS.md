@@ -1808,3 +1808,14 @@ Ruff、格式、mypy（130 个源文件）和 wheel/sdist 构建通过。原开�
 
 从仓库外运行安装 wheel 的完整离线回归，**1634 passed / 27 skipped / 33 deselected**。
 Ruff、格式、mypy（130 个源文件）和 wheel/sdist 构建通过。原开发规格、依赖锁与执行镜像保持一致。
+
+## 源码包独立安装复核
+
+从 `8b16a13` 的 sdist 解包，核对全部 371 个跟踪文件。使用 Python 3.12.14 新建环境，从锁文件
+离线安装并校验运行依赖，再从解包目录重建 wheel。重建产物的 SHA-256 为
+`5604768db54a4e2bf99d0265d85a3ee23a19e1b9925cf1fdadc814de26ec8c06`，与运行完整离线回归的产物一致。
+
+从源码目录之外运行安装版，`Offline` 验收的帮助、诊断、演示、状态与追踪步骤均返回 0。
+证据标记 `windows_phase_status=NOT_RUN_PLATFORM`。`eval inspect-fixtures` 确认 10 个 local10 夹具结构
+有效，未创建控制目录。恢复云端执行机后，实际 Docker 严格预检仍返回 4，评分镜像仍是
+`IMAGE_NOT_LOCAL`。 [剩余验收条件](ENVIRONMENT.md#2026-11-18-最终验收预检)
