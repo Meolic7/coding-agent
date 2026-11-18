@@ -790,3 +790,13 @@ PowerShell 入口调度当前安装的 Python CLI，为每次运行创建独立�
 
 Ctrl+C 用例先观察实际容器运行，再通过新终端核对同一尝试。控制状态不确定时保持恢复待确认，
 清理仅在持久停止后执行。离线入口可独立运行，并接入 Windows CI。
+
+## Windows 项目快照通过原生句柄读取
+
+选定根目录从本地盘符逐级打开，保留祖先句柄。目录枚举从已打开的句柄返回名称和文件 ID，子路径
+使用 `NtCreateFile` 相对父句柄打开。禁止 reparse traversal，打开时阻止重命名；文件读取句柄也拒绝
+并发写入。 [目录记录](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_extd_dir_info) [相对打开](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-zwcreatefile)
+
+读取前后核对文件 ID、卷、类型、链接数、大小和版本时间。共同的 blob 复制器继续执行字节上限，
+原始 CRLF 保留。Windows 文件没有 POSIX 模式来源，归档中的普通文件按不可执行导入。
+此阶段仅开放快照读取，继续独立开发 Windows 控制目录和回写适配。

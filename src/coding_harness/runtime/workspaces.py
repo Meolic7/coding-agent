@@ -9,10 +9,10 @@ import json
 import os
 import stat
 import tarfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
-from typing import IO, BinaryIO
+from typing import BinaryIO
 
 from coding_harness.contracts.types import content_hash, new_id
 from coding_harness.contracts.workspace import (
@@ -99,14 +99,14 @@ def _write_json(path: Path, value: object) -> None:
     path.chmod(0o600)
 
 
-def _copy_blob(source: IO[bytes], destination: Path, limit: int) -> tuple[str, int]:
+def _copy_blob(read: Callable[[int], bytes], destination: Path, limit: int) -> tuple[str, int]:
     digest = hashlib.sha256()
     size = 0
     temporary = destination / new_id("pending")
     try:
         with temporary.open("xb") as output:
             temporary.chmod(0o600)
-            while chunk := source.read(min(65536, limit - size + 1)):
+            while chunk := read(min(65536, limit - size + 1)):
                 size += len(chunk)
                 if size > limit:
                     raise WorkspaceError("CONTENT_SIZE_LIMIT")
@@ -131,7 +131,11 @@ def _open_directory(parent_fd: int, name: str) -> Iterator[int]:
 def create_snapshot(
     project: Path, output: Path, limits: WorkspaceLimits = _DEFAULT_LIMITS
 ) -> WorkspaceSnapshot:
-    """Use descriptor-relative traversal; fail closed on platforms without that capability."""
+    """Import through the platform's anchored file reader."""
+    if os.name == "nt":
+        from coding_harness.runtime.windows_snapshot import create_windows_snapshot
+
+        return create_windows_snapshot(project, output, limits)
     if os.open not in os.supports_dir_fd or os.scandir not in os.supports_fd:
         raise WorkspaceError("SECURE_SNAPSHOT_PLATFORM_UNSUPPORTED")
     if project.is_symlink():
@@ -139,12 +143,7 @@ def create_snapshot(
     project = project.resolve(strict=True)
     if not project.is_dir():
         raise WorkspaceError("PROJECT_DIRECTORY_REQUIRED")
-    output = output.resolve()
-    if output.is_relative_to(project) or project.is_relative_to(output):
-        raise WorkspaceError("CONTROL_DIRECTORY_OVERLAPS_PROJECT")
-    output.mkdir(parents=True, exist_ok=False, mode=0o700)
-    blobs = output / "blobs"
-    blobs.mkdir(mode=0o700)
+    output, blobs = _snapshot_destination(project, output)
     files: list[FileEntry] = []
     exclusions: list[Exclusion] = []
     inventory = PathInventory()
@@ -199,7 +198,7 @@ def create_snapshot(
                         ):
                             raise WorkspaceError("SOURCE_CHANGED_DURING_IMPORT")
                         hashed, size = _copy_blob(
-                            stream,
+                            stream.read,
                             blobs,
                             min(limits.max_file_bytes, limits.max_total_bytes - total),
                         )
@@ -225,6 +224,22 @@ def create_snapshot(
         walk(descriptor, "")
     finally:
         os.close(descriptor)
+    return _save_snapshot(project, output, files, exclusions)
+
+
+def _snapshot_destination(project: Path, output: Path) -> tuple[Path, Path]:
+    output = output.resolve()
+    if output.is_relative_to(project) or project.is_relative_to(output):
+        raise WorkspaceError("CONTROL_DIRECTORY_OVERLAPS_PROJECT")
+    output.mkdir(parents=True, exist_ok=False, mode=0o700)
+    blobs = output / "blobs"
+    blobs.mkdir(mode=0o700)
+    return output, blobs
+
+
+def _save_snapshot(
+    project: Path, output: Path, files: list[FileEntry], exclusions: list[Exclusion]
+) -> WorkspaceSnapshot:
     files.sort(key=lambda item: item.path)
     snapshot = WorkspaceSnapshot(
         snapshot_id=new_id("snapshot"),
@@ -396,7 +411,7 @@ def _archive_contents(
                 if stream is None:
                     raise WorkspaceError("ARCHIVE_READ_FAILED")
                 with stream:
-                    hashed, size = _copy_blob(stream, blobs, member.size)
+                    hashed, size = _copy_blob(stream.read, blobs, member.size)
                 if size != member.size:
                     raise WorkspaceError("ARCHIVE_TRUNCATED")
                 candidates[path] = FileEntry(
