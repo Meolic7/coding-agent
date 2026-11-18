@@ -1243,8 +1243,11 @@ def continue_recovered_command(
         str, typer.Option("--observation-hash", help="Exact observation_hash returned by resume.")
     ],
     as_json: Annotated[bool, typer.Option("--json")] = False,
+    live: Annotated[
+        bool, typer.Option(help="Allow new requests using the saved live model.")
+    ] = False,
 ) -> None:
-    """Continue a settled script or export a final reply already recorded in a run."""
+    """Continue a settled run or export a final reply already recorded in it."""
     settings = options(ctx)
     database = settings.state_dir / "state.sqlite3"
     try:
@@ -1257,7 +1260,7 @@ def continue_recovered_command(
             raise KeyError(run_id)
         with closing(SQLiteStore.read_only(database)) as reader:
             setup = load_setup(reader, settings.state_dir, run_id)
-            plan = RecoveredRuns(reader, setup.model_profile).inspect(
+            plan = RecoveredRuns(reader, setup.model_profile, allow_live=live).inspect(
                 run_id, expected_observation_hash
             )
         if settings.config_path is not None and settings.config() != setup.config:

@@ -50,7 +50,7 @@ def response(turn, *, usage=True):
                 },
             }
             if event.get("tool_name"):
-                call.update({"id": "vendor-call", "type": "function"})
+                call.update({"id": f"vendor-call-{event['index']}", "type": "function"})
             delta = {"tool_calls": [call]}
         elif event["kind"] == "text_delta":
             delta = {"content": event["text"]}

@@ -6,9 +6,16 @@ import sqlite3
 import sys
 from contextlib import closing
 
+import httpx
 import pytest
 
-from coding_harness.bootstrap import _tool, build_checkpoint_run, build_recovered_continuation
+from coding_harness.bootstrap import (
+    _tool,
+    build_checkpoint_run,
+    build_live_run,
+    build_recovered_continuation,
+    prepare_live_model,
+)
 from coding_harness.config import Config
 from coding_harness.contracts.recovery import observation_hash
 from coding_harness.contracts.types import (
@@ -19,6 +26,7 @@ from coding_harness.contracts.types import (
     content_hash,
 )
 from coding_harness.core.recovery import RecoveryCoordinator
+from coding_harness.models.openai_compatible import OpenAICompatibleModel
 from coding_harness.models.scripts import ScriptDefinition
 from coding_harness.runtime.checkpoints import inspect_checkpoint
 from coding_harness.runtime.docker_client import DockerCLI
@@ -389,3 +397,119 @@ async def test_container_marker_is_not_repeated_after_controller_crashes_before_
             store.close()
     finally:
         await cleanup_owned(root, config, preflight)
+
+
+async def test_recovered_live_run_uses_real_docker_and_mock_transport(
+    docker_environment, tmp_path, monkeypatch
+):
+    env = docker_environment
+    root = tmp_path / "live-controller"
+    sandbox, preflight = env["runner"].config, env["runner"].report
+    config = Config.model_validate(
+        {
+            "sandbox": sandbox.model_dump(),
+            "run": {"max_model_turns": 2, "max_total_tokens": 6000},
+            "model": {
+                "provider": "openai_compatible",
+                "context_window_tokens": 4096,
+                "max_output_tokens": 128,
+                "output_token_field": "max_tokens",
+                "supports_tools": True,
+            },
+        }
+    )
+    monkeypatch.setenv("HARNESS_MODEL_BASE_URL", "https://fixture.invalid/v1")
+    monkeypatch.setenv("HARNESS_MODEL_ID", "fixture")
+    monkeypatch.setenv("HARNESS_MODEL_API_KEY", "synthetic-recovery-key")
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            args = {
+                "argv": [
+                    "python",
+                    "-c",
+                    "with open('marker.txt','a') as stream: stream.write('M'); print('written')",
+                ]
+            }
+            delta = {
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": "append-once",
+                        "type": "function",
+                        "function": {"name": "run_command", "arguments": json.dumps(args)},
+                    }
+                ]
+            }
+            stop = "tool_calls"
+        else:
+            assert len(requests) == 2 and requests[-1]["messages"][-1]["role"] == "tool"
+            delta, stop = {"content": "Recovered without repeating the append."}, "stop"
+        body = [
+            {"choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": stop}]},
+            {"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 2}},
+        ]
+        raw = "".join(f"data: {json.dumps(event)}\n\n" for event in body) + "data: [DONE]\n\n"
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=raw)
+
+    monkeypatch.setattr(
+        "coding_harness.bootstrap.OpenAICompatibleModel",
+        lambda settings: OpenAICompatibleModel(
+            settings, transport_factory=lambda: httpx.MockTransport(respond)
+        ),
+    )
+    try:
+        with closing(SQLiteStore(root / "state.sqlite3")) as store:
+            application, run, _ = build_live_run(
+                root,
+                config,
+                prepare_live_model(config),
+                env["project"],
+                "fixture",
+                lambda _: None,
+                store,
+                preflight,
+            )
+
+            def interrupt(*_):
+                raise OSError("fixture interrupted before result commit")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(store, "finish_attempt", interrupt)
+                with pytest.raises(OSError, match="fixture interrupted"):
+                    await application.execute(run.run_id)
+            assert len(requests) == 1
+            coordinator = RecoveryCoordinator(
+                store,
+                DockerReconciler(DockerCLI()),
+                lambda identity: run_lock(root / "locks", identity),
+                DockerResultCapture(root / "runs", artifact_root=root),
+            )
+            await coordinator.reconcile(run.run_id, recover_results=True)
+            observed = next(
+                e for e in reversed(store.events(run.run_id)) if e.kind == "recovery.observed"
+            )
+            setup = load_setup(store, root, run.run_id)
+            plan = RecoveredRuns(store, setup.model_profile, allow_live=True).inspect(
+                run.run_id, observation_hash(observed)
+            )
+            first = store.model_requests(run.run_id)[0]
+            resumed, _, workspace = build_recovered_continuation(
+                root, setup, plan, lambda _: None, store, preflight
+            )
+            summary = await resumed.continue_recovered(run.run_id)
+            assert summary.run.status == RunStatus.COMPLETED and len(requests) == 2
+            assert (
+                len(summary.attempts) == 1
+                and summary.attempts[0].result.stdout_preview == "written\n"
+            )
+            assert len(summary.model_requests) == 2 and summary.model_requests[0] == first
+            changes = json.loads((workspace.root / "changes" / "changes.json").read_bytes())
+            marker = next(change for change in changes["changes"] if change["path"] == "marker.txt")
+            assert (workspace.root / "changes" / "blobs" / marker["new_hash"]).read_bytes() == b"M"
+            assert not (env["project"] / "marker.txt").exists()
+    finally:
+        await cleanup_owned(root, sandbox, preflight)

@@ -32,6 +32,7 @@ from coding_harness.contracts.types import (
     Event,
     ExecutionIdentity,
     Message,
+    ModelBudgetProfile,
     ModelRequestRecord,
     ModelReservation,
     ProposedAction,
@@ -606,19 +607,30 @@ class SQLiteStore:
         ]
 
     @staticmethod
-    def _check_model_budget(run: Run, records: list[ModelRequestRecord]) -> None:
-        if any(r.reservation.profile.identity_hash != run.model_config_hash for r in records):
+    def _check_model_budget(
+        run: Run, records: list[ModelRequestRecord], next_profile: ModelBudgetProfile | None = None
+    ) -> None:
+        profiles = [r.reservation.profile for r in records]
+        costs = [r.accounted_cost_usd for r in records]
+        tokens = sum(r.accounted_tokens for r in records)
+        if next_profile is not None:
+            profiles.append(next_profile)
+            tokens += next_profile.context_window_tokens + next_profile.max_output_tokens
+            costs.append(
+                maximum_cost(
+                    next_profile, next_profile.context_window_tokens, next_profile.max_output_tokens
+                )
+            )
+        if any(profile.identity_hash != run.model_config_hash for profile in profiles):
             raise ValueError("Model ledger configuration mismatch")
         code = None
-        if run.budget.max_total_tokens is not None and (
-            sum(r.accounted_tokens for r in records) > run.budget.max_total_tokens
-        ):
+        if run.budget.max_total_tokens is not None and tokens > run.budget.max_total_tokens:
             code = "MODEL_TOKEN_BUDGET"
         with localcontext() as context:
             context.prec = 60
             if run.budget.max_cost_usd is not None and (
-                any(r.accounted_cost_usd is None for r in records)
-                or sum((Decimal(r.accounted_cost_usd or "0") for r in records), Decimal(0))
+                any(cost is None for cost in costs)
+                or sum((Decimal(cost or "0") for cost in costs), Decimal(0))
                 > Decimal(run.budget.max_cost_usd)
             ):
                 code = "MODEL_COST_BUDGET"
@@ -627,8 +639,10 @@ class SQLiteStore:
                 ErrorInfo(code=code, layer="budget", message="Model budget exhausted")
             )
 
-    def check_model_budget(self, run_id: str) -> None:
-        self._check_model_budget(self.read_run(run_id), self.model_requests(run_id))
+    def check_model_budget(
+        self, run_id: str, *, next_profile: ModelBudgetProfile | None = None
+    ) -> None:
+        self._check_model_budget(self.read_run(run_id), self.model_requests(run_id), next_profile)
 
     def _settle_model(
         self,

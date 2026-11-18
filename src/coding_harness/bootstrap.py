@@ -281,7 +281,7 @@ class RecoveredContinuationPreparer:
             raise RecoveredRunRejected("RECOVERY_STATE_CHANGED")
         if load_setup(self.operations.store, self.state_dir, run_id) != self.setup:
             raise SetupRejected("CONTINUATION_SETUP_CHANGED")
-        if self.plan.final_message_id is None:
+        if self.plan.final_message_id is None and self.setup.provider == "scripted":
             load_saved_script(self.state_dir, self.setup, self.plan.run.model_turns)
         volume_hash = await self.workspace.reopen_recovered(
             self.plan.observation, self.plan.postcheck_attempt_id
@@ -578,7 +578,7 @@ def _assemble_docker(
             workspace,
             state_dir,
             continuation,
-            RecoveredRuns(store, continuation.model_profile),
+            RecoveredRuns(store, continuation.model_profile, allow_live=recovered.dispatch_live),
             recovered,
         )
         if continuation is not None and recovered is not None
@@ -588,6 +588,13 @@ def _assemble_docker(
         model_budget=model_budget,
     )
     return application, run, workspace
+
+
+def _saved_live_planner(setup: RunSetup) -> ModelBudgetPlanner:
+    planner = prepare_live_model(setup.config).planner
+    if planner.profile != setup.model_profile:
+        raise SetupRejected("CONTINUATION_MODEL_CONFIGURATION_CHANGED")
+    return planner
 
 
 def build_approval_continuation(
@@ -616,9 +623,7 @@ def build_approval_continuation(
         script = load_saved_script(state_dir, setup, expected_run.model_turns)
         model = ScriptedModel(script.turns[expected_run.model_turns :], retain_requests=False)
     else:
-        planner = prepare_live_model(setup.config).planner
-        if planner.profile != setup.model_profile:
-            raise SetupRejected("CONTINUATION_MODEL_CONFIGURATION_CHANGED")
+        planner = _saved_live_planner(setup)
         model = OpenAICompatibleModel(planner.settings)
         window = planner.settings.config.context_window_tokens
         max_output = planner.settings.config.max_output_tokens
@@ -659,14 +664,26 @@ def build_recovered_continuation(
     validate_run_preflight(config, report)
     if report.image_id != setup.image_id:
         raise SetupRejected("CONTINUATION_IMAGE_MISMATCH")
-    remaining: list[list[ModelEvent]] = []
-    if plan.final_message_id is None:
-        if setup.provider != "scripted":
-            raise SetupRejected("RECOVERY_SCRIPTED_RUN_REQUIRED")
+    model: ModelProvider
+    planner: ModelBudgetPlanner | None = None
+    if plan.final_message_id is not None:
+        model = ScriptedModel([], retain_requests=False)
+    elif setup.provider == "scripted":
         script = load_saved_script(state_dir, setup, run.model_turns)
         remaining = script.turns[run.model_turns :]
         if not remaining:
             raise SetupRejected("RECOVERY_SCRIPT_EXHAUSTED")
+        model = ScriptedModel(remaining, retain_requests=False)
+    else:
+        if not plan.dispatch_live:
+            raise SetupRejected("RECOVERY_LIVE_OPT_IN_REQUIRED")
+        try:
+            planner = _saved_live_planner(setup)
+        except HarnessError as exc:
+            if exc.error.layer == "budget":
+                raise RecoveredRunRejected("RECOVERY_BUDGET_EXHAUSTED") from None
+            raise SetupRejected(exc.error.code) from None
+        model = OpenAICompatibleModel(planner.settings)
     return _assemble_docker(
         state_dir,
         config,
@@ -674,10 +691,13 @@ def build_recovered_continuation(
         sink,
         store,
         report,
-        ScriptedModel(remaining, retain_requests=False),
+        model,
         run,
         LocalArtifacts(state_dir, run.run_id),
         client=client,
+        model_budget=planner,
+        context_window_tokens=planner.profile.context_window_tokens if planner else None,
+        max_output_tokens=planner.profile.max_output_tokens if planner else 0,
         continuation=setup,
         recovered=plan,
     )

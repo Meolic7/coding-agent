@@ -15,6 +15,7 @@ from coding_harness.contracts.types import (
     ToolAttempt,
     content_hash,
 )
+from coding_harness.models.budget import validate_profile_budget
 from coding_harness.state.sqlite import SQLiteStore
 
 
@@ -32,6 +33,7 @@ class RecoveredRun:
     failures: int
     postcheck_attempt_id: str | None
     final_message_id: str | None
+    dispatch_live: bool
 
 
 _CONTROLLER_START = {"run.started", "run.approval_continuing", "run.recovery_continuing"}
@@ -96,9 +98,16 @@ def _tool_boundary(attempts: list[ToolAttempt], events: list[Event]) -> tuple[in
 
 
 class RecoveredRuns:
-    def __init__(self, store: SQLiteStore, model_profile: ModelBudgetProfile | None = None) -> None:
+    def __init__(
+        self,
+        store: SQLiteStore,
+        model_profile: ModelBudgetProfile | None = None,
+        *,
+        allow_live: bool = False,
+    ) -> None:
         self.store = store
         self.model_profile = model_profile
+        self.allow_live = allow_live
 
     def inspect(self, run_id: str, expected_observation: str) -> RecoveredRun:
         with self.store.snapshot():
@@ -169,8 +178,6 @@ class RecoveredRuns:
             if self.model_profile is None:
                 if requests:
                     raise RecoveredRunRejected("RECOVERY_MODEL_HISTORY_UNSETTLED")
-            elif final is None:
-                raise RecoveredRunRejected("RECOVERY_SCRIPTED_RUN_REQUIRED")
             elif len(requests) != run.model_turns or any(
                 request.run_id != run_id
                 or request.model_turn_id != message.model_turn_id
@@ -181,10 +188,18 @@ class RecoveredRuns:
                 for request, message, usage in zip(requests, assistants, usages, strict=True)
             ):
                 raise RecoveredRunRejected("RECOVERY_MODEL_HISTORY_UNSETTLED")
+            next_profile = self.model_profile if final is None else None
+            if next_profile is not None and not self.allow_live:
+                raise RecoveredRunRejected("RECOVERY_LIVE_OPT_IN_REQUIRED")
             try:
-                self.store.check_model_budget(run_id)
-            except HarnessError:
-                raise RecoveredRunRejected("RECOVERY_BUDGET_EXHAUSTED") from None
+                if next_profile is not None:
+                    validate_profile_budget(next_profile, run.budget)
+                self.store.check_model_budget(run_id, next_profile=next_profile)
+            except HarnessError as exc:
+                code = (
+                    "RECOVERY_BUDGET_EXHAUSTED" if exc.error.layer == "budget" else exc.error.code
+                )
+                raise RecoveredRunRejected(code) from None
 
             attempts = self.store.attempts(run_id)
             failures, postcheck = _tool_boundary(attempts, events)
@@ -227,6 +242,7 @@ class RecoveredRuns:
                 failures,
                 postcheck,
                 final.message_id if final is not None else None,
+                next_profile is not None,
             )
 
     def begin(self, expected: RecoveredRun, volume_hash: str) -> None:
@@ -237,6 +253,7 @@ class RecoveredRuns:
                 actual.control_hash != expected.control_hash
                 or actual.elapsed != expected.elapsed
                 or actual.postcheck_attempt_id is not None
+                or actual.dispatch_live != expected.dispatch_live
             ):
                 raise RecoveredRunRejected("RECOVERY_STATE_CHANGED")
             run = actual.run.model_copy(
@@ -260,5 +277,6 @@ class RecoveredRuns:
                     "repeated_tool_failures": actual.failures,
                     "postcheck_attempt_id": expected.postcheck_attempt_id,
                     "final_message_id": actual.final_message_id,
+                    "dispatch_live": actual.dispatch_live,
                 },
             )

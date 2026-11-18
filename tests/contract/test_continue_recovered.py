@@ -155,7 +155,7 @@ def reconcile(state, run_id, *, restore=True):
     return json.loads(result.stdout)
 
 
-def continue_run(state, run_id, observed):
+def continue_run(state, run_id, observed, *, live=False):
     return CliRunner().invoke(
         app,
         [
@@ -166,6 +166,7 @@ def continue_run(state, run_id, observed):
             "--observation-hash",
             observed,
             "--json",
+            *(["--live"] if live else []),
         ],
     )
 
