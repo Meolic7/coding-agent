@@ -11,14 +11,16 @@ from types import SimpleNamespace
 import pytest
 from test_apply_review import source
 
-from coding_harness.applying import prepare, recovery, review
+from coding_harness.applying import prepare, recovery, review, windows_execute
 from coding_harness.applying.execute import apply_in_worker, execute_apply
+from coding_harness.contracts.apply_operation import WINDOWS_ATOMIC_APPLY_WRITER
 from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.policy.approvals import ApprovalService
 from coding_harness.runtime.docker_client import DockerOutput
+from coding_harness.runtime.windows_atomic import WindowsReplaceConflict, WindowsReplaceUnsupported
 from coding_harness.runtime.windows_files import WindowsEntry, WindowsVersion
 from coding_harness.state import apply
-from coding_harness.state.apply import ApplyOperations
+from coding_harness.state.apply import ApplyOperationRejected, ApplyOperations
 from coding_harness.state.sqlite import SQLiteStore
 
 pytestmark = pytest.mark.contract
@@ -207,6 +209,138 @@ async def test_windows_create_delete_consumes_only_explicit_approval(tmp_path, w
     result = await apply_in_worker(state, key)
     assert_applied(result, project)
     assert await apply_in_worker(state, key) == result
+
+
+def update_fixture(tmp_path):
+    return source(
+        tmp_path,
+        original={"src/数据.txt": b"old\r\n"},
+        proposed={"src/数据.txt": b"new\r\n"},
+    )
+
+
+class SimulatedExchange:
+    def __init__(self, files):
+        self.files = files
+        self.available = True
+        self.before_exchange = lambda: None
+        self.after_exchange = lambda: None
+
+    def require(self, directory):
+        assert self.files.locked and self.files.paths[directory].is_dir()
+        if not self.available:
+            raise WindowsReplaceUnsupported("WINDOWS_ATOMIC_REPLACE_UNSUPPORTED")
+
+    def exchange(self, current, staged, retained_parent, retained_name):
+        files = self.files
+        assert files.locked
+        target = files.paths[current.parent] / current.name
+        replacement = files.paths[staged.parent] / staged.name
+        retained = files.paths[retained_parent] / retained_name
+        assert target not in files.paths.values() and replacement not in files.paths.values()
+        self.before_exchange()
+        with files.opened(target) as handle:
+            if files.version(handle) != current.version:
+                raise WindowsReplaceConflict("WINDOWS_REPLACEMENT_VERSION_CHANGED")
+        with files.opened(replacement) as handle:
+            assert files.version(handle) == staged.version
+        assert not retained.exists()
+        target.rename(retained)
+        replacement.rename(target)
+        self.after_exchange()
+        with files.opened(target) as result, files.opened(retained) as original:
+            return files.version(result), files.version(original)
+
+
+@pytest.fixture
+def simulated_exchange(windows_host, monkeypatch):
+    exchange = SimulatedExchange(windows_host)
+    monkeypatch.setattr(windows_execute, "WindowsAtomicReplace", lambda files: exchange)
+    return exchange
+
+
+async def assert_updated(tmp_path):
+    state, run, project, _ = update_fixture(tmp_path)
+    pending = await prepare.prepare_apply(state, run.run_id, project)
+    assert (
+        pending.execution_available
+        and pending.operation.plan.writer_contract == WINDOWS_ATOMIC_APPLY_WRITER
+    )
+    target = project / "src/数据.txt"
+    old_identity = target.stat().st_ino
+    key = pending.operation.operation_id
+    with pytest.raises(ApprovalRejected, match="WAITING_APPROVAL"):
+        await apply_in_worker(state, key)
+    approve(state, pending)
+    result = await apply_in_worker(state, key)
+    assert result.status == "APPLIED" and result.files_written == 1
+    assert result.approval.approval.consumed_at and result.file_journal[0].state == "APPLIED"
+    retained = project / result.operation.slot_path(0)
+    assert retained.stat().st_ino == old_identity
+    assert retained.read_bytes() == b"old\r\n" and target.read_bytes() == b"new\r\n"
+    assert not retained.with_suffix(".candidate").exists()
+    checked = await recovery.recovery_review_in_worker(state, key, project)
+    assert checked.entries[0].assessment == "RECORDED_RESULT_OBSERVED"
+    assert checked.entries[0].retained_state == "BASELINE"
+    assert await apply_in_worker(state, key) == result
+
+
+async def test_windows_atomically_updates_after_independent_approval(tmp_path, simulated_exchange):
+    await assert_updated(tmp_path)
+
+
+async def test_windows_transaction_capability_is_required_before_consumption(
+    tmp_path, simulated_exchange
+):
+    state, run, project, _ = update_fixture(tmp_path)
+    pending = await prepare.prepare_apply(state, run.run_id, project)
+    approve(state, pending)
+    simulated_exchange.available = False
+    key = pending.operation.operation_id
+    with pytest.raises(ApplyOperationRejected, match="APPLY_WINDOWS_ATOMIC_REPLACE_UNSUPPORTED"):
+        await apply_in_worker(state, key)
+    with closing(SQLiteStore.read_only(state / "state.sqlite3")) as store:
+        view = ApplyOperations(store).view(key)
+        assert view.status == "APPROVED_NOT_APPLIED" and view.approval.approval.consumed_at is None
+        assert view.file_journal == [] and not (project / "src/.harness").exists()
+
+
+@pytest.mark.parametrize("phase", ["before_commit", "after_commit"])
+async def test_windows_update_retains_conflict_or_uncertain_result(
+    tmp_path, simulated_exchange, phase
+):
+    state, run, project, _ = update_fixture(tmp_path)
+    pending = await prepare.prepare_apply(state, run.run_id, project)
+    approve(state, pending)
+    key = pending.operation.operation_id
+    target = project / "src/数据.txt"
+    retained = project / pending.operation.slot_path(0)
+    if phase == "before_commit":
+        simulated_exchange.before_exchange = lambda: target.write_bytes(b"late edit\r\n")
+        with pytest.raises(ApplyOperationRejected, match="WINDOWS_REPLACEMENT_VERSION_CHANGED"):
+            await apply_in_worker(state, key)
+        assert target.read_bytes() == b"late edit\r\n" and not retained.exists()
+    else:
+
+        class ControllerExited(BaseException):
+            pass
+
+        def after_commit():
+            raise ControllerExited
+
+        simulated_exchange.after_exchange = after_commit
+        with pytest.raises(ControllerExited):
+            await apply_in_worker(state, key)
+        assert target.read_bytes() == b"new\r\n" and retained.read_bytes() == b"old\r\n"
+    checked = await recovery.recovery_review_in_worker(state, key, project)
+    assert checked.operation_status == "APPLY_INCOMPLETE" and checked.recorded_files_written is None
+    assert checked.entries[0].journal_state == "INTENT"
+
+
+@pytest.mark.windows
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows atomic text update")
+async def test_native_windows_applies_an_approved_atomic_update(tmp_path):
+    await assert_updated(tmp_path)
 
 
 @pytest.mark.parametrize("race", ["create", "delete"])

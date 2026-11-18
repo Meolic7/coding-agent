@@ -1,7 +1,8 @@
-"""Journaled create and delete effects using local Windows handles."""
+"""Journaled writes using local Windows handles and atomic replacement."""
 
 import hashlib
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 
 from coding_harness.applying.review import inspect_apply
@@ -12,6 +13,7 @@ from coding_harness.applying.windows_project import (
     windows_observed_file,
 )
 from coding_harness.contracts.apply_operation import (
+    WINDOWS_ATOMIC_APPLY_WRITER,
     ApplyFileProgress,
     ApplyOperation,
     ApplyPlanType,
@@ -19,6 +21,12 @@ from coding_harness.contracts.apply_operation import (
 )
 from coding_harness.contracts.workspace import WorkspaceLimits
 from coding_harness.evaluation.files import EvaluationDirectory
+from coding_harness.runtime.windows_atomic import (
+    WindowsAtomicReplace,
+    WindowsReplaceConflict,
+    WindowsReplaceSource,
+    WindowsReplaceUnsupported,
+)
 from coding_harness.runtime.windows_files import WindowsVersion
 from coding_harness.runtime.workspaces import _newline
 from coding_harness.state.apply import ApplyOperationRejected, ApplyOperations
@@ -58,6 +66,36 @@ def _check_resume_path(
                 raise ApplyOperationRejected("APPLY_RESUME_RETAINED_CHANGED")
 
 
+def _replace_file(
+    atomic: WindowsAtomicReplace,
+    reader: WindowsProjectReader,
+    target: WindowsObservation,
+    slot: int,
+    index: int,
+    data: bytes,
+    digest: str,
+) -> tuple[WindowsVersion, WindowsVersion]:
+    assert target.parent is not None and target.version is not None and target.digest is not None
+    candidate = f"{index:04d}.candidate"
+    files = reader.files
+    try:
+        files.write_new(slot, candidate, data)
+        with files.child(slot, candidate, directory=False) as handle:
+            staged = files.version(handle)
+            if reader.digest_file(handle, staged) != (digest, len(data)):
+                raise ApplyOperationRejected("APPLY_CANDIDATE_CHANGED")
+        return atomic.exchange(
+            WindowsReplaceSource(target.parent, target.name, target.version, target.digest),
+            WindowsReplaceSource(slot, candidate, staged, digest),
+            slot,
+            f"{index:04d}.original",
+        )
+    except FileExistsError:
+        raise ApplyOperationRejected("APPLY_TARGET_NAME_COLLISION") from None
+    except (WindowsReplaceConflict, WindowsReplaceUnsupported) as exc:
+        raise ApplyOperationRejected(str(exc)) from None
+
+
 def perform_windows(
     state: Path,
     operation: ApplyOperation,
@@ -66,6 +104,13 @@ def perform_windows(
 ) -> None:
     plan, key = operation.plan, operation.operation_id
     files = reader.files
+    atomic = None
+    if plan.writer_contract == WINDOWS_ATOMIC_APPLY_WRITER:
+        try:
+            atomic = WindowsAtomicReplace(files)
+            atomic.require(reader.root)
+        except WindowsReplaceUnsupported:
+            raise ApplyOperationRejected("APPLY_WINDOWS_ATOMIC_REPLACE_UNSUPPORTED") from None
     observed = []
     for index, entry in enumerate(plan.entries):
         with reader.observe(entry.path) as item:
@@ -85,8 +130,12 @@ def perform_windows(
                 return
             slot_path = operation.slot_path(index)
             slot_name = f"{index:04d}.original"
+            updating = slot_path is not None and entry.operation == "update"
             walk = WindowsProjectReader(files, reader.root)
-            with walk.observe(entry.path, move=slot_path is not None) as target:
+            moved = None
+            with walk.observe(
+                entry.path, move=slot_path is not None and not updating, pin_file=not updating
+            ) as target:
                 current = _stamp(target)
                 if current != observed[index]:
                     raise ApplyOperationRejected("APPLY_PRECONDITION_CHANGED")
@@ -107,19 +156,21 @@ def perform_windows(
                     operations.file_completed(key, "SKIPPED")
                     continue
                 assert target.parent is not None
-                if entry.operation == "create" and entry.new_hash is not None:
+                data = None
+                if entry.new_hash is not None:
                     data = blobs.read(entry.new_hash, WorkspaceLimits().max_file_bytes)
                     if (
                         hashlib.sha256(data).hexdigest() != entry.new_hash
                         or _newline(data) == "BINARY"
                     ):
                         raise ApplyOperationRejected("APPLY_CANDIDATE_CHANGED")
+                if entry.operation == "create":
+                    assert data is not None
                     try:
                         files.write_new(target.parent, target.name, data)
                     except FileExistsError:
                         raise ApplyOperationRejected("APPLY_TARGET_NAME_COLLISION") from None
-                elif entry.operation == "delete" and target.version is not None:
-                    assert target.handle is not None
+                else:
                     slot = private.get(parent_id)
                     if slot is None:
                         namespace = slots.enter_context(
@@ -127,20 +178,41 @@ def perform_windows(
                         )
                         slot = slots.enter_context(files.directory(namespace, key, create=True))
                         private[parent_id] = slot
-                    files.move_file(target.parent, target.handle, target.version, slot, slot_name)
-                    retained = files.version(target.handle)
-                    if (
-                        windows_identity(retained) != windows_identity(target.version)
-                        or retained.links != 1
-                        or retained.size != target.size
-                    ):
-                        raise ApplyOperationRejected("APPLY_DISPLACED_FILE_CONFLICT")
-                else:
-                    raise ApplyOperationRejected("APPLY_WINDOWS_ATOMIC_REPLACE_UNSUPPORTED")
+                    if updating:
+                        assert (
+                            atomic is not None and entry.new_hash is not None and data is not None
+                        )
+                        moved = _replace_file(
+                            atomic, walk, target, slot, index, data, entry.new_hash
+                        )
+                    else:
+                        assert target.handle is not None and target.version is not None
+                        files.move_file(
+                            target.parent, target.handle, target.version, slot, slot_name
+                        )
+                        retained_version = files.version(target.handle)
+                        if (
+                            windows_identity(retained_version) != windows_identity(target.version)
+                            or retained_version.links != 1
+                            or retained_version.size != target.size
+                        ):
+                            raise ApplyOperationRejected("APPLY_DISPLACED_FILE_CONFLICT")
             after = WindowsProjectReader(files, reader.root)
             with after.observe(entry.path) as result:
                 if _stamp(result)[0] != parent_id or result.digest != entry.new_hash:
                     raise ApplyOperationRejected("APPLY_POSTCONDITION_CHANGED")
+                if moved is not None:
+                    assert slot_path is not None
+                    installed, displaced = moved
+                    with after.observe(slot_path, verify_on_exit=True) as retained:
+                        if (
+                            result.version is None
+                            or retained.version is None
+                            or replace(result.version, changed=installed.changed) != installed
+                            or replace(retained.version, changed=displaced.changed) != displaced
+                            or retained.digest != entry.current_hash
+                        ):
+                            raise ApplyOperationRejected("APPLY_POSTCONDITION_CHANGED")
             operations.file_completed(key, "APPLIED")
 
         if operations.cancel_at_boundary(key):

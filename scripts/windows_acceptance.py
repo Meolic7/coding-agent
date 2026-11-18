@@ -263,6 +263,9 @@ def docker_workflow(case: Acceptance, project_parent: Path | None) -> None:
         "prepare", "prepare-apply", identifier, "--project", str(project), expected=3
     )
     operation = plan["operation"]
+    apply_id = operation["operation_id"]
+    require(re.fullmatch(r"apply_[a-f0-9]{32}", apply_id), "Invalid apply operation identity")
+    original = source.stat()
     case.json_step("before-approval", "apply", operation["operation_id"], expected=3)
     approved = case.json_step("approve", "approve", identifier, operation["approval_id"])
     require(
@@ -273,6 +276,34 @@ def docker_workflow(case: Acceptance, project_parent: Path | None) -> None:
     require(
         applied["status"] == "APPLIED" and source.read_bytes() == CANDIDATE,
         "Approved writeback did not preserve the expected CRLF bytes",
+    )
+    retained = Path(".harness", apply_id, "0000.original")
+    journal = applied["file_journal"]
+    require(
+        applied["files_written"] == 1
+        and len(journal) == 1
+        and journal[0]["state"] == "APPLIED"
+        and journal[0]["path"] == SOURCE
+        and journal[0]["slot_path"] == retained.as_posix(),
+        "Applied file was not recorded with its expected retained slot",
+    )
+    backup = project / retained
+    confirmed = backup.stat()
+    require(
+        backup.read_bytes() == BASELINE
+        and original.st_ino != 0
+        and (confirmed.st_dev, confirmed.st_ino) == (original.st_dev, original.st_ino),
+        "Writeback did not retain the exact original CRLF file",
+    )
+    evidence = case.json_step(
+        "review-applied", "review-apply-recovery", apply_id, "--project", str(project)
+    )
+    observed = evidence["review"]["entries"]
+    require(
+        len(observed) == 1
+        and observed[0]["assessment"] == "RECORDED_RESULT_OBSERVED"
+        and observed[0]["retained_state"] == "BASELINE",
+        "Recovery review did not confirm the applied file and retained baseline",
     )
     cleaned = case.json_step("cleanup", "cleanup", "--run", identifier)
     require(cleaned["status"] == "CLEANED", "Docker cleanup did not confirm completion")

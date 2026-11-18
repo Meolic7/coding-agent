@@ -20,7 +20,6 @@ from coding_harness.applying.windows_project import (
 )
 from coding_harness.contracts.apply_operation import (
     POSIX_APPLY_WRITER,
-    WINDOWS_APPLY_WRITER,
     ApplyFileProgress,
     ApplyOperation,
 )
@@ -250,8 +249,7 @@ def _inspect_recovery(
 ) -> ApplyRecoveryReview:
     operation, journal, control_hash = read_control(state, operation_id)
     plan = operation.plan
-    expected_writer = WINDOWS_APPLY_WRITER if native is not None else POSIX_APPLY_WRITER
-    if plan.writer_contract != expected_writer:
+    if (plan.writer_contract == POSIX_APPLY_WRITER) != (native is None):
         raise ApplyRecoveryRejected("APPLY_RECOVERY_SECURE_READ_UNSUPPORTED")
     if plan.project_root_ref != str(project) or plan.project_id != content_hash(str(project)):
         raise ApplyRecoveryRejected("APPLY_RECOVERY_PROJECT_MISMATCH")

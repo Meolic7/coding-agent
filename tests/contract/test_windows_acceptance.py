@@ -125,8 +125,27 @@ def test_scripted_fixture_retains_crlf_and_requires_approval(tmp_path, monkeypat
             return {"operation_executed": False}
         if step == "apply":
             assert args[1] == operation
+            slot = Path(".harness", operation, "0000.original")
+            retained = source.parent / slot
+            retained.parent.mkdir(parents=True)
+            source.rename(retained)
             source.write_bytes(acceptance.CANDIDATE)
-            return {"status": "APPLIED"}
+            return {
+                "status": "APPLIED",
+                "files_written": 1,
+                "file_journal": [
+                    {"state": "APPLIED", "path": source.name, "slot_path": slot.as_posix()}
+                ],
+            }
+        if step == "review-applied":
+            assert args[1] == operation
+            return {
+                "review": {
+                    "entries": [
+                        {"assessment": "RECORDED_RESULT_OBSERVED", "retained_state": "BASELINE"}
+                    ]
+                }
+            }
         if step == "cleanup":
             return {"status": "CLEANED"}
         return {"run": {"status": "COMPLETED"}}
@@ -134,6 +153,9 @@ def test_scripted_fixture_retains_crlf_and_requires_approval(tmp_path, monkeypat
     monkeypatch.setattr(case, "json_step", cli)
     acceptance.docker_workflow(case, None)
     assert source.read_bytes() == acceptance.CANDIDATE
+    assert (
+        source.parent / ".harness" / operation / "0000.original"
+    ).read_bytes() == acceptance.BASELINE
     assert commands[2:6] == [
         ("review-conflict", "review-apply", 7),
         ("prepare", "prepare-apply", 3),

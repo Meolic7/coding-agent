@@ -969,3 +969,13 @@ Windows 续写使用 `windows-text-rollback-continuation-v1`。恢复审查中�
 校验该 inode 再删除。版本不符时尝试无覆盖移回，原名被占用则保留私有槽的内容。Windows 持有
 原生独占句柄至删除派发结束，核对原槽目录身份和文件缺失结果。确认后追加 `version_cleanup.finished`。
 若进程退出时结果未确认，保留槽位声明，从已有日志返回未知删除数，供人工核对。
+
+## Windows 更新绑定独立写入契约并使用文件事务
+
+采用 `windows-text-apply-atomic-v2` 为需要更新的计划绑定审批。旧 v1 计划和 hash 继续有效，v1 更新
+申请的执行限制继续生效。Windows 预检要求目标卷提供文件事务及可由持有句柄取得的卷 GUID 路径。
+
+更新先刷盘暂存候选并提交文件意图，再在同一个 TxF 事务中把原件移进保留槽、把候选移到目标名。
+两次移动均拒绝目标冲突。提交前检查原件与候选的内容和文件身份，复核属性、文件所有者、组、DACL
+及完整性标签，拒绝命名数据流。提交后重新观察结果才记录文件完成。原生调用或控制器退出无法确认时
+保留逐文件 INTENT 和未知计数。Windows 原子更新回滚待接入。 [Microsoft TxF 文件锁和隔离](https://learn.microsoft.com/en-us/windows/win32/fileio/txf-basic-concepts)

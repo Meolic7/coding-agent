@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, JsonValue, model_validator
 
-from coding_harness.contracts.apply_operation import WINDOWS_APPLY_WRITER, ApplyOperation
+from coding_harness.contracts.apply_operation import POSIX_APPLY_WRITER, ApplyOperation
 from coding_harness.contracts.apply_recovery import (
     ApplyObservedFile,
     ApplyRecoveryChoice,
@@ -72,7 +72,7 @@ class RollbackChange(Contract):
 
 
 def rollback_writer_for(source: ApplyOperation) -> RollbackWriter:
-    if source.plan.writer_contract == WINDOWS_APPLY_WRITER:
+    if source.plan.writer_contract != POSIX_APPLY_WRITER:
         return WINDOWS_ROLLBACK_WRITER
     return POSIX_ROLLBACK_WRITER
 

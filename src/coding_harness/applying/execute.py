@@ -347,8 +347,10 @@ def execute_apply(state: Path, operation_id: str) -> ApplyOperationView:
                         return operations.finish(
                             operation_id, "CANCELLED", "APPLY_CANCEL_CONFIRMED"
                         )
-                    elif current.status == "WAITING_APPROVAL" and not isinstance(
-                        exc, ApprovalRejected
+                    elif (
+                        current.status == "WAITING_APPROVAL"
+                        and code != "APPLY_WINDOWS_ATOMIC_REPLACE_UNSUPPORTED"
+                        and not isinstance(exc, ApprovalRejected)
                     ):
                         operations.finish(operation_id, "CONFLICT", code)
                     raise

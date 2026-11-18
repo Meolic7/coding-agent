@@ -16,7 +16,11 @@ from coding_harness.applying import prepare, review
 from coding_harness.applying.execute import execute_apply
 from coding_harness.applying.project import ApplyReviewRejected
 from coding_harness.cli.main import app
-from coding_harness.contracts.apply_operation import WINDOWS_APPLY_WRITER, ApplyPlan
+from coding_harness.contracts.apply_operation import (
+    WINDOWS_APPLY_WRITER,
+    WINDOWS_ATOMIC_APPLY_WRITER,
+    ApplyPlan,
+)
 from coding_harness.contracts.types import content_hash
 from coding_harness.runtime.docker_client import DockerOutput
 from coding_harness.state.apply import ApplyOperationRejected, ApplyOperations
@@ -58,12 +62,12 @@ def test_windows_prepare_and_decision_do_not_enable_linux_or_consume_approval(wi
     original_run = sql_facts(state, run.run_id)[0]
     invoke = CliRunner().invoke
     prefix = ["--state-dir", str(state)]
-    result = invoke(app, [*prefix, "prepare-apply", run.run_id, "--project", str(alias), "--json"])
-    assert result.exit_code == 3, (result.output, result.exception)
-    view = json.loads(result.stdout)
-    assert view["status"] == "WAITING_APPROVAL" and not view["execution_available"]
-    operation_id = view["operation"]["operation_id"]
-    approval_id = view["operation"]["approval_id"]
+    checked = review.inspect_apply(state, run.run_id, alias)
+    plan = prepare.plan_from_review(checked, project, writer_contract=WINDOWS_APPLY_WRITER)
+    view = prepare._persist_plan(state, plan, 900)
+    assert view.status == "WAITING_APPROVAL" and not view.execution_available
+    operation_id = view.operation.operation_id
+    approval_id = view.operation.approval_id
     assert invoke(app, [*prefix, "approve", run.run_id, approval_id, "--json"]).exit_code == 0
     result = invoke(app, [*prefix, "apply", operation_id, "--json"])
     assert result.exit_code == 4
@@ -146,8 +150,8 @@ def test_windows_plan_rejects_incompatible_file_observations(windows_paths, fiel
 async def test_native_windows_preparation_creates_only_a_pending_plan(tmp_path):
     state, run, project, _ = source(tmp_path)
     view = await prepare.prepare_apply(state, run.run_id, project)
-    assert view.status == "WAITING_APPROVAL" and not view.execution_available
-    assert view.operation.plan.writer_contract == WINDOWS_APPLY_WRITER
+    assert view.status == "WAITING_APPROVAL" and view.execution_available
+    assert view.operation.plan.writer_contract == WINDOWS_ATOMIC_APPLY_WRITER
     assert view.approval.approval.binding == view.operation.binding
     assert (project / "src/main.py").read_bytes() == b"old\r\n"
     assert not (project / "new.txt").exists() and not (project / "src/.harness").exists()

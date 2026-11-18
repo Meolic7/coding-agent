@@ -2,7 +2,7 @@
 
 import json
 
-from coding_harness.contracts.apply_operation import WINDOWS_APPLY_WRITER, ApplyOperation
+from coding_harness.contracts.apply_operation import POSIX_APPLY_WRITER, ApplyOperation
 from coding_harness.contracts.apply_recovery import (
     ApplyRecoveryChoice,
     ApplyRecoveryDecision,
@@ -89,7 +89,7 @@ class ApplyRecoveryDecisions:
             ):
                 raise ApplyRecoveryDecisionRejected("APPLY_RECOVERY_DECISION_EVIDENCE_CHANGED")
             before = operation.plan.entries[entry.index]
-            windows = operation.plan.writer_contract == WINDOWS_APPLY_WRITER
+            windows = operation.plan.writer_contract != POSIX_APPLY_WRITER
             observed = (entry.current.content_hash, entry.current.mode)
             expected = (
                 (before.new_hash, operation.plan.target_modes[before.path])

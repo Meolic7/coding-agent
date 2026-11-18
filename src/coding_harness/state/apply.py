@@ -11,6 +11,7 @@ from typing import Literal
 from coding_harness.contracts.apply_operation import (
     APPLY_POLICY,
     POSIX_APPLY_WRITER,
+    WINDOWS_APPLY_WRITER,
     ApplyFileProgress,
     ApplyOperation,
     ApplyOperationView,
@@ -39,7 +40,9 @@ def require_apply_writer(plan: ApplyPlanType) -> None:
     if plan.writer_contract != POSIX_APPLY_WRITER:
         if sys.platform != "win32":
             raise ApplyOperationRejected("APPLY_WRITER_PLATFORM_UNSUPPORTED")
-        if any(e.operation == "update" and e.current_hash != e.new_hash for e in plan.entries):
+        if plan.writer_contract == WINDOWS_APPLY_WRITER and any(
+            e.operation == "update" and e.current_hash != e.new_hash for e in plan.entries
+        ):
             raise ApplyOperationRejected("APPLY_WINDOWS_ATOMIC_REPLACE_UNSUPPORTED")
 
 

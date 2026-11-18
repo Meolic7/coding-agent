@@ -133,7 +133,7 @@ class WindowsProjectReader:
 
     @contextmanager
     def observe(
-        self, path: str, *, move: bool = False, verify_on_exit: bool = False
+        self, path: str, *, move: bool = False, verify_on_exit: bool = False, pin_file: bool = True
     ) -> Iterator[WindowsObservation]:
         parts = path.split("/")
         try:
@@ -146,7 +146,7 @@ class WindowsProjectReader:
         opened = {parent: version}
         observation = WindowsObservation(None, None, parts[-1])
         try:
-            with ExitStack() as children:
+            with ExitStack() as children, ExitStack() as leaf:
                 for index, name in enumerate(parts):
                     entry = self._entry(parent, version, name)
                     directory = index < len(parts) - 1
@@ -162,7 +162,7 @@ class WindowsProjectReader:
                             if move and not directory
                             else self.files.child(parent, name, directory=directory)
                         )
-                        child = children.enter_context(opener)
+                        child = (children if directory else leaf).enter_context(opener)
                     except FileNotFoundError:
                         raise ApplyReviewRejected("APPLY_REVIEW_TARGET_CHANGED") from None
                     current = self.files.version(child)
@@ -171,8 +171,16 @@ class WindowsProjectReader:
                     if not directory:
                         digest, length = self.digest_file(child, current)
                         observation = WindowsObservation(
-                            parent, version, name, child, current, digest, length
+                            parent,
+                            version,
+                            name,
+                            child if pin_file else None,
+                            current,
+                            digest,
+                            length,
                         )
+                        if not pin_file:
+                            leaf.close()
                         break
                     opened[child] = current
                     parent, version = child, current

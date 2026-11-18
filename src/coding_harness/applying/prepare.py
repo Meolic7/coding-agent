@@ -15,6 +15,7 @@ from coding_harness.applying.review import open_review_paths, review_in_worker
 from coding_harness.contracts.apply_operation import (
     POSIX_APPLY_WRITER,
     WINDOWS_APPLY_WRITER,
+    WINDOWS_ATOMIC_APPLY_WRITER,
     ApplyOperationView,
     ApplyPlan,
     ApplyPlanType,
@@ -34,7 +35,7 @@ def plan_from_review(
     if review.status != "REVIEWED_NOT_AUTHORIZED" or review.project_identity_hash is None:
         raise ApplyReviewRejected("APPLY_PREPARATION_REQUIRES_NONEMPTY_CONFLICT_FREE_REVIEW")
     modes: dict[str, int | None]
-    if writer_contract == WINDOWS_APPLY_WRITER:
+    if writer_contract != POSIX_APPLY_WRITER:
         modes = dict.fromkeys(entry.path for entry in review.entries)
     else:
         modes = {
@@ -87,7 +88,13 @@ def _prepare(
                 or review.project_identity_hash != native.identity_hash()
             ):
                 raise ApplyReviewRejected("APPLY_PREPARATION_TARGET_CHANGED")
-            writer = WINDOWS_APPLY_WRITER
+            writer = (
+                WINDOWS_ATOMIC_APPLY_WRITER
+                if any(
+                    e.operation == "update" and e.current_hash != e.new_hash for e in review.entries
+                )
+                else WINDOWS_APPLY_WRITER
+            )
         plan: ApplyPlanType = plan_from_review(review, project, writer_contract=writer)
         if resume is not None:
             recovery, decision = resume

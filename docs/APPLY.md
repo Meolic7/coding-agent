@@ -1,8 +1,8 @@
 # 审查、审批与受控回写（M5 部分实现）
 
 当前提供 POSIX 和 Windows 的只读审查及方案准备。经显式审批，Linux 可进行文本回写和独立回滚，
-Windows 可新建、删除并回滚文本文件。恢复核对、取消和多代续写保留已确认结果及逐文件日志。
-保留版本可独立审查、审批与清理。Windows 原子替换仍待实现。
+Windows 提供文本新建、原子更新、删除，以及新建和删除的回滚。恢复核对、取消和多代续写
+保留已确认结果及逐文件日志。保留版本可独立审查、审批与清理，Windows 实机验收待运行。
 
 ```sh
 harness --state-dir /CONTROL review-apply RUN_ID --project /ORIGINAL/PROJECT --json
@@ -66,7 +66,8 @@ harness --state-dir /CONTROL inspect-apply APPLY_OPERATION_ID --json
 prepare-apply 先重新执行可信审查，拒绝冲突和空改动。ApplyPlan 绑定来源 run、审计、完整候选与
 基线 hash、原项目路径和根身份，以及受影响文件的当前观察。POSIX 方案拒绝特殊权限位，更新计划保留
 普通权限位，新建计划默认为 0600，显式可执行文本为 0700，删除为 null。
-Windows 方案绑定 `windows-text-apply-v1` 和规范路径，再次核对原生根身份后才持久化。
+Windows 方案绑定规范路径，再次核对原生根身份后才持久化。需要写入已有文件的计划绑定
+`windows-text-apply-atomic-v2`，其余继续使用 `windows-text-apply-v1`。
 当前和目标 POSIX 权限为空。准备阶段不修改项目文件。
 
 方案和通用 ASK 审批请求在一个 SQL 事务内保存，另有独立 apply_events 审计；请求同时绑定
@@ -82,9 +83,9 @@ plan_hash、原文件观察 hash、project_id、host-apply-v1 策略及对应平
 approve 只改变审批记录。查询会显示 WAITING_APPROVAL、APPROVED_NOT_APPLIED、
 DENIED_NOT_APPLIED、EXPIRED 或 CONSUMED_REQUIRES_ATTENTION；批准记录不会被本阶段消费。
 操作执行前的持久状态为 WAITING_APPROVAL，当前审批阶段由 view.status 呈现。Linux 上的 POSIX
-方案会显示 `execution_available=true`。Windows 上，以新建、删除和已经达到候选结果的文件为范围的方案
-也可执行。实际执行仍需检查审批、平台和全部当前文件。Windows 上需要替换已有内容的方案返回
-`APPLY_WINDOWS_ATOMIC_REPLACE_UNSUPPORTED`、退出码 4，审批保留。
+方案会显示 `execution_available=true`。Windows 方案的标记表示宿主支持对应写入契约，实际执行另需
+核对审批、平台和文件。原子更新还要求支持文件事务的本地卷。能力预检失败返回 4，审批保留。
+旧 `windows-text-apply-v1` 更新计划的审批保持原绑定，执行更新需重新准备和审批 v2 计划。
 
 准备阶段会事务升级数据库至当前 schema 7；schema 6 新增 apply_operations/apply_events，
 schema 7 新增 rollback_operations/rollback_events。旧 Run JSON
@@ -103,10 +104,12 @@ Linux 使用 renameat2 原子 exchange/no-replace，缺原语的环境拒绝执�
 
 Windows 使用按项目文件身份命名的互斥量，并核对受影响路径。新建在目标父目录写入同目录临时文件，
 刷盘后发布，已有同名文件会被保留。删除独占打开并复核原文件，通过原句柄把它移到同卷
-`.harness/APPLY_OPERATION_ID/NNNN.original`，保留同一文件 ID 和原内容。完成前核对目标与候选。
-中断时保留文件日志和已有备份，新建阶段可能遗留同目录临时文件。`inspect-apply` 可查看状态，
+`.harness/APPLY_OPERATION_ID/NNNN.original`，保留同一文件 ID 和原内容。更新先刷盘暂存候选，
+然后用单文件 TxF 事务把原件移入保留槽并发布候选。提交前核对两者的版本、字节、文件属性和
+已读取的访问控制，带命名数据流的文件会拒绝更新。持久记录结果前重新核对目标和保留原件。
+中断时保留文件日志和已有备份，暂存的候选可能留在本次操作目录。`inspect-apply` 可查看状态，
 `review-apply-recovery` 可核对当前文件和保留原件。确认的新建和删除可准备独立回滚审批，
-经用户批准后再执行。保留版本清理有独立的审查、审批和执行入口。
+经用户批准后再执行。原子更新的受控回滚待接入。保留版本清理有独立的审查、审批和执行入口。
 
 控制器取得独立操作锁和项目根目录的 advisory flock，后者可协调不同状态目录指向同一
 项目 inode 的本产品写入器。重新验证完整来源、原项目根身份、所有文件内容和普通权限；

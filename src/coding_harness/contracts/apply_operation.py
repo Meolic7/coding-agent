@@ -27,7 +27,12 @@ from coding_harness.contracts.types import (
 APPLY_POLICY = "host-apply-v1"
 POSIX_APPLY_WRITER: Literal["posix-text-apply-v1"] = "posix-text-apply-v1"
 WINDOWS_APPLY_WRITER: Literal["windows-text-apply-v1"] = "windows-text-apply-v1"
-type ApplyWriter = Literal["posix-text-apply-v1", "windows-text-apply-v1"]
+WINDOWS_ATOMIC_APPLY_WRITER: Literal["windows-text-apply-atomic-v2"] = (
+    "windows-text-apply-atomic-v2"
+)
+type ApplyWriter = Literal[
+    "posix-text-apply-v1", "windows-text-apply-v1", "windows-text-apply-atomic-v2"
+]
 
 
 class BaseApplyPlan(Contract):
@@ -57,7 +62,7 @@ class BaseApplyPlan(Contract):
             mode = self.target_modes[entry.path]
             if entry.status == "CONFLICT" or entry.conflict_code is not None:
                 raise ValueError("Apply plan contains an unsupported observation")
-            if self.writer_contract == WINDOWS_APPLY_WRITER:
+            if self.writer_contract != POSIX_APPLY_WRITER:
                 expected = (
                     entry.new_hash if entry.status == "ALREADY_RESULT_AT_REVIEW" else entry.old_hash
                 )
@@ -97,7 +102,7 @@ class BaseApplyPlan(Contract):
     @property
     def current_baseline_hash(self) -> str:
         fields = {"project_id", "project_identity_hash", "entries"}
-        if self.writer_contract == WINDOWS_APPLY_WRITER:
+        if self.writer_contract != POSIX_APPLY_WRITER:
             fields.add("writer_contract")
         return content_hash(self.model_dump_json(include=fields))
 
@@ -129,7 +134,7 @@ class ResumedApplyPlan(BaseApplyPlan):
             or len(recovery.entries) != len(self.entries)
         ):
             raise ValueError("APPLY_RESUME_DECISION_EVIDENCE_CHANGED")
-        windows = self.writer_contract == WINDOWS_APPLY_WRITER
+        windows = self.writer_contract != POSIX_APPLY_WRITER
         has_remaining = False
         for index, (entry, prior) in enumerate(zip(self.entries, recovery.entries, strict=True)):
             current = (entry.current_hash, entry.current_mode)
