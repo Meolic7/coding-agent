@@ -1,9 +1,10 @@
-"""Bounded descriptor-relative reads of explicitly selected evaluation control artifacts."""
+"""Bounded anchored reads of explicitly selected control artifacts."""
 
 import json
 import os
 import re
 import stat
+from contextlib import ExitStack
 from pathlib import Path
 from types import TracebackType
 from typing import Self
@@ -14,6 +15,12 @@ from coding_harness.evaluation.candidates import (
     CandidateRejected,
     ValidatedCandidate,
     validate_candidate,
+)
+from coding_harness.runtime.windows_files import (
+    WindowsFiles,
+    WindowsReadUnsupported,
+    WindowsReparsePoint,
+    validate_component,
 )
 from coding_harness.tools.schema import relative_path
 
@@ -43,12 +50,88 @@ def parse_control_json(data: bytes) -> object:
     return _json(data)
 
 
+class _WindowsArtifactDirectory:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.stack = ExitStack()
+        self.reader: WindowsFiles | None = None
+        self.handle: int | None = None
+
+    def __enter__(self) -> Self:
+        try:
+            reader = WindowsFiles()
+            with ExitStack() as opening:
+                _, handle = opening.enter_context(reader.project(self.path))
+                self.stack = opening.pop_all()
+            self.reader, self.handle = reader, handle
+            return self
+        except WindowsReadUnsupported:
+            raise CandidateRejected("EVALUATION_SECURE_READ_UNSUPPORTED") from None
+        except WindowsReparsePoint:
+            raise CandidateRejected("EVALUATION_DIRECTORY_INVALID") from None
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.reader = None
+        self.handle = None
+        self.stack.close()
+
+    def read(self, parts: list[str], limit: int) -> bytes:
+        reader, parent = self.reader, self.handle
+        if reader is None or parent is None:
+            raise ValueError("Evaluation directory is not open")
+        try:
+            for part in parts:
+                validate_component(part)
+        except ValueError:
+            raise CandidateRejected("EVALUATION_ARTIFACT_NAME_INVALID") from None
+        try:
+            root = reader.version(parent)
+            if root.unsafe or not root.directory:
+                raise CandidateRejected("EVALUATION_DIRECTORY_INVALID")
+            with ExitStack() as parents:
+                for part in parts[:-1]:
+                    parent = parents.enter_context(reader.child(parent, part, directory=True))
+                    version = reader.version(parent)
+                    if version.unsafe or not version.directory or version.volume != root.volume:
+                        raise CandidateRejected("EVALUATION_ARTIFACT_TYPE_INVALID")
+                with reader.child(parent, parts[-1], directory=False) as leaf:
+                    before = reader.version(leaf)
+                    if (
+                        before.unsafe
+                        or before.directory
+                        or before.links != 1
+                        or before.volume != root.volume
+                    ):
+                        raise CandidateRejected("EVALUATION_ARTIFACT_TYPE_INVALID")
+                    if not 0 <= before.size <= limit:
+                        raise CandidateRejected("EVALUATION_ARTIFACT_SIZE_LIMIT")
+                    data = bytearray()
+                    while raw := reader.read(leaf, min(65536, limit - len(data) + 1)):
+                        data.extend(raw)
+                        if len(data) > limit:
+                            raise CandidateRejected("EVALUATION_ARTIFACT_SIZE_LIMIT")
+                    if len(data) != before.size or reader.version(leaf) != before:
+                        raise CandidateRejected("EVALUATION_ARTIFACT_CHANGED")
+                    return bytes(data)
+        except WindowsReparsePoint:
+            raise CandidateRejected("EVALUATION_ARTIFACT_TYPE_INVALID") from None
+
+
 class EvaluationDirectory:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.descriptor: int | None = None
+        self._windows: _WindowsArtifactDirectory | None = None
 
     def __enter__(self) -> Self:
+        if os.name == "nt":
+            self._windows = _WindowsArtifactDirectory(self.path).__enter__()
+            return self
         if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
             raise CandidateRejected("EVALUATION_SECURE_READ_UNSUPPORTED")
         path = self.path.absolute()
@@ -74,12 +157,15 @@ class EvaluationDirectory:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
+        if self._windows is not None:
+            self._windows.__exit__(exc_type, exc, traceback)
+            self._windows = None
         if self.descriptor is not None:
             os.close(self.descriptor)
             self.descriptor = None
 
     def read_file(self, name: str, limit: int) -> bytes:
-        if self.descriptor is None:
+        if self.descriptor is None and self._windows is None:
             raise ValueError("Evaluation directory is not open")
         # Only fixed JSON names or content-addressed blobs, never a target file path.
         if not re.fullmatch(
@@ -90,11 +176,14 @@ class EvaluationDirectory:
         return self.read_relative(name, limit)
 
     def read_relative(self, name: str, limit: int) -> bytes:
-        if self.descriptor is None:
+        if self.descriptor is None and self._windows is None:
             raise ValueError("Evaluation directory is not open")
         if relative_path(name) != name:
             raise CandidateRejected("EVALUATION_ARTIFACT_NAME_INVALID")
         parts = name.split("/")
+        if self._windows is not None:
+            return self._windows.read(parts, limit)
+        assert self.descriptor is not None
         parent = os.dup(self.descriptor)
         try:
             for part in parts[:-1]:

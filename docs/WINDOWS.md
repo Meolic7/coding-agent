@@ -62,5 +62,8 @@ Ctrl+C。再在新 PowerShell 终端从同一仓库打开证据目录：
 当前支持本地盘符，要求文件系统返回稳定文件 ID。UNC、映射网络盘、根目录或祖先上的 reparse point
 会被拒绝，扫描中的 reparse point、硬链接和特殊文件按排除原因记录。Windows 文件导入不推断 POSIX 可执行位。
 
-Windows 的控制目录读取、运行恢复与原子回写仍待适配。真实 Docker 入口继续使用严格资源预检和完整宿主能力检查。
+运行配置、脚本、冻结变更及其 blobs 的只读核验已接入同一 Windows 句柄读取器。`harness diff`
+核对既有本地证据，并由独立 worker 重建补丁和比对审计。原生句柄和 CLI 用例仍待在 Windows 实机执行。
+
+Windows 的控制目录写入、运行恢复与原子回写仍待适配。真实 Docker 入口继续使用严格资源预检和完整宿主能力检查。
 Windows 原生工具链与 GUI 沙箱属于后续工作。 [回写边界](APPLY.md)

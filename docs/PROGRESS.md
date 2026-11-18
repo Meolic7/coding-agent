@@ -9,7 +9,7 @@
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、显式清理和放弃、工具 ASK、审批续接、检查点重启、结果补记、续接、导出恢复及本地 OTLP 追踪 | 离线恢复、审批、取消、清理、检查点、结果补记、续接及本地追踪 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、脚本/显式实时批次、公开输入核对和只读汇总；真实模型批次验收待补齐 | 离线协议/评分/报告/登记/脚本与实时编排 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | COMPLETE：完整和近期视图、确定性证据压缩、结构化模型摘要、四类项目记忆及来源、失效和预算引用 | 离线 CTX01/CTX02 PASS；真实 Docker BLOCKED_ENVIRONMENT；模型质量与成本影响 NOT_RUN |
-| M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 回写/回滚、取消、完整版本核对与首代续写，PowerShell 验收及 Windows 快照读取；未决回写恢复、多代续写、版本清理及 Windows 控制目录与回写待实现 | Linux 文件故障、取消/版本核对/回滚/首代续写 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
+| M5 Windows/apply | PARTIAL：POSIX 审查/审批，Linux 回写/回滚、取消、完整版本核对与首代续写，PowerShell 验收及 Windows 快照/控制目录读取；未决回写恢复、多代续写、版本清理及 Windows 写操作待实现 | Linux 文件故障、取消/版本核对/回滚/首代续写 PASS；真实 Docker 来源全链路及 Windows NOT_RUN |
 
 ## 已实现
 
@@ -1446,4 +1446,21 @@ reparse point 以及并发写句柄。后者需要原生 Windows 执行。Window
 清单及完整归档字节一致。真实 Docker 预检继续返回 4，固定镜像可识别，内存/PID/CPU 限制缺失。
 
 最终 wheel 从仓库外运行完整离线回归，**1460 passed / 4 skipped / 32 deselected**。Ruff、格式和
+mypy（117 个源文件）通过。wheel 与 sdist 构建通过，原开发规格、依赖锁和执行镜像保持一致。
+
+## M5 Windows 控制目录只读核验
+
+共同的控制目录读取接口复用 Windows 原生句柄打开已保存配置、脚本、清单和 blobs。沿用相对名称、
+单文件大小、原始字节与 hash 核对。读取同卷普通文件，拒绝重解析点、硬链接与版本变化。
+`harness diff` 通过该接口读取冻结变更，仍由独立 worker 读取和重建补丁，再核对 SQLite 审计。
+
+结果凭据删除与导出发布仍走 POSIX 写接口，显式要求目录描述符。增加 15 项离线契约，覆盖有界
+读取和拒绝分支、运行配置 hash、Windows 读取路径与独立 diff 核验，以及写操作不会误用当前目录。
+两项原生 Windows 读核验待实机运行。Windows 运行配置写入、导出发布和原子回写仍待适配。
+
+定向套件共 **75 passed / 2 skipped**。仓库外使用安装版 CLI，在源项目目录已移走、可执行文件搜索
+路径为空时读取冻结 diff，主数据库和导出文件内容 hash 一致。篡改补丁时 CLI 退出 6。
+真实 Docker 预检返回 4，固定镜像可识别，仍缺内存/PID/CPU 限制。
+
+最终 wheel 从仓库外运行完整离线回归，**1475 passed / 6 skipped / 32 deselected**。Ruff、格式和
 mypy（117 个源文件）通过。wheel 与 sdist 构建通过，原开发规格、依赖锁和执行镜像保持一致。

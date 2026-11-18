@@ -36,18 +36,20 @@ class DockerResultCapture:
         try:
             directory, name = self._location(receipt.identity)
             with directory:
+                descriptor = directory.descriptor
+                if descriptor is None:
+                    return False
                 fd = os.open(
                     name,
                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                     0o600,
-                    dir_fd=directory.descriptor,
+                    dir_fd=descriptor,
                 )
                 with os.fdopen(fd, "wb") as stream:
                     stream.write(raw)
                     stream.flush()
                     os.fsync(stream.fileno())
-                assert directory.descriptor is not None
-                os.fsync(directory.descriptor)
+                os.fsync(descriptor)
             return True
         except (OSError, ValueError):
             return False
@@ -91,7 +93,8 @@ class DockerResultCapture:
         try:
             directory, name = self._location(identity)
             with directory:
-                os.unlink(name, dir_fd=directory.descriptor)
+                if directory.descriptor is not None:
+                    os.unlink(name, dir_fd=directory.descriptor)
         except (OSError, ValueError):
             # Once SQLite has the result, a leftover capture cannot be consumed again.
             pass

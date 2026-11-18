@@ -1,7 +1,6 @@
 """Inspect a committed change set using only its local control artifacts."""
 
 import hashlib
-import os
 import re
 from contextlib import closing
 from pathlib import Path
@@ -9,6 +8,7 @@ from typing import Literal
 
 from coding_harness.contracts.types import Contract, content_hash
 from coding_harness.contracts.workspace import ChangeSet, WorkspaceLimits
+from coding_harness.evaluation.candidates import CandidateRejected
 from coding_harness.evaluation.files import EvaluationDirectory
 from coding_harness.runtime.workspace_jobs import run_job
 from coding_harness.state.sqlite import SQLiteStore
@@ -44,9 +44,6 @@ async def read_run_diff(state_dir: Path, run_id: str) -> RunDiff:
     prepared = [event for event in events if event.kind == "workspace.prepared"]
     if len(exported) != 1 or len(prepared) != 1 or prepared[0].seq >= exported[0].seq:
         raise DiffRejected("DIFF_HISTORY_INVALID")
-    if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
-        raise DiffRejected("DIFF_SECURE_READ_UNSUPPORTED")
-
     root = state_dir / "runs" / run_id
     try:
         with EvaluationDirectory(root / "changes") as directory:
@@ -55,6 +52,13 @@ async def read_run_diff(state_dir: Path, run_id: str) -> RunDiff:
         receipt = (await run_job("verify-diff", root)).get("diff")
     except TimeoutError:
         raise DiffRejected("DIFF_VERIFY_TIMEOUT") from None
+    except CandidateRejected as exc:
+        code = (
+            "DIFF_SECURE_READ_UNSUPPORTED"
+            if str(exc) == "EVALUATION_SECURE_READ_UNSUPPORTED"
+            else "DIFF_ARTIFACT_INVALID"
+        )
+        raise DiffRejected(code) from None
     except (OSError, ValueError):
         raise DiffRejected("DIFF_ARTIFACT_INVALID") from None
 
