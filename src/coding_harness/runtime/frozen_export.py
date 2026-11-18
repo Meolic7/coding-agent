@@ -4,6 +4,7 @@ import hashlib
 from collections.abc import Callable
 from pathlib import Path
 
+from coding_harness.contracts.types import content_hash
 from coding_harness.contracts.workspace import (
     ChangeSet,
     FileEntry,
@@ -12,7 +13,7 @@ from coding_harness.contracts.workspace import (
 )
 from coding_harness.evaluation.candidates import manifest_hash
 from coding_harness.evaluation.files import EvaluationDirectory
-from coding_harness.runtime.workspaces import PathInventory, excluded
+from coding_harness.runtime.workspaces import PathInventory, excluded, patch_lines
 from coding_harness.tools.schema import relative_path
 
 
@@ -27,16 +28,20 @@ def _path(value: str, validator: Callable[[str], None] | None) -> None:
         validator(value)
 
 
-def _blob(blobs: EvaluationDirectory, entry: FileEntry, limits: WorkspaceLimits) -> None:
+def _blob(blobs: EvaluationDirectory, entry: FileEntry, limits: WorkspaceLimits) -> bytes:
     if entry.size > limits.max_file_bytes:
         raise FrozenExportRejected("FROZEN_SOURCE_SIZE_LIMIT")
     data = blobs.read(entry.content_hash, entry.size)
     if len(data) != entry.size or hashlib.sha256(data).hexdigest() != entry.content_hash:
         raise FrozenExportRejected("FROZEN_SOURCE_BLOB_MISMATCH")
+    return data
 
 
 def read_frozen_export(
-    root: Path, path_validator: Callable[[str], None] | None = None
+    root: Path,
+    path_validator: Callable[[str], None] | None = None,
+    *,
+    require_default_exclusions: bool = True,
 ) -> tuple[WorkspaceSnapshot, ChangeSet, list[FileEntry]]:
     """Verify the complete final file inventory, including replaced/deleted original blobs."""
     limits = WorkspaceLimits()
@@ -55,7 +60,8 @@ def read_frozen_export(
             or not changes.complete
             or changes.reasons
             or changes.diff_truncated
-            or any(
+            or require_default_exclusions
+            and any(
                 item.reason != "DEFAULT_EXCLUSION" or not excluded(item.path)
                 for item in snapshot.exclusions
             )
@@ -65,7 +71,10 @@ def read_frozen_export(
             [f.model_dump() for f in snapshot.files]
         ) or changes.changeset_hash != manifest_hash([f.model_dump() for f in changes.changes]):
             raise FrozenExportRejected("FROZEN_SOURCE_HASH_MISMATCH")
-        if len(snapshot.files) > limits.max_entries or len(changes.changes) > limits.max_entries:
+        if (
+            len(snapshot.files) + len(snapshot.exclusions) > limits.max_entries
+            or len(changes.changes) > limits.max_entries
+        ):
             raise FrozenExportRejected("FROZEN_SOURCE_SIZE_LIMIT")
         files: dict[str, FileEntry] = {}
         inventory = PathInventory()
@@ -117,3 +126,36 @@ def read_frozen_export(
         for path in files:
             inventory.register(path, False)
         return snapshot, changes, [files[path] for path in sorted(files)]
+
+
+def frozen_export_receipt(root: Path) -> dict[str, str]:
+    """Verify the stored patch against the checked original and changed bytes."""
+    snapshot, changes, files = read_frozen_export(root, require_default_exclusions=False)
+    limits = WorkspaceLimits()
+    before = {entry.path: entry for entry in snapshot.files}
+    after = {entry.path: entry for entry in files}
+    offset = 0
+    with (
+        EvaluationDirectory(root / "changes") as exported,
+        EvaluationDirectory(root / "snapshot/blobs") as old_blobs,
+        EvaluationDirectory(root / "changes/blobs") as new_blobs,
+    ):
+        patch = exported.read_relative("changes.patch", limits.max_diff_bytes)
+        for change in sorted(changes.changes, key=lambda item: item.path):
+            old, new = before.get(change.path), after.get(change.path)
+            old_data = _blob(old_blobs, old, limits) if old is not None else None
+            new_data = _blob(new_blobs, new, limits) if new is not None else None
+            for line in patch_lines(change.path, old_data, new_data):
+                encoded = line.encode("utf-8")
+                if not patch.startswith(encoded, offset):
+                    raise FrozenExportRejected("FROZEN_PATCH_MISMATCH")
+                offset += len(encoded)
+        if offset != len(patch):
+            raise FrozenExportRejected("FROZEN_PATCH_MISMATCH")
+    return {
+        "snapshot_id": snapshot.snapshot_id,
+        "manifest_hash": snapshot.manifest_hash,
+        "project_id": content_hash(snapshot.source_root_ref),
+        "changeset_hash": changes.changeset_hash,
+        "patch_hash": hashlib.sha256(patch).hexdigest(),
+    }

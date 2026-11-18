@@ -1,6 +1,7 @@
 """Authorize same-run recovery from settled model and tool history in SQLite."""
 
 import json
+import re
 from dataclasses import dataclass
 
 from coding_harness.contracts.errors import ExecutionUncertain, HarnessError
@@ -8,6 +9,7 @@ from coding_harness.contracts.history import history_hash, partition_history
 from coding_harness.contracts.recovery import attempts_hash, observation_hash
 from coding_harness.contracts.types import (
     Event,
+    ExecutionIdentity,
     ModelBudgetProfile,
     RecoveryReport,
     Run,
@@ -24,6 +26,16 @@ class RecoveredRunRejected(ValueError):
 
 
 @dataclass(frozen=True)
+class RecoveredExport:
+    image_id: str
+    snapshot_id: str
+    manifest_hash: str
+    changeset_hash: str
+    summary_artifact_id: str | None
+    export_hash: str
+
+
+@dataclass(frozen=True)
 class RecoveredRun:
     run: Run
     observation: RecoveryReport
@@ -34,13 +46,16 @@ class RecoveredRun:
     postcheck_attempt_id: str | None
     final_message_id: str | None
     dispatch_live: bool
+    frozen: RecoveredExport | None
 
 
 _CONTROLLER_START = {"run.started", "run.approval_continuing", "run.recovery_continuing"}
 _INTERRUPTION = {"recovery.started", "recovery.observed", "run.recovery_required"}
 
 
-def _recovered_elapsed(run: Run, events: list[Event], observed: Event) -> float:
+def _recovered_elapsed(
+    run: Run, events: list[Event], observed: Event, exported: Event | None
+) -> float:
     start = next((e for e in reversed(events) if e.kind in _CONTROLLER_START), None)
     if start is None or start.seq >= observed.seq:
         raise RecoveredRunRejected("RECOVERY_CONTROLLER_HISTORY_INVALID")
@@ -52,6 +67,12 @@ def _recovered_elapsed(run: Run, events: list[Event], observed: Event) -> float:
     # A graceful loop stop has already persisted its monotonic elapsed time.
     if stop.kind == "run.recovery_required":
         return run.active_seconds_elapsed
+    if exported is not None:
+        if not start.seq < exported.seq < stop.seq:
+            raise RecoveredRunRejected("RECOVERY_CONTROLLER_HISTORY_INVALID")
+        if not start.timestamp <= exported.timestamp <= stop.timestamp:
+            raise RecoveredRunRejected("RECOVERY_CONTROLLER_CLOCK_INVALID")
+        stop = exported
     return run.active_seconds_elapsed + (stop.timestamp - start.timestamp).total_seconds()
 
 
@@ -97,6 +118,116 @@ def _tool_boundary(attempts: list[ToolAttempt], events: list[Event]) -> tuple[in
     return failures, postcheck
 
 
+def _frozen_boundary(
+    events: list[Event], observed: Event, report: RecoveryReport, final_message_id: str | None
+) -> RecoveredExport | None:
+    intents = [event for event in events if event.kind == "workspace.export_intent"]
+    exports = [event for event in events if event.kind == "workspace.exported"]
+    if not intents and not exports:
+        return None
+    if final_message_id is None or len(intents) != 1 or len(exports) != 1:
+        raise RecoveredRunRejected("RECOVERY_WORKSPACE_HISTORY_CLOSED")
+    intent, exported = intents[0], exports[0]
+    prepared = [event for event in events if event.kind == "workspace.prepared"]
+    completions = [
+        event
+        for event in events
+        if event.kind == "model.completed" and event.payload.get("message_id") == final_message_id
+    ]
+    phases = [
+        event for event in events if event.kind == "run.phase_changed" and event.seq < intent.seq
+    ]
+    if (
+        len(prepared) != 1
+        or len(completions) != 1
+        or not phases
+        or phases[-1].payload.get("phase") != "finalizing"
+        or not prepared[0].seq
+        < completions[0].seq
+        < phases[-1].seq
+        < intent.seq
+        < exported.seq
+        < observed.seq
+        or prepared[0].payload.get("volume_name") != f"harness-{report.run_id}"
+        or intent.payload.get("volume_name") != f"harness-{report.run_id}"
+        or exported.payload.get("complete") is not True
+        or exported.payload.get("reasons") != []
+    ):
+        raise RecoveredRunRejected("RECOVERY_FROZEN_EXPORT_AUDIT_MISMATCH")
+    attempt_id = intent.payload.get("attempt_id")
+    helpers = [
+        event
+        for event in events
+        if event.kind == "workspace.execution_created"
+        and event.payload.get("attempt_id") == attempt_id
+    ]
+    if (
+        not isinstance(attempt_id, str)
+        or re.fullmatch(r"attempt_[a-f0-9]{32}", attempt_id) is None
+        or len(helpers) != 1
+        or not intent.seq < helpers[0].seq < exported.seq
+    ):
+        raise RecoveredRunRejected("RECOVERY_FROZEN_EXPORT_AUDIT_MISMATCH")
+    identity = ExecutionIdentity.model_validate(helpers[0].payload)
+    observed_helper = [item for item in report.observations if item.attempt_id == attempt_id]
+    if (
+        identity.backend != "docker"
+        or identity.run_id != report.run_id
+        or identity.container_name != f"harness-{attempt_id}"
+        or re.fullmatch(r"[a-f0-9]{64}", identity.execution_id) is None
+        or len(observed_helper) != 1
+        or observed_helper[0].state not in {"ABSENT", "STOPPED"}
+        or observed_helper[0].state == "STOPPED"
+        and observed_helper[0].identity != identity
+        or any(item.state not in {"ABSENT", "STOPPED"} for item in report.observations)
+    ):
+        raise RecoveredRunRejected("RECOVERY_FROZEN_EXPORT_AUDIT_MISMATCH")
+
+    summaries = [
+        event
+        for event in events
+        if event.kind == "artifact.created" and event.payload.get("kind") == "run-summary"
+    ]
+    if len(summaries) > 1 or summaries and not exported.seq < summaries[0].seq < observed.seq:
+        raise RecoveredRunRejected("RECOVERY_FROZEN_SUMMARY_AUDIT_MISMATCH")
+    summary = summaries[0].payload.get("artifact_id") if summaries else None
+    if summaries and (
+        not isinstance(summary, str) or re.fullmatch(r"artifact_[a-f0-9]{32}", summary) is None
+    ):
+        raise RecoveredRunRejected("RECOVERY_FROZEN_SUMMARY_AUDIT_MISMATCH")
+    image = prepared[0].payload.get("image_id")
+    snapshot = prepared[0].payload.get("snapshot_id")
+    manifest = prepared[0].payload.get("manifest_hash")
+    changes = exported.payload.get("changeset_hash")
+    if (
+        not isinstance(image, str)
+        or re.fullmatch(r"sha256:[a-f0-9]{64}", image) is None
+        or not isinstance(snapshot, str)
+        or re.fullmatch(r"snapshot_[a-f0-9]{32}", snapshot) is None
+        or not isinstance(manifest, str)
+        or re.fullmatch(r"[a-f0-9]{64}", manifest) is None
+        or not isinstance(changes, str)
+        or re.fullmatch(r"[a-f0-9]{64}", changes) is None
+    ):
+        raise RecoveredRunRejected("RECOVERY_FROZEN_EXPORT_AUDIT_MISMATCH")
+    export_hash = content_hash(
+        json.dumps(
+            [
+                event.model_dump_json()
+                for event in [prepared[0], intent, helpers[0], exported, *summaries]
+            ]
+        )
+    )
+    return RecoveredExport(
+        image,
+        snapshot,
+        manifest,
+        changes,
+        summary if isinstance(summary, str) else None,
+        export_hash,
+    )
+
+
 class RecoveredRuns:
     def __init__(
         self,
@@ -134,8 +265,6 @@ class RecoveredRuns:
                 e.kind
                 in {
                     "recovery.checkpoint_restarted",
-                    "workspace.export_intent",
-                    "workspace.exported",
                     "workspace.cleaned",
                     "workspace.monitor_failed",
                 }
@@ -143,10 +272,6 @@ class RecoveredRuns:
             ):
                 raise RecoveredRunRejected("RECOVERY_WORKSPACE_HISTORY_CLOSED")
             report = RecoveryReport.model_validate(observed.payload)
-            if report.workspace != "AVAILABLE" or set(report.blockers) - {
-                "EXPLICIT_REPLAN_REQUIRED"
-            }:
-                raise RecoveredRunRejected("RECOVERY_WORKSPACE_OBSERVATION_INCOMPLETE")
 
             messages = self.store.messages(run_id)
             try:
@@ -175,6 +300,14 @@ class RecoveredRuns:
                 messages[-1] != final or pending or not final.content.strip()
             ):
                 raise RecoveredRunRejected("RECOVERY_FINAL_REPLY_INVALID")
+            frozen = _frozen_boundary(events, observed, report, final.message_id if final else None)
+            allowed_blockers = {"EXPLICIT_REPLAN_REQUIRED"}
+            if frozen is not None and report.workspace == "MISSING":
+                allowed_blockers.add("WORKSPACE_MISSING")
+            elif report.workspace != "AVAILABLE":
+                raise RecoveredRunRejected("RECOVERY_WORKSPACE_OBSERVATION_INCOMPLETE")
+            if set(report.blockers) - allowed_blockers:
+                raise RecoveredRunRejected("RECOVERY_WORKSPACE_OBSERVATION_INCOMPLETE")
             if self.model_profile is None:
                 if requests:
                     raise RecoveredRunRejected("RECOVERY_MODEL_HISTORY_UNSETTLED")
@@ -206,13 +339,20 @@ class RecoveredRuns:
             if (
                 not attempts
                 and final is None
+                or frozen is not None
+                and postcheck is not None
                 or [a.result for a in attempts]
                 != [m.tool_result for m in messages if m.role == "tool"]
                 or {a.tool_call_id for a in attempts}.intersection(c.tool_call_id for c in pending)
                 or run.tool_calls < sum(a.status != "NOT_EXECUTED" for a in attempts)
             ):
                 raise RecoveredRunRejected("RECOVERY_TOOL_HISTORY_INVALID")
-            elapsed = _recovered_elapsed(run, events, observed)
+            exported = (
+                next(e for e in events if e.kind == "workspace.exported")
+                if frozen is not None
+                else None
+            )
+            elapsed = _recovered_elapsed(run, events, observed, exported)
             needed_turns = run.model_turns + int(final is None)
             if (
                 elapsed >= run.budget.max_active_seconds
@@ -230,6 +370,7 @@ class RecoveredRuns:
                         [usage.model_dump_json() for usage in usages],
                         [request.model_dump_json() for request in requests],
                         expected_observation,
+                        frozen.export_hash if frozen else None,
                     ]
                 )
             )
@@ -243,6 +384,7 @@ class RecoveredRuns:
                 postcheck,
                 final.message_id if final is not None else None,
                 next_profile is not None,
+                frozen,
             )
 
     def begin(self, expected: RecoveredRun, volume_hash: str) -> None:
@@ -254,6 +396,7 @@ class RecoveredRuns:
                 or actual.elapsed != expected.elapsed
                 or actual.postcheck_attempt_id is not None
                 or actual.dispatch_live != expected.dispatch_live
+                or actual.frozen is not None
             ):
                 raise RecoveredRunRejected("RECOVERY_STATE_CHANGED")
             run = actual.run.model_copy(
@@ -280,3 +423,51 @@ class RecoveredRuns:
                     "dispatch_live": actual.dispatch_live,
                 },
             )
+
+    def finish_frozen(self, expected: RecoveredRun, summary_artifact: str, patch_hash: str) -> Run:
+        run_id = expected.run.run_id
+        with self.store.transaction():
+            actual = self.inspect(run_id, expected.observation_hash)
+            frozen = actual.frozen
+            if (
+                actual != expected
+                or frozen is None
+                or re.fullmatch(r"artifact_[a-f0-9]{32}", summary_artifact) is None
+                or re.fullmatch(r"[a-f0-9]{64}", patch_hash) is None
+                or frozen.summary_artifact_id not in (None, summary_artifact)
+            ):
+                raise RecoveredRunRejected("RECOVERY_STATE_CHANGED")
+            final = self.store.messages(run_id)[-1]
+            if final.message_id != actual.final_message_id:
+                raise RecoveredRunRejected("RECOVERY_STATE_CHANGED")
+            run = actual.run.model_copy(
+                update={
+                    "status": RunStatus.COMPLETED,
+                    "phase": "done",
+                    "final_output": final.content,
+                    "error": None,
+                    "active_seconds_elapsed": actual.elapsed,
+                    "repeated_tool_failures": actual.failures,
+                }
+            )
+            if frozen.summary_artifact_id is None:
+                self.store._event(
+                    run_id,
+                    "artifact.created",
+                    {"artifact_id": summary_artifact, "kind": "run-summary"},
+                )
+            self.store._save_run(run)
+            self.store._event(
+                run_id,
+                "recovery.frozen_export_finalized",
+                {
+                    "observation_hash": actual.observation_hash,
+                    "control_hash": actual.control_hash,
+                    "export_hash": frozen.export_hash,
+                    "final_message_id": actual.final_message_id,
+                    "patch_hash": patch_hash,
+                    "artifact_id": summary_artifact,
+                },
+            )
+            self.store._event(run_id, "run.completed", {"status": "COMPLETED", "error_code": None})
+            return run

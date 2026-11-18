@@ -337,6 +337,20 @@ def _newline(data: bytes) -> str:
     return "CRLF" if crlf else "LF" if lf else "NONE"
 
 
+def patch_lines(path: str, old: bytes | None, new: bytes | None) -> Iterator[str]:
+    before, after = old or b"", new or b""
+    if _newline(before) == "BINARY" or _newline(after) == "BINARY":
+        yield f"Binary files differ: {path}\n"
+        return
+    for line in difflib.unified_diff(
+        before.decode("utf-8").splitlines(keepends=True),
+        after.decode("utf-8").splitlines(keepends=True),
+        fromfile=f"a/{path}" if old is not None else "/dev/null",
+        tofile=f"b/{path}" if new is not None else "/dev/null",
+    ):
+        yield line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+
+
 def _archive_contents(
     source: BinaryIO, output: Path, limits: WorkspaceLimits
 ) -> tuple[dict[str, FileEntry], list[str]]:
@@ -460,18 +474,7 @@ def export_archive(
         )
         if diff_truncated:
             continue
-        if _newline(old_data) == "BINARY" or _newline(new_data) == "BINARY":
-            delta = iter([f"Binary files differ: {path}\n"])
-        else:
-            delta = difflib.unified_diff(
-                old_data.decode("utf-8").splitlines(keepends=True),
-                new_data.decode("utf-8").splitlines(keepends=True),
-                fromfile=f"a/{path}" if old else "/dev/null",
-                tofile=f"b/{path}" if new else "/dev/null",
-            )
-        for line in delta:
-            if not line.endswith("\n"):
-                line += "\n\\ No newline at end of file\n"
+        for line in patch_lines(path, old_data if old else None, new_data if new else None):
             patch_size += len(line.encode("utf-8"))
             if patch_size > limits.max_diff_bytes:
                 diff_truncated = True

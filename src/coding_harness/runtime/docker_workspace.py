@@ -29,6 +29,7 @@ from coding_harness.runtime.docker_recovery import (
 )
 from coding_harness.runtime.docker_runner import DockerRunner
 from coding_harness.runtime.run_setup import SetupRejected, validate_snapshot
+from coding_harness.runtime.run_summary import completed_summary
 from coding_harness.runtime.workspace_jobs import checkpoint_directory, checkpoint_snapshot, run_job
 from coding_harness.runtime.workspaces import WorkspaceError
 from coding_harness.tools.schema import RunCommand, normalize
@@ -610,26 +611,14 @@ class DockerWorkspace:
             if changes.get("complete") is not True:
                 raise WorkspaceError("INCOMPLETE_CHANGESET")
             run = self.store.read_run(run_id)
-            report = {
-                "schema_version": 1,
-                "run_id": run_id,
-                "status": "COMPLETED",
-                "state_authority": "SQLite; this artifact is valid after the run commits COMPLETED",
-                "execution_mode": "docker",
-                "verification": "NOT_GRADED",
-                "final_output": final_output,
-                "image_id": self.runner.report.image_id,
-                "changeset_hash": changes["changeset_hash"],
-                "model_turns": run.model_turns,
-                "tool_calls": run.tool_calls,
-                "usage": [usage.model_dump(mode="json") for usage in self.store.usages(run_id)],
-                "tool_results": [
-                    attempt.result.model_dump(mode="json")
-                    for attempt in self.store.attempts(run_id)
-                    if attempt.result
-                ],
-            }
-            reference = self.runner.artifacts.save("run-summary", json.dumps(report).encode())
+            report = completed_summary(
+                self.store,
+                run,
+                final_output,
+                self.runner.report.image_id,
+                changes["changeset_hash"],
+            )
+            reference = self.runner.artifacts.save("run-summary", report)
             self.store.event(
                 run_id, "artifact.created", {"artifact_id": reference, "kind": "run-summary"}
             )

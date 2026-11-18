@@ -86,6 +86,7 @@ from coding_harness.policy.approvals import ApprovalService
 from coding_harness.runtime.checkpoints import inspect_checkpoint
 from coding_harness.runtime.docker_plan import SandboxUnavailable
 from coding_harness.runtime.doctor import DockerReport, doctor
+from coding_harness.runtime.recovered_export import finish_recovered_export
 from coding_harness.runtime.recovered_workspace import capture_workspace
 from coding_harness.runtime.run_setup import SetupRejected, load_setup
 from coding_harness.state.apply import ApplyOperationRejected, ApplyOperations
@@ -1268,20 +1269,27 @@ def continue_recovered_command(
         effective_config = setup.config.model_copy(
             update={"sandbox": setup.config.sandbox.model_copy(update={"image": setup.image_id})}
         )
-        report = _checkpoint_docker(effective_config, as_json)
+        report = _checkpoint_docker(effective_config, as_json) if plan.frozen is None else None
         sink = (
             (lambda _: None) if as_json else lambda value: console.print(safe_text(value), end="")
         )
         with closing(SQLiteStore(database)) as store:
-            application, _, workspace = build_recovered_continuation(
-                settings.state_dir, setup, plan, sink, store, report
-            )
-            summary = asyncio.run(application.continue_recovered(run_id))
+            if report is None:
+                summary = asyncio.run(
+                    finish_recovered_export(settings.state_dir, store, setup, plan)
+                )
+                root = settings.state_dir / "runs" / run_id
+            else:
+                application, _, workspace = build_recovered_continuation(
+                    settings.state_dir, setup, plan, sink, store, report
+                )
+                summary = asyncio.run(application.continue_recovered(run_id))
+                root = workspace.root
             artifacts = {}
             if any(event.kind == "workspace.exported" for event in store.events(run_id)):
                 artifacts = {
-                    "changes": str(workspace.root / "changes" / "changes.json"),
-                    "patch": str(workspace.root / "changes" / "changes.patch"),
+                    "changes": str(root / "changes" / "changes.json"),
+                    "patch": str(root / "changes" / "changes.patch"),
                 }
             output({**summary.model_dump(mode="json"), "artifacts": artifacts}, as_json=as_json)
         raise typer.Exit(_EXIT.get(summary.run.status, 6))

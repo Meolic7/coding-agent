@@ -13,6 +13,7 @@ from coding_harness.contracts.checkpoint import (
 from coding_harness.contracts.types import content_hash
 from coding_harness.contracts.workspace import WorkspaceSnapshot
 from coding_harness.runtime.docker_client import BoundedProcess
+from coding_harness.runtime.frozen_export import frozen_export_receipt
 from coding_harness.runtime.workspaces import (
     WorkspaceError,
     blocked_changeset,
@@ -22,11 +23,13 @@ from coding_harness.runtime.workspaces import (
     write_snapshot_archive,
 )
 
+_OPERATIONS = {"snapshot", "archive", "export", "blocked", "checkpoint", "capture", "verify-export"}
+
 
 async def run_job(
     operation: str, *arguments: Path | str, timeout_seconds: float = 30
 ) -> dict[str, object]:
-    if operation not in {"snapshot", "archive", "export", "blocked", "checkpoint", "capture"}:
+    if operation not in _OPERATIONS:
         raise ValueError("Unsupported workspace job")
     process = BoundedProcess(sys.executable)
     result = await process.call(
@@ -91,9 +94,7 @@ def _receipt(snapshot: WorkspaceSnapshot) -> CheckpointSnapshot:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "operation", choices=["snapshot", "archive", "export", "blocked", "checkpoint", "capture"]
-    )
+    parser.add_argument("operation", choices=sorted(_OPERATIONS))
     parser.add_argument("arguments", nargs="+")
     args = parser.parse_args()
     paths = [Path(value) for value in args.arguments]
@@ -150,6 +151,8 @@ def main() -> int:
             with paths[0].open("rb") as stream:
                 snapshot = snapshot_archive(stream, baseline, paths[2], snapshot_id)
             response = {"snapshot": _receipt(snapshot).model_dump(mode="json")}
+        elif args.operation == "verify-export" and len(paths) == 1:
+            response = {"export": frozen_export_receipt(paths[0])}
         else:
             raise ValueError("Invalid job parameters")
         print(json.dumps({"status": "ok", **response}))

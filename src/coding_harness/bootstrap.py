@@ -656,6 +656,8 @@ def build_recovered_continuation(
     client: DockerTransport | None = None,
 ) -> tuple[Application, Run, DockerWorkspace]:
     run = plan.run
+    if plan.frozen is not None:
+        raise SetupRejected("RECOVERY_FROZEN_EXPORT_ALREADY_SAVED")
     if setup.run_id != run.run_id:
         raise SetupRejected("CONTINUATION_RUN_MISMATCH")
     config = setup.config.model_copy(
