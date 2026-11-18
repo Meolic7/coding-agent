@@ -1,16 +1,13 @@
 """Windows control-read policy and native read-only command paths."""
 
 import asyncio
-import hashlib
 import os
-from contextlib import nullcontext
 from dataclasses import replace
 
 import pytest
 from test_cli_diff import fixture_export, invoke
 from test_windows_snapshot import FixtureHandles
 
-from coding_harness import __version__
 from coding_harness.config import Config
 from coding_harness.contracts.recovery import CapturedResult
 from coding_harness.contracts.types import (
@@ -24,15 +21,13 @@ from coding_harness.contracts.types import (
 from coding_harness.core.application import Application
 from coding_harness.evaluation import files
 from coding_harness.evaluation.candidates import CandidateRejected
-from coding_harness.models.openai_compatible import SYSTEM_PROMPT
 from coding_harness.models.scripts import ScriptDefinition
 from coding_harness.runtime import diff, export_recovery, result_capture, run_setup
 from coding_harness.runtime.run_setup import (
-    RunSetup,
     SetupRejected,
     load_saved_script,
     load_setup,
-    tool_schema_hash,
+    save_setup,
 )
 from coding_harness.runtime.windows_files import WindowsReadUnsupported, WindowsReparsePoint
 from coding_harness.runtime.workspaces import WorkspaceError
@@ -141,9 +136,7 @@ def test_posix_writers_never_use_cwd_when_only_reader_is_available(tmp_path, mon
     canary = tmp_path / f"result-{identity.attempt_id}.json"
     canary.write_bytes(b"unrelated cwd data")
 
-    class ReadOnlyDirectory(nullcontext):
-        descriptor = None
-
+    class ReadOnlyDirectory(files.EvaluationDirectory):
         def __enter__(self):
             return self
 
@@ -208,28 +201,20 @@ def test_windows_saved_setup_and_script_binding(tmp_path, store, monkeypatch, na
     run = Application.initialize_run(
         store, "fixture", config.run, model, "fixture-project", "docker"
     )
-    setup = RunSetup(
-        run_id=run.run_id,
-        session_id=run.session_id,
-        project_id="fixture-project",
-        task_hash=content_hash(run.task_text),
-        config=config,
-        provider="scripted",
-        model_config_hash=model,
-        script_hash=script.digest,
-        image_id="sha256:" + "1" * 64,
-        policy_revision=run.policy_revision,
-        system_prompt_hash=content_hash(SYSTEM_PROMPT),
-        tool_schema_hash=tool_schema_hash(),
-        package_version=__version__,
-    )
     directory = state / run.run_id
     directory.mkdir()
+    image_id = "sha256:" + "1" * 64
+    setup = save_setup(store, state, run, config, image_id, "scripted", script_hash=script.digest)
     raw = setup.model_dump_json().encode()
     setup_path = directory / "run-setup.json"
     script_path = directory / "run-script.json"
-    setup_path.write_bytes(raw)
-    script_path.write_bytes(script.model_dump_json().encode())
+    files.write_new_control_file(script_path, script.model_dump_json().encode(), durable=False)
+    with pytest.raises(FileExistsError):
+        save_setup(store, state, run, config, image_id, "scripted", script_hash=script.digest)
+    assert (
+        len([event for event in store.events(run.run_id) if event.kind == "run.setup_saved"]) == 1
+    )
+    assert setup_path.read_bytes() == raw
     if not native:
 
         def create_handles():
@@ -240,16 +225,6 @@ def test_windows_saved_setup_and_script_binding(tmp_path, store, monkeypatch, na
 
         monkeypatch.setattr(files, "WindowsFiles", create_handles)
         monkeypatch.setattr(run_setup, "EvaluationDirectory", SimulatedWindowsDirectory)
-    store.event(
-        run.run_id,
-        "run.setup_saved",
-        {
-            "setup_hash": hashlib.sha256(raw).hexdigest(),
-            "config_revision": config.revision,
-            "provider": "scripted",
-            "image_id": setup.image_id,
-        },
-    )
     store.event(
         run.run_id,
         "model.configured",

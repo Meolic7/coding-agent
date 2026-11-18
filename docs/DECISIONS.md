@@ -806,3 +806,15 @@ Ctrl+C 用例先观察实际容器运行，再通过新终端核对同一尝试�
 控制目录复用 Windows 原生句柄，限定本地盘符、相对文件名、同卷普通文件和精确字节上限。
 在读取末尾核对文件版本与长度，保存的运行配置和冻结变更继续走原始 hash、审计与格式验证。
 POSIX 写操作显式取得可用的目录描述符后执行，避免把只读句柄误当作当前目录的写入权。
+
+## Windows 控制文件以同目录独占重命名发布
+
+运行配置、脚本、公开模型描述、恢复快照副本和执行结果凭据复用固定的控制目录接口。
+Windows 通过已打开目录的句柄独占创建随机临时名称，单次最多写 64 KiB，经 `FlushFileBuffers`
+后由 `NtSetInformationFile` 以同目录、不覆盖的方式发布最终名称。冲突或失败时按原句柄移除
+临时文件。进程崩溃可能遗留未引用的临时名，恢复流程仍依赖固定名称、内容 hash 和 SQLite 审计。
+[Windows 文件重命名](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)
+[Windows 文件刷盘](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers)
+
+凭据清理限定在原执行尝试名称，通过禁止共享的句柄核对同卷、普通文件和单链接。POSIX 继续使用
+目录描述符、独占创建和原凭据刷盘规则。冻结导出发布和审批后的宿主回写仍需要独立的写入能力检查。

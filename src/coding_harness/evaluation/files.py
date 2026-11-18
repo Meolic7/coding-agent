@@ -1,4 +1,4 @@
-"""Bounded anchored reads of explicitly selected control artifacts."""
+"""Anchored access to explicitly selected control artifacts."""
 
 import json
 import os
@@ -80,10 +80,22 @@ class _WindowsArtifactDirectory:
         self.handle = None
         self.stack.close()
 
-    def read(self, parts: list[str], limit: int) -> bytes:
+    def _opened(self) -> tuple[WindowsFiles, int]:
         reader, parent = self.reader, self.handle
         if reader is None or parent is None:
             raise ValueError("Evaluation directory is not open")
+        return reader, parent
+
+    def write_new(self, name: str, data: bytes) -> None:
+        reader, parent = self._opened()
+        reader.write_new(parent, name, data)
+
+    def remove_file(self, name: str) -> None:
+        reader, parent = self._opened()
+        reader.remove_file(parent, name)
+
+    def read(self, parts: list[str], limit: int) -> bytes:
+        reader, parent = self._opened()
         try:
             for part in parts:
                 validate_component(part)
@@ -212,6 +224,44 @@ class EvaluationDirectory:
     def read_json(self, name: str, limit: int) -> object:
         """Read bounded control JSON with duplicate and nonfinite fields rejected."""
         return _json(self.read_file(name, limit))
+
+    def write_new(self, name: str, data: bytes, *, durable: bool = True) -> None:
+        if relative_path(name) != name or "/" in name:
+            raise ValueError("Invalid control file name")
+        if self._windows is not None:
+            self._windows.write_new(name, data)
+            return
+        descriptor = self.descriptor
+        if descriptor is None:
+            raise OSError("CONTROL_FILE_SECURE_WRITE_UNSUPPORTED")
+        fd = os.open(
+            name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=descriptor,
+        )
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            if durable:
+                stream.flush()
+                os.fsync(stream.fileno())
+        if durable:
+            os.fsync(descriptor)
+
+    def remove_file(self, name: str) -> None:
+        if relative_path(name) != name or "/" in name:
+            raise ValueError("Invalid control file name")
+        if self._windows is not None:
+            self._windows.remove_file(name)
+            return
+        if self.descriptor is None:
+            raise OSError("CONTROL_FILE_SECURE_WRITE_UNSUPPORTED")
+        os.unlink(name, dir_fd=self.descriptor)
+
+
+def write_new_control_file(path: Path, data: bytes, *, durable: bool = True) -> None:
+    with EvaluationDirectory(path.parent) as control:
+        control.write_new(path.name, data, durable=durable)
 
 
 def inspect_candidate(

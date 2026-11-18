@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Literal
 
@@ -17,7 +17,11 @@ from coding_harness.contracts.interfaces import StateStore
 from coding_harness.contracts.types import Contract, ModelBudgetProfile, Run, content_hash, new_id
 from coding_harness.contracts.workspace import WorkspaceLimits, WorkspaceSnapshot
 from coding_harness.evaluation.candidates import manifest_hash
-from coding_harness.evaluation.files import EvaluationDirectory, parse_control_json
+from coding_harness.evaluation.files import (
+    EvaluationDirectory,
+    parse_control_json,
+    write_new_control_file,
+)
 from coding_harness.models.openai_compatible import SYSTEM_PROMPT
 from coding_harness.models.scripts import ScriptDefinition
 from coding_harness.runtime.workspaces import PathInventory, excluded
@@ -95,12 +99,7 @@ def save_setup(
     raw = setup.model_dump_json().encode()
     if len(raw) > 2 * 1024 * 1024:
         raise SetupRejected("RUN_SETUP_SIZE_LIMIT")
-    path = state_dir / run.run_id / "run-setup.json"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "wb") as output:
-        output.write(raw)
-        output.flush()
-        os.fsync(output.fileno())
+    write_new_control_file(state_dir / run.run_id / "run-setup.json", raw)
     store.event(
         run.run_id,
         "run.setup_saved",
@@ -201,6 +200,7 @@ def validate_snapshot(
         with (
             EvaluationDirectory(root) as control,
             EvaluationDirectory(root / "blobs") as blobs,
+            ExitStack() as copying,
         ):
             snapshot = WorkspaceSnapshot.model_validate(control.read_json("manifest.json", 8 << 20))
             if (
@@ -223,9 +223,12 @@ def validate_snapshot(
             inventory = PathInventory()
             seen: set[str] = set()
             copied: set[str] = set()
+            copy_target = None
             if destination is not None:
                 destination.mkdir(mode=0o700)
-                (destination / "blobs").mkdir(mode=0o700)
+                blob_dir = destination / "blobs"
+                blob_dir.mkdir(mode=0o700)
+                copy_target = copying.enter_context(EvaluationDirectory(blob_dir))
             for entry in snapshot.files:
                 if (
                     relative_path(entry.path) != entry.path
@@ -242,22 +245,18 @@ def validate_snapshot(
                     or hashlib.sha256(data).hexdigest() != entry.content_hash
                 ):
                     raise SetupRejected("WORKSPACE_SNAPSHOT_BLOB_MISMATCH")
-                if destination is not None and entry.content_hash not in copied:
-                    _write_snapshot_copy(destination / "blobs" / entry.content_hash, data)
+                if copy_target is not None and entry.content_hash not in copied:
+                    copy_target.write_new(entry.content_hash, data, durable=False)
                     copied.add(entry.content_hash)
             if destination is not None:
                 snapshot = snapshot.model_copy(update={"snapshot_id": new_id("snapshot")})
-                _write_snapshot_copy(
-                    destination / "manifest.json", snapshot.model_dump_json().encode()
+                write_new_control_file(
+                    destination / "manifest.json",
+                    snapshot.model_dump_json().encode(),
+                    durable=False,
                 )
             return snapshot
     except SetupRejected:
         raise
     except (OSError, ValueError, RecursionError):
         raise SetupRejected("WORKSPACE_SNAPSHOT_UNAVAILABLE") from None
-
-
-def _write_snapshot_copy(path: Path, data: bytes) -> None:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "wb") as stream:
-        stream.write(data)

@@ -1,4 +1,4 @@
-"""Windows handle-relative reads on local drives with no reparse traversal."""
+"""Windows handle-relative file operations on local drives with no reparse traversal."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
 
 _FILE_ATTRIBUTE_DIRECTORY = 0x10
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
@@ -18,18 +19,23 @@ _CASE_INSENSITIVE = 0x40
 _DONT_REPARSE = 0x1000
 _READ_ATTRIBUTES = 0x80
 _TRAVERSE = 0x20
+_DELETE = 0x10000
 _SYNCHRONIZE = 0x100000
+_GENERIC_WRITE = 0x40000000  # Required by FlushFileBuffers.
 _SHARE_READ = 1
 _SHARE_WRITE = 2
 _OPEN_EXISTING = 3
 _BACKUP_SEMANTICS = 0x02000000
 _WIN32_OPEN_REPARSE_POINT = 0x00200000
 _OPEN = 1
+_CREATE = 2
 _DIRECTORY_FILE = 1
 _NON_DIRECTORY_FILE = 0x40
 _SYNCHRONOUS_IO = 0x20
 _NT_OPEN_REPARSE_POINT = 0x00200000
 _REPARSE_ENCOUNTERED = 0xC000050B
+_RENAME_INFORMATION = 10
+_DISPOSITION_INFORMATION = 13
 _INVALID_HANDLE = ctypes.c_void_p(-1).value
 
 # FILE_ID_EXTD_DIR_INFO up to (but excluding) FileName. Directory batches are
@@ -70,6 +76,15 @@ class _ObjectAttributes(ctypes.Structure):
 
 class _IoStatus(ctypes.Structure):
     _fields_ = [("status_or_pointer", ctypes.c_void_p), ("information", ctypes.c_size_t)]
+
+
+class _RenameInformation(ctypes.Structure):
+    _fields_ = [
+        ("flags", ctypes.c_uint32),
+        ("root_directory", ctypes.c_void_p),
+        ("name_length", ctypes.c_uint32),
+        ("name", ctypes.c_uint16),
+    ]
 
 
 @dataclass(frozen=True)
@@ -201,6 +216,15 @@ class WindowsFiles:
             ctypes.c_uint32,
         ]
         self.open_relative.restype = ctypes.c_int32
+        self.set_information = nt.NtSetInformationFile
+        self.set_information.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(_IoStatus),
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_int32,
+        ]
+        self.set_information.restype = ctypes.c_int32
         self.to_winerror = nt.RtlNtStatusToDosError
         self.to_winerror.argtypes = [ctypes.c_int32]
         self.to_winerror.restype = ctypes.c_uint32
@@ -230,6 +254,12 @@ class WindowsFiles:
             ctypes.c_void_p,
         ]
         self.read_file.restype = ctypes.c_int32
+        self.write_file = kernel.WriteFile
+        self.write_file.argtypes = self.read_file.argtypes
+        self.write_file.restype = ctypes.c_int32
+        self.flush_file = kernel.FlushFileBuffers
+        self.flush_file.argtypes = [ctypes.c_void_p]
+        self.flush_file.restype = ctypes.c_int32
         self.close = kernel.CloseHandle
         self.close.argtypes = [ctypes.c_void_p]
         self.close.restype = ctypes.c_int32
@@ -278,8 +308,22 @@ class WindowsFiles:
                 raise WindowsReadUnsupported("WINDOWS_PROJECT_PATH_UNSUPPORTED")
             yield canonical, handle
 
+    def _require_success(self, code: int, error: str) -> None:
+        if code >= 0:
+            return
+        if code & 0xFFFFFFFF == _REPARSE_ENCOUNTERED:
+            raise WindowsReparsePoint("WINDOWS_REPARSE_POINT")
+        winerror = self.to_winerror(code)
+        if winerror in {2, 3}:
+            raise FileNotFoundError("WINDOWS_RELATIVE_ENTRY_MISSING")
+        if winerror in {80, 183}:
+            raise FileExistsError("WINDOWS_RELATIVE_ENTRY_EXISTS")
+        raise OSError(error)
+
     @contextmanager
-    def child(self, parent: int, name: str, *, directory: bool | None) -> Iterator[int]:
+    def _relative_handle(
+        self, parent: int, name: str, access: int, share: int, disposition: int, options: int
+    ) -> Iterator[int]:
         validate_component(name)
         encoded = name.encode("utf-16-le")
         buffer = ctypes.create_string_buffer(encoded + b"\0\0")
@@ -292,15 +336,6 @@ class WindowsFiles:
             None,
             None,
         )
-        access = _READ_ATTRIBUTES | _SYNCHRONIZE
-        if directory is not None:
-            access |= 1  # FILE_LIST_DIRECTORY or FILE_READ_DATA.
-        if directory:
-            access |= _TRAVERSE
-        share = _SHARE_READ if directory is False else _SHARE_READ | _SHARE_WRITE
-        options = _NT_OPEN_REPARSE_POINT | _SYNCHRONOUS_IO
-        if directory is not None:
-            options |= _DIRECTORY_FILE if directory else _NON_DIRECTORY_FILE
         status = _IoStatus()
         opened = ctypes.c_void_p()
         code = self.open_relative(
@@ -311,17 +346,12 @@ class WindowsFiles:
             None,
             0,
             share,
-            _OPEN,
-            options,
+            disposition,
+            options | _NT_OPEN_REPARSE_POINT | _SYNCHRONOUS_IO,
             None,
             0,
         )
-        if code < 0:
-            if code & 0xFFFFFFFF == _REPARSE_ENCOUNTERED:
-                raise WindowsReparsePoint("WINDOWS_REPARSE_POINT")
-            if self.to_winerror(code) in {2, 3}:
-                raise FileNotFoundError("WINDOWS_RELATIVE_ENTRY_MISSING")
-            raise OSError("WINDOWS_RELATIVE_OPEN_FAILED")
+        self._require_success(code, "WINDOWS_RELATIVE_OPEN_FAILED")
         handle = opened.value
         if handle is None or handle == _INVALID_HANDLE:
             raise OSError("WINDOWS_RELATIVE_OPEN_FAILED")
@@ -329,6 +359,96 @@ class WindowsFiles:
             yield handle
         finally:
             self.close(handle)
+
+    @contextmanager
+    def child(self, parent: int, name: str, *, directory: bool | None) -> Iterator[int]:
+        access = _READ_ATTRIBUTES | _SYNCHRONIZE
+        if directory is not None:
+            access |= 1  # FILE_LIST_DIRECTORY or FILE_READ_DATA.
+        if directory:
+            access |= _TRAVERSE
+        share = _SHARE_READ if directory is False else _SHARE_READ | _SHARE_WRITE
+        options = 0
+        if directory is not None:
+            options = _DIRECTORY_FILE if directory else _NON_DIRECTORY_FILE
+        with self._relative_handle(parent, name, access, share, _OPEN, options) as handle:
+            yield handle
+
+    def _regular_child(self, parent: int, handle: int) -> None:
+        root = self.version(parent)
+        node = self.version(handle)
+        if (
+            root.unsafe
+            or not root.directory
+            or node.unsafe
+            or node.directory
+            or node.volume != root.volume
+            or node.links != 1
+        ):
+            raise OSError("WINDOWS_CONTROL_FILE_TYPE_INVALID")
+
+    def write_new(self, parent: int, name: str, data: bytes) -> None:
+        """Publish flushed bytes as a new sibling of an exclusively held staging file."""
+        validate_component(name)
+        pending = f"pending_{uuid4().hex}"
+        with self._relative_handle(
+            parent,
+            pending,
+            _READ_ATTRIBUTES | _SYNCHRONIZE | _GENERIC_WRITE | _DELETE,
+            0,
+            _CREATE,
+            _NON_DIRECTORY_FILE,
+        ) as handle:
+            try:
+                self._regular_child(parent, handle)
+                offset = 0
+                while offset < len(data):
+                    chunk = data[offset : offset + 65536]
+                    count = ctypes.c_uint32()
+                    if not self.write_file(handle, chunk, len(chunk), ctypes.byref(count), None):
+                        raise OSError("WINDOWS_CONTROL_FILE_WRITE_FAILED")
+                    if not 0 < count.value <= len(chunk):
+                        raise OSError("WINDOWS_CONTROL_FILE_WRITE_FAILED")
+                    offset += count.value
+                if not self.flush_file(handle):
+                    raise OSError("WINDOWS_CONTROL_FILE_FLUSH_FAILED")
+                self._rename_sibling(handle, name)
+            except BaseException:
+                try:
+                    self._mark_delete(handle)
+                except OSError:
+                    # An unreferenced staging file is never consumed as a receipt or manifest.
+                    pass
+                raise
+
+    def _rename_sibling(self, handle: int, name: str) -> None:
+        raw = name.encode("utf-16-le")
+        offset = _RenameInformation.name.offset
+        buffer = ctypes.create_string_buffer(
+            max(ctypes.sizeof(_RenameInformation), offset + len(raw) + 2)
+        )
+        info = _RenameInformation.from_buffer(buffer)
+        # Zero ReplaceIfExists and RootDirectory keep the rename exclusive and in this directory.
+        info.name_length = len(raw)
+        ctypes.memmove(ctypes.addressof(buffer) + offset, raw, len(raw))
+        code = self.set_information(
+            handle, ctypes.byref(_IoStatus()), buffer, len(buffer), _RENAME_INFORMATION
+        )
+        self._require_success(code, "WINDOWS_CONTROL_FILE_RENAME_FAILED")
+
+    def _mark_delete(self, handle: int) -> None:
+        delete = ctypes.c_ubyte(1)
+        code = self.set_information(
+            handle, ctypes.byref(_IoStatus()), ctypes.byref(delete), 1, _DISPOSITION_INFORMATION
+        )
+        self._require_success(code, "WINDOWS_CONTROL_FILE_DELETE_FAILED")
+
+    def remove_file(self, parent: int, name: str) -> None:
+        with self._relative_handle(
+            parent, name, _READ_ATTRIBUTES | _SYNCHRONIZE | _DELETE, 0, _OPEN, _NON_DIRECTORY_FILE
+        ) as handle:
+            self._regular_child(parent, handle)
+            self._mark_delete(handle)
 
     def _information(self, handle: int, kind: int, layout: struct.Struct) -> tuple[object, ...]:
         result = ctypes.create_string_buffer(layout.size)

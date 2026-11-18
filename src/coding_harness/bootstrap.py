@@ -33,6 +33,7 @@ from coding_harness.contracts.types import (
 from coding_harness.core.application import Application
 from coding_harness.core.cancellation import CancellationCoordinator
 from coding_harness.core.recovery import RecoveryCoordinator
+from coding_harness.evaluation.files import write_new_control_file
 from coding_harness.models.budget import ModelBudgetPlanner
 from coding_harness.models.configuration import invalid, resolve_model
 from coding_harness.models.openai_compatible import SYSTEM_PROMPT, OpenAICompatibleModel
@@ -398,9 +399,7 @@ def _assemble_scripted(
     model = ScriptedModel(script.turns, retain_requests=False)
     artifacts = LocalArtifacts(state_dir, run.run_id)
     script_path = artifacts.root.parent / "run-script.json"
-    with script_path.open("x", encoding="utf-8", newline="\n") as stream:
-        script_path.chmod(0o600)
-        stream.write(script.model_dump_json())
+    write_new_control_file(script_path, script.model_dump_json().encode(), durable=False)
     store.event(
         run.run_id,
         "model.configured",
@@ -481,20 +480,17 @@ def build_live_run(
         on_created(run.run_id)
     artifacts = LocalArtifacts(state_dir, run.run_id)
     profile_path = artifacts.root.parent / "model-profile.json"
-    with profile_path.open("x", encoding="utf-8", newline="\n") as stream:
-        profile_path.chmod(0o600)
-        stream.write(
-            json.dumps(
-                {
-                    "profile": planner.profile.model_dump(mode="json"),
-                    "budget": config.run.model_dump(mode="json"),
-                    "sandbox": config.sandbox.model_dump(mode="json"),
-                    "descriptor": planner.settings.descriptor,
-                    "context": config.context.model_dump(mode="json") if config.context else None,
-                },
-                ensure_ascii=True,
-            )
-        )
+    profile_bytes = json.dumps(
+        {
+            "profile": planner.profile.model_dump(mode="json"),
+            "budget": config.run.model_dump(mode="json"),
+            "sandbox": config.sandbox.model_dump(mode="json"),
+            "descriptor": planner.settings.descriptor,
+            "context": config.context.model_dump(mode="json") if config.context else None,
+        },
+        ensure_ascii=True,
+    ).encode()
+    write_new_control_file(profile_path, profile_bytes, durable=False)
     store.event(
         run.run_id,
         "model.configured",

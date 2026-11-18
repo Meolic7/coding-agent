@@ -1,7 +1,6 @@
 """A bounded controller-side handoff between Docker attach and SQLite result commit."""
 
 import hashlib
-import os
 import re
 from pathlib import Path
 
@@ -36,20 +35,7 @@ class DockerResultCapture:
         try:
             directory, name = self._location(receipt.identity)
             with directory:
-                descriptor = directory.descriptor
-                if descriptor is None:
-                    return False
-                fd = os.open(
-                    name,
-                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                    0o600,
-                    dir_fd=descriptor,
-                )
-                with os.fdopen(fd, "wb") as stream:
-                    stream.write(raw)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.fsync(descriptor)
+                directory.write_new(name, raw)
             return True
         except (OSError, ValueError):
             return False
@@ -93,8 +79,7 @@ class DockerResultCapture:
         try:
             directory, name = self._location(identity)
             with directory:
-                if directory.descriptor is not None:
-                    os.unlink(name, dir_fd=directory.descriptor)
+                directory.remove_file(name)
         except (OSError, ValueError):
             # Once SQLite has the result, a leftover capture cannot be consumed again.
             pass
