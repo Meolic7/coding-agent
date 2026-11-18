@@ -134,4 +134,7 @@ harness --state-dir $State rollback $ContinuationId --json
 已登记决定且仍有待写入的文件时，可使用 `prepare-apply-resume --recovery-decision-id` 取得新审批。
 批准后用 `apply` 执行新操作 ID。已接受或确认的结果保持原位，原回写的日志和保留件继续可查。
 
+`review-version-cleanup` 可核对回写保留件及回滚候选槽的原生版本，并列出仍依赖这些版本的操作。
+`prepare-version-cleanup` 可为选定版本保存审批请求，当前仅开放审查和审批。Windows 实机证据仍待运行。
+
 Windows 原生工具链与 GUI 沙箱属于后续工作。 [回写边界](APPLY.md)

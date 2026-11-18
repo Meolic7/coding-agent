@@ -3,7 +3,8 @@ import json
 import re
 import sqlite3
 import unicodedata
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal, Never
@@ -28,6 +29,11 @@ from coding_harness.applying.rollback_execute import rollback_in_worker
 from coding_harness.applying.rollback_recovery import (
     RollbackRecoveryRejected,
     rollback_recovery_in_worker,
+)
+from coding_harness.applying.version_cleanup import (
+    inspect_version_cleanup,
+    prepare_version_cleanup,
+    review_version_cleanup,
 )
 from coding_harness.bootstrap import (
     DemoScenario,
@@ -104,6 +110,7 @@ from coding_harness.state.recovered_runs import RecoveredRunRejected, RecoveredR
 from coding_harness.state.rollback import RollbackOperations, RollbackRejected
 from coding_harness.state.sqlite import SQLiteStore
 from coding_harness.state.trials import RegistryRejected, TrialRegistry
+from coding_harness.state.version_cleanup import VersionCleanupRejected
 
 app = typer.Typer(no_args_is_help=True, help="Coding Agent Harness — offline demo and Docker runs.")
 eval_app = typer.Typer(no_args_is_help=True, help="Independent evaluation preparation.")
@@ -2138,6 +2145,105 @@ def inspect_rollback_command(
     finally:
         if store is not None:
             store.close()
+
+
+@contextmanager
+def _version_cleanup_errors(as_json: bool) -> Iterator[None]:
+    try:
+        yield
+    except KeyError:
+        output(
+            {"status": "INVALID_INPUT", "error_code": "VERSION_CLEANUP_OPERATION_NOT_FOUND"},
+            as_json=as_json,
+        )
+        raise typer.Exit(2) from None
+    except (
+        VersionCleanupRejected,
+        ApplyRecoveryRejected,
+        RollbackRecoveryRejected,
+        ApplyReviewRejected,
+        ApplyOperationRejected,
+        RollbackRejected,
+        ApprovalRejected,
+    ) as exc:
+        code = str(exc)
+        output({"status": "VERSION_CLEANUP_REJECTED", "error_code": code}, as_json=as_json)
+        invalid = code in {
+            "VERSION_CLEANUP_SOURCE_ID_INVALID",
+            "VERSION_CLEANUP_ID_INVALID",
+            "VERSION_CLEANUP_REVIEW_HASH_INVALID",
+            "APPLY_OPERATION_NOT_FOUND",
+            "ROLLBACK_OPERATION_NOT_FOUND",
+        }
+        raise typer.Exit(2 if invalid else 4 if code.endswith("UNSUPPORTED") else 6) from None
+    except (OSError, sqlite3.Error, ValueError):
+        output(
+            {"status": "VERSION_CLEANUP_REJECTED", "error_code": "CONTROL_STATE_UNAVAILABLE"},
+            as_json=as_json,
+        )
+        raise typer.Exit(6) from None
+    except KeyboardInterrupt:
+        output({"status": "VERSION_CLEANUP_INTERRUPTED", "files_removed": 0}, as_json=as_json)
+        raise typer.Exit(130) from None
+
+
+@app.command(name="review-version-cleanup")
+def review_version_cleanup_command(
+    ctx: typer.Context,
+    operation_id: str,
+    project: Annotated[Path, typer.Option(help="Original project directory.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Read retained file versions and identify active rollback or resume references."""
+    with _version_cleanup_errors(as_json):
+        state = options(ctx).state_dir
+        if not (state / "state.sqlite3").is_file():
+            raise KeyError(operation_id)
+        review = asyncio.run(review_version_cleanup(state, operation_id, project))
+        output(
+            {"review": review.model_dump(mode="json"), "review_hash": review.review_hash},
+            as_json=as_json,
+        )
+
+
+@app.command(name="prepare-version-cleanup")
+def prepare_version_cleanup_command(
+    ctx: typer.Context,
+    operation_id: str,
+    project: Annotated[Path, typer.Option(help="Original project directory.")],
+    index: Annotated[
+        int,
+        typer.Option("--index", min=0, max=99, help="One explicit version index from the review."),
+    ],
+    review_hash: Annotated[str, typer.Option(help="Hash returned by review-version-cleanup.")],
+    ttl_seconds: Annotated[int, typer.Option(min=1, max=86400)] = 900,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Request approval for one exact retained version without removing it."""
+    with _version_cleanup_errors(as_json):
+        state = options(ctx).state_dir
+        if not (state / "state.sqlite3").is_file():
+            raise KeyError(operation_id)
+        view = asyncio.run(
+            prepare_version_cleanup(
+                state, operation_id, project, index, review_hash, ttl_seconds=ttl_seconds
+            )
+        )
+        output(view.model_dump(mode="json"), as_json=as_json)
+        raise typer.Exit(3)
+
+
+@app.command(name="inspect-version-cleanup")
+def inspect_version_cleanup_command(
+    ctx: typer.Context,
+    source_run_id: str,
+    cleanup_id: str,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Read a cleanup proposal and its approval from the source run audit."""
+    with _version_cleanup_errors(as_json):
+        result = inspect_version_cleanup(options(ctx).state_dir, source_run_id, cleanup_id)
+        output(result.model_dump(mode="json"), as_json=as_json)
 
 
 @app.command(name="review-apply-recovery")
