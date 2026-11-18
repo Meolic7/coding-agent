@@ -2089,9 +2089,12 @@ def prepare_rollback_continuation_command(
     project: Annotated[
         Path, typer.Option(help="Original project directory; full scope is read only.")
     ],
+    recovery_decision_id: Annotated[
+        str | None, typer.Option(help="Decision ID for a rollback with an unresolved intent.")
+    ] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """Prepare a new approval for undispatched files after a confirmed partial rollback."""
+    """Prepare a new approval for the remaining rollback files."""
     settings = options(ctx)
     if not (settings.state_dir / "state.sqlite3").is_file():
         output(
@@ -2100,7 +2103,14 @@ def prepare_rollback_continuation_command(
         )
         raise typer.Exit(2)
     try:
-        view = asyncio.run(prepare_rollback_continuation(settings.state_dir, rollback_id, project))
+        view = asyncio.run(
+            prepare_rollback_continuation(
+                settings.state_dir,
+                rollback_id,
+                project,
+                recovery_decision_id=recovery_decision_id,
+            )
+        )
         output(view.model_dump(mode="json"), as_json=as_json)
         raise typer.Exit(3)
     except (
@@ -2113,7 +2123,12 @@ def prepare_rollback_continuation_command(
         output({"status": "ROLLBACK_CONTINUATION_REJECTED", "error_code": code}, as_json=as_json)
         raise typer.Exit(
             2
-            if code in {"ROLLBACK_OPERATION_NOT_FOUND", "ROLLBACK_OPERATION_ID_INVALID"}
+            if code
+            in {
+                "ROLLBACK_OPERATION_NOT_FOUND",
+                "ROLLBACK_OPERATION_ID_INVALID",
+                "ROLLBACK_CONTINUATION_DECISION_ID_INVALID",
+            }
             else 4
             if code.endswith("UNSUPPORTED")
             else 6

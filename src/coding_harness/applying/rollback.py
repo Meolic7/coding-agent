@@ -12,6 +12,7 @@ from coding_harness.applying.review import open_review_paths
 from coding_harness.applying.rollback_recovery import rollback_recovery_in_worker
 from coding_harness.contracts.apply_recovery import ApplyRecoveryReview, WindowsObservedFile
 from coding_harness.contracts.rollback import (
+    DecidedRollbackContinuationPlan,
     DecidedRollbackPlan,
     RollbackContinuationPlan,
     RollbackOperationView,
@@ -26,6 +27,10 @@ from coding_harness.contracts.types import content_hash
 from coding_harness.state.apply import ApplyOperations
 from coding_harness.state.apply_recovery import ApplyRecoveryDecisions
 from coding_harness.state.rollback import RollbackOperations, RollbackRejected
+from coding_harness.state.rollback_recovery_decision import (
+    RollbackRecoveryDecisionRejected,
+    RollbackRecoveryDecisions,
+)
 from coding_harness.state.sqlite import SQLiteStore
 
 
@@ -106,31 +111,63 @@ async def prepare_rollback(
 
 
 def _persist_continuation(
-    state: Path, project: Path, review: RollbackRecoveryReview, ttl_seconds: int
+    state: Path,
+    project: Path,
+    review: RollbackRecoveryReview,
+    ttl_seconds: int,
+    recovery_decision_id: str | None = None,
 ) -> RollbackOperationView:
     with _preparation_control(state, project, review) as state:
-        with closing(SQLiteStore.read_only(state / "state.sqlite3")) as reader:
-            parent, _, digest, matches = RollbackOperations(reader).recovery_evidence(
+        with closing(SQLiteStore.read_only(state / "state.sqlite3")) as reader, reader.snapshot():
+            parent, journal, digest, matches = RollbackOperations(reader).recovery_evidence(
                 review.rollback_id
             )
+            decision = None
+            if recovery_decision_id is not None:
+                try:
+                    decision = RollbackRecoveryDecisions(reader)._find(parent, journal, digest)
+                except RollbackRecoveryDecisionRejected as exc:
+                    raise RollbackRejected(str(exc)) from None
+                if decision is None or decision.decision_id != recovery_decision_id:
+                    raise RollbackRejected("ROLLBACK_CONTINUATION_DECISION_NOT_FOUND")
         if digest != review.control_evidence_hash or not matches:
             raise RollbackRejected("ROLLBACK_CONTINUATION_PARENT_CHANGED")
         try:
-            changes = continuation_changes(parent.plan, review)
+            changes = continuation_changes(parent.plan, review, decision)
         except ValueError as exc:
             raise RollbackRejected(str(exc)) from None
-        plan = RollbackContinuationPlan(
-            writer_contract=continuation_writer_for(parent.plan),
-            parent_plan=parent.plan,
-            review=review,
-            changes=changes,
+        writer = continuation_writer_for(parent.plan)
+        plan = (
+            DecidedRollbackContinuationPlan(
+                writer_contract=writer,
+                parent_plan=parent.plan,
+                review=review,
+                changes=changes,
+                decision=decision,
+            )
+            if decision is not None
+            else RollbackContinuationPlan(
+                writer_contract=writer, parent_plan=parent.plan, review=review, changes=changes
+            )
         )
         with closing(SQLiteStore(state / "state.sqlite3")) as store:
             return RollbackOperations(store).prepare(plan, ttl_seconds=ttl_seconds)
 
 
 async def prepare_rollback_continuation(
-    state: Path, parent_id: str, project: Path, *, ttl_seconds: int = 900
+    state: Path,
+    parent_id: str,
+    project: Path,
+    *,
+    ttl_seconds: int = 900,
+    recovery_decision_id: str | None = None,
 ) -> RollbackOperationView:
+    if (
+        recovery_decision_id is not None
+        and re.fullmatch(r"rollback_recovery_[a-f0-9]{32}", recovery_decision_id) is None
+    ):
+        raise RollbackRejected("ROLLBACK_CONTINUATION_DECISION_ID_INVALID")
     review = await rollback_recovery_in_worker(state, parent_id, project)
-    return await asyncio.to_thread(_persist_continuation, state, project, review, ttl_seconds)
+    return await asyncio.to_thread(
+        _persist_continuation, state, project, review, ttl_seconds, recovery_decision_id
+    )

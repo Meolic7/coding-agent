@@ -24,6 +24,9 @@ from coding_harness.contracts.apply_recovery import (
 from coding_harness.contracts.rollback_recovery import (
     MAX_ROLLBACK_ANCESTORS,
     RollbackCounterAnchor,
+    RollbackRecoveryChoice,
+    RollbackRecoveryDecision,
+    RollbackRecoveryEntry,
     RollbackRecoveryReview,
 )
 from coding_harness.contracts.types import (
@@ -244,8 +247,35 @@ class DecidedRollbackPlan(BaseRollbackPlan):
         return self.decision
 
 
+def observed_rollback_choice(
+    change: RollbackChange, entry: RollbackRecoveryEntry, *, windows: bool
+) -> RollbackRecoveryChoice | None:
+    original, counter = entry.original, entry.counter
+    if original is None or counter is None:
+        return None
+    restored = (change.restore_hash, change.restore_mode)
+    candidate = (change.expected.content_hash, change.expected.mode)
+    observed_counter = (counter.content_hash, counter.mode)
+    original_matches = original == change.retained
+    if (
+        entry.current == change.expected
+        and original_matches
+        and (observed_counter == (None, None) or not windows and observed_counter == restored)
+    ):
+        return RollbackRecoveryChoice.ACCEPT_BEFORE
+    if (
+        (entry.current.content_hash, entry.current.mode) == restored
+        and (original.content_hash is None if windows else original_matches)
+        and observed_counter == candidate
+    ):
+        return RollbackRecoveryChoice.ACCEPT_RESTORED
+    return None
+
+
 def continuation_changes(
-    parent: RollbackPlanType, review: RollbackRecoveryReview
+    parent: RollbackPlanType,
+    review: RollbackRecoveryReview,
+    decision: RollbackRecoveryDecision | None = None,
 ) -> list[RollbackChange]:
     windows = uses_windows_rollback(parent)
     scope = parent.scope
@@ -258,6 +288,16 @@ def continuation_changes(
         or len(review.entries) != len(scope)
     ):
         raise ValueError("ROLLBACK_CONTINUATION_SOURCE_MISMATCH")
+    if decision is not None and (
+        review.pending_decision != decision.entry
+        or (review.rollback_id, review.rollback_identity_hash, review.rollback_plan_hash)
+        != (decision.rollback_id, decision.rollback_identity_hash, decision.rollback_plan_hash)
+        or (review.project_id, review.project_identity_hash, parent.source.plan.source_run_id)
+        != (decision.project_id, decision.project_identity_hash, decision.source_run_id)
+        or decision.control_evidence_hash != review.control_evidence_hash
+        or decision.decision_evidence_hash != review.decision_evidence_hash
+    ):
+        raise ValueError("ROLLBACK_CONTINUATION_DECISION_CHANGED")
     mapping = {c.source_index: i for i, c in enumerate(parent.changes)}
     changes: list[RollbackChange] = []
     confirmed = 0
@@ -268,10 +308,14 @@ def continuation_changes(
             for item in (entry.current, entry.original, entry.counter)
         ):
             raise ValueError("ROLLBACK_CONTINUATION_WRITER_UNSUPPORTED")
+        accepted = decision if decision is not None and decision.entry == entry else None
+        restored_by_decision = (
+            accepted is not None and accepted.choice == RollbackRecoveryChoice.ACCEPT_RESTORED
+        )
         vacated = (
             windows
             and selected is not None
-            and entry.journal_state == "RESTORED"
+            and (entry.journal_state == "RESTORED" or restored_by_decision)
             and parent.changes[selected].restore_hash is not None
         )
         original_matches = (
@@ -292,7 +336,7 @@ def continuation_changes(
             )
         ):
             raise ValueError("ROLLBACK_CONTINUATION_SCOPE_MISMATCH")
-        if entry.journal_state == "INTENT":
+        if entry.journal_state == "INTENT" and accepted is None:
             raise ValueError("ROLLBACK_CONTINUATION_UNRESOLVED_INTENT")
         if not original_matches:
             raise ValueError("ROLLBACK_CONTINUATION_SCOPE_MISMATCH")
@@ -324,7 +368,15 @@ def continuation_changes(
             or entry.original_matches_plan != (not vacated)
         ):
             raise ValueError("ROLLBACK_CONTINUATION_DIVERGED")
-        if entry.journal_state == "RESTORED":
+        if accepted is not None:
+            if (
+                changes
+                or observed_rollback_choice(change, entry, windows=windows) != accepted.choice
+            ):
+                raise ValueError("ROLLBACK_CONTINUATION_DIVERGED")
+            if accepted.choice == RollbackRecoveryChoice.ACCEPT_BEFORE:
+                changes.append(change)
+        elif entry.journal_state == "RESTORED":
             if (
                 changes
                 or entry.assessment != "RECORDED_RESTORE_OBSERVED"
@@ -345,7 +397,7 @@ def continuation_changes(
             changes.append(change)
         else:
             raise ValueError("ROLLBACK_CONTINUATION_DIVERGED")
-    if confirmed != review.confirmed_file_results or confirmed == 0:
+    if confirmed != review.confirmed_file_results or (decision is None and confirmed == 0):
         raise ValueError("ROLLBACK_CONTINUATION_NO_CONFIRMED_PREFIX")
     if not changes:
         raise ValueError("ROLLBACK_CONTINUATION_NO_REMAINING_CHANGES")
@@ -358,21 +410,26 @@ def continuation_writer_for(parent: RollbackPlanType) -> ContinuationWriter:
     return POSIX_CONTINUATION_WRITER
 
 
-class RollbackContinuationPlan(Contract):
-    schema_version: Literal["rollback-continuation-plan-v1"] = "rollback-continuation-plan-v1"
+class BaseRollbackContinuationPlan(Contract):
+    schema_version: str
     writer_contract: ContinuationWriter = POSIX_CONTINUATION_WRITER
     parent_plan: Annotated[
-        RollbackPlan | DecidedRollbackPlan | RollbackContinuationPlan,
+        RollbackPlan
+        | DecidedRollbackPlan
+        | RollbackContinuationPlan
+        | DecidedRollbackContinuationPlan,
         Field(discriminator="schema_version"),
     ]
     review: RollbackRecoveryReview
     changes: list[RollbackChange] = Field(min_length=1, max_length=100)
 
     @model_validator(mode="after")
-    def coherent_scope(self) -> RollbackContinuationPlan:
+    def coherent_scope(self) -> BaseRollbackContinuationPlan:
         if self.writer_contract != continuation_writer_for(self.parent_plan):
             raise ValueError("ROLLBACK_CONTINUATION_WRITER_UNSUPPORTED")
-        if self.changes != continuation_changes(self.parent_plan, self.review):
+        if self.changes != continuation_changes(
+            self.parent_plan, self.review, self.rollback_decision
+        ):
             raise ValueError("ROLLBACK_CONTINUATION_PLAN_SCOPE_MISMATCH")
         return self
 
@@ -387,6 +444,10 @@ class RollbackContinuationPlan(Contract):
     @property
     def source_decision(self) -> ApplyRecoveryDecision | None:
         return self.parent_plan.source_decision
+
+    @property
+    def rollback_decision(self) -> RollbackRecoveryDecision | None:
+        return None
 
     @property
     def scope(self) -> list[RollbackScope]:
@@ -421,13 +482,28 @@ class RollbackContinuationPlan(Contract):
         return content_hash(self.model_dump_json())
 
 
+class RollbackContinuationPlan(BaseRollbackContinuationPlan):
+    schema_version: Literal["rollback-continuation-plan-v1"] = "rollback-continuation-plan-v1"
+
+
+class DecidedRollbackContinuationPlan(BaseRollbackContinuationPlan):
+    schema_version: Literal["rollback-recovery-continuation-plan-v1"] = (
+        "rollback-recovery-continuation-plan-v1"
+    )
+    decision: RollbackRecoveryDecision
+
+    @property
+    def rollback_decision(self) -> RollbackRecoveryDecision:
+        return self.decision
+
+
 RollbackPlanType = Annotated[
-    RollbackPlan | DecidedRollbackPlan | RollbackContinuationPlan,
+    RollbackPlan | DecidedRollbackPlan | RollbackContinuationPlan | DecidedRollbackContinuationPlan,
     Field(discriminator="schema_version"),
 ]
 
 
-def uses_windows_rollback(plan: RollbackPlanType) -> bool:
+def uses_windows_rollback(plan: BaseRollbackPlan | BaseRollbackContinuationPlan) -> bool:
     return plan.writer_contract in {WINDOWS_ROLLBACK_WRITER, WINDOWS_CONTINUATION_WRITER}
 
 
@@ -464,15 +540,19 @@ class RollbackOperation(Contract):
 
     @property
     def action(self) -> ProposedAction:
-        continuation = isinstance(self.plan, RollbackContinuationPlan)
+        continuation = isinstance(self.plan, BaseRollbackContinuationPlan)
         arguments: dict[str, JsonValue] = {
             "source_apply_id": self.plan.source.operation_id,
             "plan_hash": self.plan.plan_hash,
             "project_id": self.plan.source.plan.project_id,
             "writer_contract": self.plan.writer_contract,
         }
-        if isinstance(self.plan, RollbackContinuationPlan):
+        if isinstance(self.plan, BaseRollbackContinuationPlan):
             arguments["source_rollback_id"] = self.plan.review.rollback_id
+            if self.plan.rollback_decision is not None:
+                arguments["source_rollback_recovery_decision_id"] = (
+                    self.plan.rollback_decision.decision_id
+                )
         if self.plan.source_decision is not None:
             arguments["source_recovery_decision_id"] = self.plan.source_decision.decision_id
         tool = "host_rollback_continuation" if continuation else "host_rollback"
@@ -488,13 +568,13 @@ class RollbackOperation(Contract):
             run_id=self.plan.source.plan.source_run_id,
             operation_id=self.rollback_id,
             operation="host.rollback.continue"
-            if isinstance(self.plan, RollbackContinuationPlan)
+            if isinstance(self.plan, BaseRollbackContinuationPlan)
             else "host.rollback",
             arguments_hash=self.action.arguments_hash,
             artifact_hash=self.plan.plan_hash,
             baseline_hash=self.plan.review.observation_hash,
             policy_revision=CONTINUATION_POLICY
-            if isinstance(self.plan, RollbackContinuationPlan)
+            if isinstance(self.plan, BaseRollbackContinuationPlan)
             else ROLLBACK_POLICY,
         )
 

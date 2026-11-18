@@ -64,3 +64,20 @@ M2 首轮新增 resume 的已安装 wheel 检查：使用真实 daemon 查询随
 M3 协议库引入 HTTPX 0.28.1，实际 uv 锁定总包数为 32；对应生产/镜像 requirements 带 hash
 导出并安装。独立 wheel 从仓库外对真实 loopback HTTP 服务验证 SSE 与合成 usage，
 没有调用真实模型服务。执行镜像含新 wheel/依赖，构建记录同步更新，资源验收仍保持阻塞。
+
+## 2026-11-18 最终验收预检
+
+当前执行机为 Linux，用户 UID 1000，`/sys/fs/cgroup` 为只读 cgroup v2。默认 Docker context 和云端
+提供的 `/var/run/docker.sock`、`/run/codex-docker/docker.sock` 均返回 daemon 29.9.2、
+`CgroupDriver=none`、`MemoryLimit=false`、`PidsLimit=false`、`CpuCfsQuota=false`。
+固定执行镜像可见，严格预检返回 4。显式选择 `tests/docker` 的 33 个非付费用例均在预检退出，
+真实容器与 APP02 保持 `BLOCKED_ENVIRONMENT`。
+
+local10 的十份清单固定同一个评分镜像
+`sha256:0ca3de7e74e7779f9a6133dbca9aed1a8e5703e084fc002857265b20e186fd5c`，当前 daemon
+报告 `IMAGE_NOT_LOCAL`。安装包的 `eval validate-fixtures` 返回 4，`graded_jobs=0`，未创建控制目录。
+评分机须同时具备严格资源限制和清单固定的受信镜像。 [评分复现](EVALUATION.md#docker-夹具运行验证)
+
+当前 Linux 执行机可运行离线回归和 Windows 句柄模拟。Windows 离线原生用例、Docker Desktop 及
+PowerShell 验收需在可提供相应条件的 Windows 主机运行。实际模型批次保留待授权状态。
+[Windows 验收步骤](WINDOWS.md) [模型批次](BATCHES.md)

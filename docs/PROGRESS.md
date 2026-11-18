@@ -9,7 +9,7 @@
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、显式清理和放弃、工具 ASK、审批续接、检查点重启、结果补记、续接、导出恢复及本地 OTLP 追踪 | 离线恢复、审批、取消、清理、检查点、结果补记、续接及本地追踪 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、脚本/显式实时批次、公开输入核对和只读汇总；真实模型批次验收待补齐 | 离线协议/评分/报告/登记/脚本与实时编排 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | COMPLETE：完整和近期视图、确定性证据压缩、结构化模型摘要、四类项目记忆及来源、失效和预算引用 | 离线 CTX01/CTX02 PASS；真实 Docker BLOCKED_ENVIRONMENT；模型质量与成本影响 NOT_RUN |
-| M5 Windows/apply | PARTIAL：POSIX 与 Windows 审查/审批、回写及回滚恢复核对、取消和多代续写，未决回写决定与独立回滚或续跑，未决回滚决定登记，保留版本清理和 Windows 原子更新及回滚。基于未决回滚决定的独立续写待接入 | Linux 文件故障、取消、版本核对、回滚、多代续写及保留版本清理 PASS。Windows 有原生接口和句柄模拟证据，真实 Docker 来源全链路及 Windows 实机 NOT_RUN |
+| M5 Windows/apply | COMPLETE：实现回写、独立回滚、取消、恢复审查、未决决定与独立续写，保留版本清理，以及 Windows 入口与验收脚本 | Linux 文件故障、版本核对、回滚与多代续写 PASS。Windows 有句柄模拟证据，APP02 真实 Docker 来源和 Windows 实机验收 NOT_RUN |
 
 ## 已实现
 
@@ -20,7 +20,7 @@
 - demo 仅使用内存字典及预设命令响应，明确 simulated。生产 run 仅组装 Docker 后端，
   不提供宿主执行路径或隐式替身。
 - 当前字节快照、排除凭据/链接/特殊文件/嵌套仓库、hash blobs、确定性归档、受控导出、
-  diff 与不完整枚举处理。原项目不被修改，Windows 安全快照尚未实现。
+  diff 与不完整枚举处理。任务执行期间原项目保留原样。Windows 提供原生安全快照读取路径。
 - 固定非 root/断网/只读 rootfs/CPU/内存/PID/cap-drop 配置；create → 保存身份 → start →
   停止确认 → 提交结果 → 删除已停止容器。不确定状态保留证据，不自动重放。
 - 镜像内 list/read/search/edit 与 argv 命令共享任务卷。Docker CLI 捕获、模型预览、磁盘、
@@ -1789,4 +1789,22 @@ Ruff、格式、mypy（128 个源文件）和 wheel/sdist 构建通过。原开�
 经授权的真实模型批次继续待验收。
 
 从仓库外运行安装 wheel 的完整离线回归，**1627 passed / 26 skipped / 32 deselected**。
+Ruff、格式、mypy（130 个源文件）和 wheel/sdist 构建通过。原开发规格、依赖锁与执行镜像保持一致。
+
+## M5 使用未决回滚决定续写
+
+`prepare-rollback-continuation --recovery-decision-id` 为当前决定及剩余范围准备独立审批。
+接受回滚前状态时重试该文件，接受已恢复状态时保留该文件的身份和关联槽。新操作每次写入前
+核对完整观察及各代保留版本，原 `ROLLBACK_INCOMPLETE` 和未知计数继续可查。
+
+安装包定向回归 **56 passed / 3 skipped**，覆盖 Linux 实际中断前后、Windows 句柄模拟、旧决定失效、
+保留版本同字节替换和独立 CLI 审批。安装包读取 `dac29c1` 的既有续写计划并消费原审批，只恢复既有
+审批选择的一个 Linux 文件。原计划 hash、审批绑定及前序文件身份保持一致。
+
+新增 APP02 真实 Docker 来源用例。在第二个文件写入后、结果落库前终止真实宿主控制进程，下一次
+审批只继续写第三个文件。宿主中断和续写已在合成冻结输入上通过，真实用例在严格预检退出，主体
+保持 `BLOCKED_ENVIRONMENT`。显式选择的 33 个非付费 Docker 用例均在预检退出。local10 评分预检返回 4，
+评了 0 项。Windows 实机和已授权真实模型批次待运行。 [验收环境](ENVIRONMENT.md#2026-11-18-最终验收预检)
+
+从仓库外运行安装 wheel 的完整离线回归，**1634 passed / 27 skipped / 33 deselected**。
 Ruff、格式、mypy（130 个源文件）和 wheel/sdist 构建通过。原开发规格、依赖锁与执行镜像保持一致。

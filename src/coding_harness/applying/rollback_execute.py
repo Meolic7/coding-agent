@@ -28,8 +28,8 @@ from coding_harness.applying.rollback_recovery import inspect_rollback_recovery
 from coding_harness.applying.windows_rollback import perform_windows_rollback
 from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.rollback import (
+    BaseRollbackContinuationPlan,
     RollbackChange,
-    RollbackContinuationPlan,
     RollbackOperation,
     RollbackOperationView,
     RollbackScope,
@@ -299,7 +299,7 @@ def execute_rollback(state: Path, rollback_id: str) -> RollbackOperationView:
                 try:
                     review = (
                         inspect_rollback_recovery(state, operation.plan.review.rollback_id, project)
-                        if isinstance(operation.plan, RollbackContinuationPlan)
+                        if isinstance(operation.plan, BaseRollbackContinuationPlan)
                         else inspect_recovery(state, operation.plan.source.operation_id, project)
                     )
                     if review.model_dump(

@@ -11,7 +11,7 @@ from coding_harness.contracts.apply_operation import ApplyOperation
 from coding_harness.contracts.apply_recovery import ApplyRecoveryDecision, WindowsObservedFile
 from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.rollback import (
-    RollbackContinuationPlan,
+    BaseRollbackContinuationPlan,
     RollbackFileProgress,
     RollbackJournalEntry,
     RollbackOperation,
@@ -22,6 +22,7 @@ from coding_harness.contracts.rollback import (
     uses_windows_rollback,
     windows_rollback_matches,
 )
+from coding_harness.contracts.rollback_recovery import RollbackRecoveryDecision
 from coding_harness.contracts.types import Approval, Decision, content_hash, new_id, utc_now
 from coding_harness.policy.approvals import ApprovalService
 from coding_harness.state.apply import ApplyOperations
@@ -72,7 +73,7 @@ class RollbackOperations:
                 ):
                     raise RollbackRejected("ROLLBACK_REVIEW_JOURNAL_MISMATCH")
             self._require_recovery_decision(plan)
-            if isinstance(plan, RollbackContinuationPlan):
+            if isinstance(plan, BaseRollbackContinuationPlan):
                 self._continuation_unchanged(plan)
             scope = plan.scope
             slots = {
@@ -101,7 +102,7 @@ class RollbackOperations:
             decision = Decision(
                 effect="ASK",
                 reason_code="HOST_ROLLBACK_CONTINUATION_REQUIRES_USER"
-                if isinstance(plan, RollbackContinuationPlan)
+                if isinstance(plan, BaseRollbackContinuationPlan)
                 else "HOST_ROLLBACK_REQUIRES_USER",
                 policy_revision=operation.binding.policy_revision,
                 action_hash=operation.action.arguments_hash,
@@ -232,9 +233,8 @@ class RollbackOperations:
             hashes["recovery_decision"] = (
                 content_hash(decision.model_dump_json()) if decision is not None else "missing"
             )
-        if isinstance(plan, RollbackContinuationPlan):
-            parent, _, parent_hash = self.evidence(plan.review.rollback_id)
-            # Each bound parent contains more pending changes than its child.
+        if isinstance(plan, BaseRollbackContinuationPlan):
+            parent, journal, parent_hash = self.evidence(plan.review.rollback_id)
             if parent.plan == plan.parent_plan:
                 parent_hash, ancestors_match = self._recovery_digest(
                     parent, parent_hash, source, source_hash, decision
@@ -242,6 +242,14 @@ class RollbackOperations:
                 matches = (
                     matches and ancestors_match and self._parent_matches(plan, parent, parent_hash)
                 )
+                if plan.rollback_decision is not None:
+                    observed = self._read_rollback_decision(parent, journal, parent_hash)
+                    hashes["rollback_recovery_decision"] = (
+                        content_hash(observed.model_dump_json())
+                        if observed is not None
+                        else "missing"
+                    )
+                    matches = matches and observed == plan.rollback_decision
             else:
                 matches = False
             hashes["predecessor"] = parent_hash
@@ -259,9 +267,22 @@ class RollbackOperations:
         if self._read_recovery_decision(plan) != plan.source_decision:
             raise RollbackRejected("ROLLBACK_RECOVERY_DECISION_CHANGED")
 
+    def _read_rollback_decision(
+        self,
+        parent: RollbackOperation,
+        journal: list[RollbackJournalEntry],
+        digest: str,
+    ) -> RollbackRecoveryDecision | None:
+        from coding_harness.state.rollback_recovery_decision import RollbackRecoveryDecisions
+
+        try:
+            return RollbackRecoveryDecisions(self.store)._find(parent, journal, digest)
+        except ValueError:
+            raise RollbackRejected("ROLLBACK_CONTINUATION_DECISION_CHANGED") from None
+
     @staticmethod
     def _parent_matches(
-        plan: RollbackContinuationPlan, parent: RollbackOperation, digest: str
+        plan: BaseRollbackContinuationPlan, parent: RollbackOperation, digest: str
     ) -> bool:
         return (
             parent.plan == plan.parent_plan
@@ -271,10 +292,15 @@ class RollbackOperations:
             and digest == plan.review.control_evidence_hash
         )
 
-    def _continuation_unchanged(self, plan: RollbackContinuationPlan) -> None:
+    def _continuation_unchanged(self, plan: BaseRollbackContinuationPlan) -> None:
         parent, journal, digest, matches = self.recovery_evidence(plan.review.rollback_id)
         if not matches or not self._parent_matches(plan, parent, digest):
             raise RollbackRejected("ROLLBACK_CONTINUATION_PARENT_CHANGED")
+        if (
+            plan.rollback_decision is not None
+            and self._read_rollback_decision(parent, journal, digest) != plan.rollback_decision
+        ):
+            raise RollbackRejected("ROLLBACK_CONTINUATION_DECISION_CHANGED")
         if plan.review.confirmed_file_results != sum(f.state == "RESTORED" for f in journal):
             raise RollbackRejected("ROLLBACK_CONTINUATION_JOURNAL_MISMATCH")
         for entry in plan.review.entries:
@@ -456,7 +482,7 @@ class RollbackOperations:
         ):
             raise RollbackRejected("ROLLBACK_SOURCE_CHANGED")
         self._require_recovery_decision(operation.plan)
-        if isinstance(operation.plan, RollbackContinuationPlan):
+        if isinstance(operation.plan, BaseRollbackContinuationPlan):
             self._continuation_unchanged(operation.plan)
 
     def _save(self, operation: RollbackOperation) -> None:

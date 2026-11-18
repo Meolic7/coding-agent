@@ -125,7 +125,8 @@ harness --state-dir $State rollback $ContinuationId --json
 ```
 
 用续写准备结果中的 `operation.rollback_id` 和 `operation.approval_id` 执行后两步。续写支持多代，
-每代独立审批，并核对先前各代确认的文件及保留槽。完整运行、取消、恢复、审查、审批、文件回写和
+每代独立审批，并核对先前各代确认的文件及保留槽。基于未决观察决定的续写在准备时额外传入
+`--recovery-decision-id $RollbackRecoveryDecisionId`。完整运行、取消、恢复、审查、审批、文件回写和
 回滚仍待 Windows 实机验证。
 
 中断回写可使用 `record-apply-recovery` 登记对未决文件观察的决定。命令绑定恢复报告中的

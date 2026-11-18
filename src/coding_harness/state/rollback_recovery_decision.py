@@ -7,6 +7,7 @@ from coding_harness.contracts.rollback import (
     RollbackChange,
     RollbackJournalEntry,
     RollbackOperation,
+    observed_rollback_choice,
     uses_windows_rollback,
 )
 from coding_harness.contracts.rollback_recovery import (
@@ -68,31 +69,6 @@ def _intent_change(
     return change
 
 
-def _observed_choice(
-    operation: RollbackOperation, change: RollbackChange, entry: RollbackRecoveryEntry
-) -> RollbackRecoveryChoice | None:
-    original, counter = entry.original, entry.counter
-    assert original is not None and counter is not None
-    windows = uses_windows_rollback(operation.plan)
-    restored = (change.restore_hash, change.restore_mode)
-    candidate = (change.expected.content_hash, change.expected.mode)
-    observed_counter = (counter.content_hash, counter.mode)
-    original_matches = original == change.retained
-    if (
-        entry.current == change.expected
-        and original_matches
-        and (observed_counter == (None, None) or not windows and observed_counter == restored)
-    ):
-        return RollbackRecoveryChoice.ACCEPT_BEFORE
-    if (
-        (entry.current.content_hash, entry.current.mode) == restored
-        and (original.content_hash is None if windows else original_matches)
-        and observed_counter == candidate
-    ):
-        return RollbackRecoveryChoice.ACCEPT_RESTORED
-    return None
-
-
 class RollbackRecoveryDecisions:
     def __init__(self, store: SQLiteStore) -> None:
         self.store = store
@@ -122,7 +98,10 @@ class RollbackRecoveryDecisions:
             != (source.source_run_id, source.project_id, source.project_identity_hash)
             or decision.control_evidence_hash != control_hash
             or change is None
-            or _observed_choice(operation, change, decision.entry) != decision.choice
+            or observed_rollback_choice(
+                change, decision.entry, windows=uses_windows_rollback(operation.plan)
+            )
+            != decision.choice
         ):
             raise RollbackRecoveryDecisionRejected("ROLLBACK_RECOVERY_DECISION_AUDIT_MISMATCH")
         return decision
@@ -161,7 +140,13 @@ class RollbackRecoveryDecisions:
                     "ROLLBACK_RECOVERY_DECISION_EVIDENCE_CHANGED"
                 )
             change = _intent_change(operation, journal, entry)
-            if change is None or _observed_choice(operation, change, entry) != choice:
+            if (
+                change is None
+                or observed_rollback_choice(
+                    change, entry, windows=uses_windows_rollback(operation.plan)
+                )
+                != choice
+            ):
                 raise RollbackRecoveryDecisionRejected(
                     "ROLLBACK_RECOVERY_CHOICE_NOT_SUPPORTED_BY_OBSERVATION"
                 )

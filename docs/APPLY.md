@@ -427,7 +427,8 @@ harness --state-dir /CONTROL inspect-rollback-recovery-decision ROLLBACK_ID --js
 核对原槽已腾空。观察变化、文件偏离或选择与观察不符时拒绝登记。
 
 决定作为独立审计事件保存，原 `ROLLBACK_INCOMPLETE`、`INTENT` 和未知写入数继续可查。
-登记返回 `files_written=0`，续写授权仍需独立处理。相同决定可重试取得原记录，查询只读取控制库。
+登记返回 `files_written=0` 和 `decision_id`。用决定 ID 可单独准备续写审批。相同决定可重试
+取得原记录，查询只读取控制库。
 
 ## 续写已确认的部分回滚
 
@@ -437,13 +438,22 @@ harness --state-dir /CONTROL approve SOURCE_RUN_ID NEW_APPROVAL_ID --json
 harness --state-dir /CONTROL rollback NEW_ROLLBACK_ID --json
 ```
 
-续写接受初始回滚或上一代续写的 `ROLLBACK_CANCELLED` 或 `ROLLBACK_INCOMPLETE`。该代必须有
+续写接受初始回滚或上一代续写的 `ROLLBACK_CANCELLED` 或 `ROLLBACK_INCOMPLETE`。普通续写要求该代有
 非空 `RESTORED` 前缀，尚有未派发动作，没有未决 `INTENT`，且所有原路径、备份及保留槽与观察
 吻合。原操作未执行时可另备普通回滚。全部动作已完成或存在任何偏离时拒绝准备续写。
-即使字节已符合恢复结果，未知 `INTENT` 仍需单独处理。每增加一代，都至少确认一个此前剩余动作。
 
-新 rollback-continuation-plan-v1 保存上一代方案、对应身份与控制证据、完整新观察和
-剩余动作。独立 ID、host_rollback_continuation、host.rollback.continue、host-rollback-continue-v1
+有未决 `INTENT` 时先登记观察决定，再显式传入 `--recovery-decision-id`。
+
+```sh
+harness --state-dir /CONTROL prepare-rollback-continuation PREDECESSOR_ROLLBACK_ID \
+  --project /ORIGINAL/PROJECT --recovery-decision-id DECISION_ID --json
+```
+
+选择 `accept-before` 时把该文件和其余未派发文件加入新计划。选择 `accept-restored` 时保留该文件与
+当前槽位，只选择其余未派发文件。两个选择均绑定完整观察、原始日志和决定，新的批准只适用于新 ID。
+
+`rollback-continuation-plan-v1` 保存上一代方案、身份与控制证据、完整新观察及剩余动作。采用决定的
+计划使用 `rollback-recovery-continuation-plan-v1` 并附带决定。独立 ID、host_rollback_continuation、host.rollback.continue、host-rollback-continue-v1
 绑定完整计划与观察，新审批不可用原回写或前一回滚批准替代。准备退出 3，批准仅记录决定；
 仍由 rollback NEW_ID 执行，查询/取消沿用 inspect-rollback 与 cancel-rollback。
 

@@ -1,13 +1,12 @@
 # Coding Agent Harness
 
-面向个人开发者的 Python Coding Agent CLI。已实现 M0 离线骨架和 M1 的 Docker 执行链：
-显式模型配置或 JSON ScriptedModel → 顺序工具网关 → 隔离任务卷 → 有界执行 → 冻结变更报告。
-已接入 OpenAI 兼容实时入口、持久化 token/费用预算预留与结算，见 [MODELS](docs/MODELS.md)。
-真实模型任务验收、完整恢复/审批、独立评分和回写原项目仍待后续阶段。
+面向个人开发者的 Python Coding Agent CLI。显式配置的模型或 JSON ScriptedModel 通过顺序工具网关
+在 Docker 任务卷中执行，生成冻结变更报告。CLI 提供持久化预算、恢复与审批、独立评分、项目记忆，
+以及 Linux 和 Windows 的受控回写与回滚。 [模型配置](docs/MODELS.md) [回写与回滚](docs/APPLY.md)
 
-当前云端 Docker daemon 缺少内存/CPU/PID 限制能力，因此实际项目执行会在预检时退出 4。
-已构建执行镜像，离线协议测试已通过；真实容器隔离和 F01/F04 验收保持待验证。
-开发可以继续在云端进行。Python 固定为 3.12，Windows CI 已配置，尚未实测。
+当前云端 Docker daemon 缺少内存、CPU 和 PID 限制，实际任务在预检时退出 4。定向和离线回归已在
+Linux Python 3.12 上运行。真实 Docker、Windows 实机、local10 独立评分以及已授权模型试跑仍待验收。
+[各阶段的实现与实测状态](docs/PROGRESS.md)
 
 ## 安装与离线演示
 
