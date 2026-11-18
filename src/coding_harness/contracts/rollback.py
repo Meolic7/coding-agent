@@ -196,6 +196,11 @@ def continuation_changes(
     for index, entry in enumerate(review.entries):
         original = parent.review.entries[index]
         selected = mapping.get(index)
+        if any(
+            isinstance(item, WindowsObservedFile)
+            for item in (entry.current, entry.original, entry.counter)
+        ):
+            raise ValueError("ROLLBACK_CONTINUATION_WRITER_UNSUPPORTED")
         if (
             entry.source_index != index
             or entry.path != original.path
@@ -288,7 +293,9 @@ class RollbackContinuationPlan(Contract):
         for entry in self.review.entries:
             anchors = []
             if entry.rollback_index is not None:
-                assert entry.counter is not None and entry.counter_path is not None
+                assert (
+                    isinstance(entry.counter, ApplyObservedFile) and entry.counter_path is not None
+                )
                 anchors.append(
                     RollbackCounterAnchor(
                         rollback_id=self.review.rollback_id,
@@ -297,6 +304,8 @@ class RollbackContinuationPlan(Contract):
                         expected=entry.counter,
                     )
                 )
+            assert isinstance(entry.current, ApplyObservedFile)
+            assert entry.original is None or isinstance(entry.original, ApplyObservedFile)
             result.append(
                 RollbackScope(
                     source_index=entry.source_index,
@@ -395,6 +404,24 @@ class RollbackFileProgress(Contract):
     state: Literal["INTENT", "RESTORED"] = "INTENT"
 
 
+class WindowsRollbackResult(RollbackFileProgress):
+    windows_moved: WindowsObservedFile
+
+    @model_validator(mode="after")
+    def coherent_move(self) -> WindowsRollbackResult:
+        expected = self.restored_hash or self.expected_hash
+        if (
+            self.state != "RESTORED"
+            or expected is None
+            or self.windows_moved.content_hash != expected
+        ):
+            raise ValueError("ROLLBACK_WINDOWS_RESULT_INVALID")
+        return self
+
+
+type RollbackJournalEntry = RollbackFileProgress | WindowsRollbackResult
+
+
 class RollbackOperationView(Contract):
     operation: RollbackOperation
     approval: ApprovalGate
@@ -413,7 +440,7 @@ class RollbackOperationView(Contract):
     ]
     execution_available: bool = False
     files_written: int | None = Field(default=0, ge=0, le=100)
-    file_journal: list[RollbackFileProgress] = Field(default_factory=list, max_length=100)
+    file_journal: list[RollbackJournalEntry] = Field(default_factory=list, max_length=100)
 
 
 class RollbackCancellation(Contract):

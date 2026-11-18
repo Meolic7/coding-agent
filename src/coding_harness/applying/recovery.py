@@ -8,16 +8,15 @@ import re
 import stat
 import sys
 from contextlib import ExitStack
-from dataclasses import asdict
 from pathlib import Path
 
 from coding_harness.applying.filesystem import Observation, Parent, observe, open_parent
 from coding_harness.applying.project import ApplyReviewRejected, identity
 from coding_harness.applying.review import open_review_paths, windows_review_binding
 from coding_harness.applying.windows_project import (
-    WindowsObservation,
     WindowsProjectReader,
     windows_identity,
+    windows_observed_file,
 )
 from coding_harness.contracts.apply_operation import (
     POSIX_APPLY_WRITER,
@@ -30,13 +29,11 @@ from coding_harness.contracts.apply_recovery import (
     ApplyRecoveryEntry,
     ApplyRecoveryReview,
     RecoveryFileObservation,
-    WindowsObservedFile,
 )
 from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.types import content_hash, utc_now
 from coding_harness.evaluation.files import EvaluationDirectory
 from coding_harness.runtime.docker_client import BoundedProcess
-from coding_harness.runtime.windows_files import WindowsVersion
 from coding_harness.state.apply import ApplyOperationRejected, ApplyOperations
 from coding_harness.state.sqlite import SQLiteStore
 
@@ -191,22 +188,6 @@ def inspect_entry(
         observed_file(current),
         observed_file(retained) if retained is not None else None,
     )
-
-
-def windows_version_observation(
-    digest: str | None, version: WindowsVersion | None
-) -> WindowsObservedFile:
-    return WindowsObservedFile(
-        platform="windows",
-        content_hash=digest,
-        version_hash=content_hash(json.dumps(asdict(version), default=bytes.hex))
-        if version is not None
-        else None,
-    )
-
-
-def windows_observed_file(observation: WindowsObservation) -> WindowsObservedFile:
-    return windows_version_observation(observation.digest, observation.version)
 
 
 def inspect_windows_entry(

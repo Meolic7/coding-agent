@@ -4,9 +4,10 @@ import hashlib
 import json
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from coding_harness.applying.project import ApplyReviewRejected
+from coding_harness.contracts.apply_recovery import WindowsObservedFile
 from coding_harness.contracts.types import content_hash
 from coding_harness.contracts.workspace import WorkspaceLimits
 from coding_harness.runtime.windows_files import (
@@ -31,6 +32,22 @@ class WindowsObservation:
     version: WindowsVersion | None = None
     digest: str | None = None
     size: int = 0
+
+
+def windows_version_observation(
+    digest: str | None, version: WindowsVersion | None
+) -> WindowsObservedFile:
+    return WindowsObservedFile(
+        platform="windows",
+        content_hash=digest,
+        version_hash=content_hash(json.dumps(asdict(version), default=bytes.hex))
+        if version is not None
+        else None,
+    )
+
+
+def windows_observed_file(observation: WindowsObservation) -> WindowsObservedFile:
+    return windows_version_observation(observation.digest, observation.version)
 
 
 class WindowsProjectReader:
@@ -169,3 +186,29 @@ class WindowsProjectReader:
                         self._check_version(handle, before)
         except WindowsReparsePoint:
             raise ApplyReviewRejected("APPLY_REVIEW_TARGET_TYPE_INVALID") from None
+
+    def observe_versions(
+        self, path: str, original_path: str | None, counter_path: str | None
+    ) -> tuple[
+        str | None, WindowsObservedFile, WindowsObservedFile | None, WindowsObservedFile | None
+    ]:
+        with ExitStack() as checks:
+            current = checks.enter_context(self.observe(path, verify_on_exit=True))
+            original = (
+                checks.enter_context(self.observe(original_path, verify_on_exit=True))
+                if original_path is not None
+                else None
+            )
+            counter = (
+                checks.enter_context(self.observe(counter_path, verify_on_exit=True))
+                if counter_path is not None
+                else None
+            )
+            return (
+                windows_identity(current.parent_version)
+                if current.parent_version is not None
+                else None,
+                windows_observed_file(current),
+                windows_observed_file(original) if original is not None else None,
+                windows_observed_file(counter) if counter is not None else None,
+            )

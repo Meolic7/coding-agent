@@ -9,7 +9,7 @@
 | M2 恢复与审批 | PARTIAL：UNKNOWN、协调/取消、显式清理和放弃、工具 ASK、审批续接、检查点重启、结果补记、续接、导出恢复及本地 OTLP 追踪 | 离线恢复、审批、取消、清理、检查点、结果补记、续接及本地追踪 PASS；真实验收受环境阻塞 |
 | M3 模型与评测 | PARTIAL：实时入口/预算、local10、独立评分/来源绑定、本地登记/分配、脚本/显式实时批次、公开输入核对和只读汇总；真实模型批次验收待补齐 | 离线协议/评分/报告/登记/脚本与实时编排 PASS；真实服务/评分与 Windows NOT_RUN |
 | M4 上下文与记忆 | COMPLETE：完整和近期视图、确定性证据压缩、结构化模型摘要、四类项目记忆及来源、失效和预算引用 | 离线 CTX01/CTX02 PASS；真实 Docker BLOCKED_ENVIRONMENT；模型质量与成本影响 NOT_RUN |
-| M5 Windows/apply | PARTIAL：POSIX 与 Windows 审查/审批和回写恢复核对，Linux 回写/回滚、取消与首代续写，Windows 新建/删除及回滚、运行恢复入口和冻结导出。未决回写恢复、多代续写、版本清理、Windows 替换和回滚恢复审查待实现 | Linux 文件故障、取消/版本核对/回滚/首代续写 PASS，Windows 文件操作有句柄模拟证据。真实 Docker 来源全链路及 Windows 实机 NOT_RUN |
+| M5 Windows/apply | PARTIAL：POSIX 与 Windows 审查/审批、回写及回滚恢复核对，Linux 回写/回滚、取消与首代续写，Windows 新建/删除及回滚、运行恢复入口和冻结导出。未决回写恢复、多代续写、版本清理、Windows 替换和续写待实现 | Linux 文件故障、取消/版本核对/回滚/首代续写 PASS，Windows 文件操作有句柄模拟证据。真实 Docker 来源全链路及 Windows 实机 NOT_RUN |
 
 ## 已实现
 
@@ -1605,3 +1605,17 @@ Windows 原子替换、回滚恢复审查、续写和实机验收仍待补齐。
 
 从仓库外运行最终 wheel 的离线回归，**1543 passed / 14 skipped / 32 deselected**。Ruff、格式和
 mypy（121 个源文件）通过，wheel 与 sdist 构建通过。
+
+## M5 Windows 回滚后的只读恢复审查与版本证据
+
+`review-rollback-recovery` 在 Windows 上通过原生句柄核对项目根、父目录、当前路径和两类保留槽。
+回滚在结果事务内记录移动后的内容与版本。即使字节相同，替换过的原件或候选也会标为偏离。
+旧日志保留原完成记录，缺少版本证据时报告 `RECORDED_RESTORE_VERSION_UNKNOWN`。
+未决意图保持未知，审查无需改动项目、审批和日志。
+
+定向回归 **194 passed / 5 skipped**。安装版读取上一提交生成的审查报告、Linux 续写方案和审批，
+序列化及绑定一致，实际执行剩余一项恢复。对上一提交完成的模拟 Windows 回滚，安装版读取旧日志并
+报告版本未知，未写入控制或项目。Windows 实机未运行。真实 Docker 预检返回 4，仍缺内存、PID 和 CPU 限制。
+
+从仓库外运行最终 wheel 的离线回归，**1547 passed / 15 skipped / 32 deselected**。Ruff、格式和
+mypy（121 个源文件）通过，wheel 与 sdist 构建通过。原开发规格、依赖锁与执行镜像保持一致。

@@ -7,15 +7,18 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Literal
 
+from coding_harness.contracts.apply_recovery import WindowsObservedFile
 from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.rollback import (
     WINDOWS_ROLLBACK_WRITER,
     RollbackContinuationPlan,
     RollbackFileProgress,
+    RollbackJournalEntry,
     RollbackOperation,
     RollbackOperationView,
     RollbackPlan,
     RollbackPlanType,
+    WindowsRollbackResult,
 )
 from coding_harness.contracts.types import Approval, Decision, content_hash, new_id, utc_now
 from coding_harness.policy.approvals import ApprovalService
@@ -156,7 +159,7 @@ class RollbackOperations:
 
     def evidence(
         self, rollback_id: str
-    ) -> tuple[RollbackOperation, list[RollbackFileProgress], str]:
+    ) -> tuple[RollbackOperation, list[RollbackJournalEntry], str]:
         with self.store.snapshot():
             operation = self.record(rollback_id)
             journal = self.journal(operation)
@@ -177,7 +180,7 @@ class RollbackOperations:
 
     def recovery_evidence(
         self, rollback_id: str
-    ) -> tuple[RollbackOperation, list[RollbackFileProgress], str, bool]:
+    ) -> tuple[RollbackOperation, list[RollbackJournalEntry], str, bool]:
         with self.store.snapshot():
             operation, journal, own_hash = self.evidence(rollback_id)
             source, _, source_hash = ApplyOperations(self.store).evidence(
@@ -333,14 +336,19 @@ class RollbackOperations:
         ):
             raise RollbackRejected("ROLLBACK_LIFECYCLE_INVALID")
 
-    def journal(self, operation: RollbackOperation) -> list[RollbackFileProgress]:
-        result: list[RollbackFileProgress] = []
+    def journal(self, operation: RollbackOperation) -> list[RollbackJournalEntry]:
+        result: list[RollbackJournalEntry] = []
         for kind, raw in self.store.db.execute(
             "SELECT kind, data FROM rollback_events WHERE rollback_id=? "
             "AND kind IN ('file.intent','file.restored') ORDER BY seq",
             (operation.rollback_id,),
         ):
-            record = RollbackFileProgress.model_validate_json(raw)
+            payload = json.loads(raw)
+            record = (
+                WindowsRollbackResult.model_validate(payload)
+                if isinstance(payload, dict) and "windows_moved" in payload
+                else RollbackFileProgress.model_validate(payload)
+            )
             if record.index >= len(operation.plan.changes):
                 raise RollbackRejected("ROLLBACK_JOURNAL_INVALID")
             change = operation.plan.changes[record.index]
@@ -349,6 +357,10 @@ class RollbackOperations:
                 change.expected.content_hash,
                 change.restore_hash,
                 operation.slot_path(record.index),
+            ):
+                raise RollbackRejected("ROLLBACK_JOURNAL_INVALID")
+            if isinstance(record, WindowsRollbackResult) and (
+                kind != "file.restored" or operation.plan.writer_contract != WINDOWS_ROLLBACK_WRITER
             ):
                 raise RollbackRejected("ROLLBACK_JOURNAL_INVALID")
             if kind == "file.intent":
@@ -365,7 +377,8 @@ class RollbackOperations:
                 or record.index != len(result) - 1
                 or result[-1].state != "INTENT"
                 or record.state != "RESTORED"
-                or record.model_copy(update={"state": "INTENT"}) != result[-1]
+                or record.model_dump(exclude={"state", "windows_moved"})
+                != result[-1].model_dump(exclude={"state"})
             ):
                 raise RollbackRejected("ROLLBACK_JOURNAL_INVALID")
             else:
@@ -440,13 +453,19 @@ class RollbackOperations:
             self._append(rollback_id, "file.intent", record.model_dump(mode="json"))
             self._save(operation.model_copy(update={"files_written": None}))
 
-    def file_restored(self, rollback_id: str) -> None:
+    def file_restored(self, rollback_id: str, *, moved: WindowsObservedFile | None = None) -> None:
         with self.store.transaction():
             operation = self.record(rollback_id)
             journal = self.journal(operation)
             if operation.status != "ROLLING_BACK" or not journal or journal[-1].state != "INTENT":
                 raise RollbackRejected("ROLLBACK_FILE_RESULT_INVALID")
+            if (moved is not None) != (operation.plan.writer_contract == WINDOWS_ROLLBACK_WRITER):
+                raise RollbackRejected("ROLLBACK_FILE_RESULT_WRITER_MISMATCH")
             record = journal[-1].model_copy(update={"state": "RESTORED"})
+            if moved is not None:
+                record = WindowsRollbackResult.model_validate(
+                    {**record.model_dump(), "windows_moved": moved}
+                )
             self._append(rollback_id, "file.restored", record.model_dump(mode="json"))
             self._save(operation.model_copy(update={"files_written": len(journal)}))
 

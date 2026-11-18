@@ -10,6 +10,7 @@ import pytest
 from test_windows_apply_execution import windows_host as windows_host
 from test_windows_apply_recovery import applied, facts
 
+from coding_harness.applying import rollback_recovery
 from coding_harness.applying.rollback import prepare_rollback
 from coding_harness.applying.rollback_cancel import cancel_rollback
 from coding_harness.applying.rollback_execute import execute_rollback, rollback_in_worker
@@ -25,9 +26,27 @@ pytestmark = pytest.mark.contract
 @pytest.fixture
 def windows_rollback(windows_host, monkeypatch):
     monkeypatch.setattr(rollback_state, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(
+        rollback_recovery,
+        "sys",
+        SimpleNamespace(platform="win32", executable=rollback_recovery.sys.executable),
+    )
     apply_worker = BoundedProcess.call
 
     async def call(process, args, **kwargs):
+        if args[2] == "coding_harness.applying.rollback_recovery":
+            assert kwargs == {"timeout_seconds": 30, "limit": 1024 * 1024}
+            try:
+                review = rollback_recovery.inspect_rollback_recovery(
+                    Path(args[3]), args[4], Path(args[5])
+                )
+            except ValueError as exc:
+                return DockerOutput(6, json.dumps({"error_code": str(exc)}).encode(), b"")
+            payload = {
+                "review": review.model_dump(mode="json"),
+                "observation_hash": review.observation_hash,
+            }
+            return DockerOutput(0, json.dumps(payload).encode(), b"")
         if args[2] != "coding_harness.applying.rollback_execute":
             return await apply_worker(process, args, **kwargs)
         assert kwargs["timeout_seconds"] == 60 and kwargs["limit"] == 65536
@@ -178,6 +197,12 @@ async def test_windows_rollback_interruption_after_move_keeps_unknown_effect(
     assert [item.state for item in result.file_journal] == ["INTENT"]
     assert original.read_bytes() == b"old\r\n" and not (project / "create.txt").exists()
     assert (project / operation.slot_path(0)).read_bytes() == b"new\r\n"
+    report = await rollback_recovery.rollback_recovery_in_worker(
+        state, operation.rollback_id, project
+    )
+    assert report.confirmed_file_results == 0 and report.recorded_files_written is None
+    assert report.entries[0].current_state == "RESTORED"
+    assert [entry.assessment for entry in report.entries] == ["UNRESOLVED_INTENT", "NOT_DISPATCHED"]
 
 
 async def test_windows_rollback_honors_cancellation_between_moves(
@@ -186,8 +211,8 @@ async def test_windows_rollback_honors_cancellation_between_moves(
     state, project, _, original, operation = await prepared(tmp_path)
     restored = RollbackOperations.file_restored
 
-    def cancel_after_first(operations, key):
-        restored(operations, key)
+    def cancel_after_first(operations, key, *, moved):
+        restored(operations, key, moved=moved)
         cancel_rollback(state, key)
 
     monkeypatch.setattr(RollbackOperations, "file_restored", cancel_after_first)
@@ -195,6 +220,14 @@ async def test_windows_rollback_honors_cancellation_between_moves(
     assert result.status == "ROLLBACK_CANCELLED" and result.files_written == 1
     assert [item.state for item in result.file_journal] == ["RESTORED"]
     assert original.read_bytes() == b"old\r\n" and not (project / "delete.txt").exists()
+    report = await rollback_recovery.rollback_recovery_in_worker(
+        state, operation.rollback_id, project
+    )
+    assert report.status == "REVIEWED_NOT_AUTHORIZED" and report.confirmed_file_results == 1
+    assert [entry.assessment for entry in report.entries] == [
+        "RECORDED_RESTORE_OBSERVED",
+        "NOT_DISPATCHED",
+    ]
 
 
 async def test_windows_rollback_rechecks_the_first_version_after_all_dispatched(

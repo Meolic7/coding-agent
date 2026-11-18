@@ -3,8 +3,12 @@
 from contextlib import ExitStack
 from dataclasses import replace
 
-from coding_harness.applying.recovery import windows_observed_file, windows_version_observation
-from coding_harness.applying.windows_project import WindowsProjectReader, windows_identity
+from coding_harness.applying.windows_project import (
+    WindowsProjectReader,
+    windows_identity,
+    windows_observed_file,
+    windows_version_observation,
+)
 from coding_harness.contracts.apply_recovery import WindowsObservedFile
 from coding_harness.contracts.rollback import RollbackChange, RollbackOperation, RollbackPlan
 from coding_harness.state.rollback import RollbackOperations, RollbackRejected
@@ -22,28 +26,10 @@ def _versions(
     original_path: str | None,
     counter_path: str | None,
 ) -> WindowsVersions:
-    with ExitStack() as checks:
-        current = checks.enter_context(reader.observe(path, verify_on_exit=True))
-        if (
-            current.parent_version is None
-            or windows_identity(current.parent_version) != parent_identity
-        ):
-            raise RollbackRejected("ROLLBACK_PARENT_IDENTITY_CHANGED")
-        original = (
-            checks.enter_context(reader.observe(original_path, verify_on_exit=True))
-            if original_path is not None
-            else None
-        )
-        counter = (
-            checks.enter_context(reader.observe(counter_path, verify_on_exit=True))
-            if counter_path is not None
-            else None
-        )
-        return (
-            windows_observed_file(current),
-            windows_observed_file(original) if original is not None else None,
-            windows_observed_file(counter) if counter is not None else None,
-        )
+    parent, current, original, counter = reader.observe_versions(path, original_path, counter_path)
+    if parent != parent_identity:
+        raise RollbackRejected("ROLLBACK_PARENT_IDENTITY_CHANGED")
+    return current, original, counter
 
 
 def _move_one(
@@ -114,7 +100,7 @@ def _move_one(
         != expected
     ):
         raise RollbackRejected("ROLLBACK_POSTCONDITION_CHANGED")
-    operations.file_restored(key)
+    operations.file_restored(key, moved=moved_observation)
     return expected
 
 

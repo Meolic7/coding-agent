@@ -11,13 +11,18 @@ from pathlib import Path, PurePosixPath
 from coding_harness.applying.filesystem import observe, open_parent
 from coding_harness.applying.project import ApplyReviewRejected, ProjectReader, identity
 from coding_harness.applying.recovery import observed_file
+from coding_harness.applying.review import open_review_paths, windows_review_binding
 from coding_harness.applying.rollback_files import open_retained
+from coding_harness.applying.windows_project import WindowsProjectReader
+from coding_harness.contracts.apply_recovery import ApplyRecoveryEntry, WindowsObservedFile
 from coding_harness.contracts.errors import ApprovalRejected
 from coding_harness.contracts.rollback import (
     WINDOWS_ROLLBACK_WRITER,
     RollbackFileProgress,
+    RollbackJournalEntry,
     RollbackOperation,
     RollbackScope,
+    WindowsRollbackResult,
 )
 from coding_harness.contracts.rollback_recovery import (
     RollbackCounterObservation,
@@ -41,7 +46,7 @@ class RollbackRecoveryRejected(ValueError):
 
 def read_control(
     state: Path, rollback_id: str
-) -> tuple[RollbackOperation, list[RollbackFileProgress], str, bool]:
+) -> tuple[RollbackOperation, list[RollbackJournalEntry], str, bool]:
     store = SQLiteStore.read_only(state / "state.sqlite3")
     try:
         return RollbackOperations(store).recovery_evidence(rollback_id)
@@ -179,6 +184,96 @@ def inspect_entry(
         )
 
 
+def inspect_windows_entry(
+    reader: WindowsProjectReader,
+    operation: RollbackOperation,
+    entry: ApplyRecoveryEntry,
+    rollback_index: int | None,
+    record: RollbackJournalEntry | None,
+) -> RollbackRecoveryEntry:
+    counter_path = operation.slot_path(rollback_index) if rollback_index is not None else None
+    try:
+        parent, current, original, counter = reader.observe_versions(
+            entry.path, entry.retained_path, counter_path
+        )
+    except ApplyReviewRejected as exc:
+        code = str(exc)
+        if code == "APPLY_REVIEW_TARGET_CHANGED":
+            code = "ROLLBACK_RECOVERY_FILE_CHANGED_DURING_REVIEW"
+        raise RollbackRecoveryRejected(code) from None
+    except OSError:
+        raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_TARGET_UNAVAILABLE") from None
+    if parent != entry.parent_identity_hash:
+        raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_PARENT_IDENTITY_CHANGED")
+    original_matches = original == entry.retained if entry.retained_path is not None else None
+    if rollback_index is None:
+        current_state = "UNCHANGED" if current == entry.current else "OTHER"
+        assessment = (
+            "UNCHANGED_UNSELECTED"
+            if current_state == "UNCHANGED" and original_matches is not False
+            else "DIVERGED"
+        )
+        journal_state, counter_state = "NOT_SELECTED", "NOT_REFERENCED"
+    else:
+        assert original is not None and counter is not None
+        change = operation.plan.changes[rollback_index]
+        before, desired = change.expected.content_hash, change.restore_hash
+        current_state = (
+            "RESTORED"
+            if current.content_hash == desired
+            else "BEFORE_ROLLBACK"
+            if current.content_hash == before
+            else "OTHER"
+        )
+        counter_state = (
+            "MISSING"
+            if counter.content_hash is None
+            else "EXPECTED_CANDIDATE"
+            if counter.content_hash == before
+            else "OTHER"
+        )
+        journal_state = record.state if record is not None else "NOT_DISPATCHED"
+        if journal_state == "INTENT":
+            assessment = "UNRESOLVED_INTENT"
+        elif record is None:
+            assessment = (
+                "NOT_DISPATCHED"
+                if current == change.expected and original_matches and counter_state == "MISSING"
+                else "DIVERGED"
+            )
+        elif (
+            current_state != "RESTORED"
+            or original.content_hash is not None
+            or counter_state != ("EXPECTED_CANDIDATE" if before is not None else "MISSING")
+        ):
+            assessment = "DIVERGED"
+        elif not isinstance(record, WindowsRollbackResult):
+            assessment = "RECORDED_RESTORE_VERSION_UNKNOWN"
+        else:
+            moved = counter if before is not None else current
+            assessment = (
+                "RECORDED_RESTORE_OBSERVED" if moved == record.windows_moved else "DIVERGED"
+            )
+    return RollbackRecoveryEntry.model_validate(
+        {
+            "source_index": entry.index,
+            "path": entry.path,
+            "rollback_index": rollback_index,
+            "journal_state": journal_state,
+            "parent_identity_hash": parent,
+            "current": current,
+            "current_state": current_state,
+            "original_path": entry.retained_path,
+            "original": original,
+            "original_matches_plan": original_matches,
+            "counter_path": counter_path,
+            "counter": counter,
+            "counter_state": counter_state,
+            "assessment": assessment,
+        }
+    )
+
+
 def inspect_rollback_recovery(
     state: Path, rollback_id: str, project: Path
 ) -> RollbackRecoveryReview:
@@ -187,10 +282,23 @@ def inspect_rollback_recovery(
         raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_DIRECTORY_INVALID")
     if state.is_relative_to(project) or project.is_relative_to(state):
         raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_CONTROL_OVERLAP")
+    if sys.platform == "win32":
+        try:
+            with open_review_paths(state, project) as (control, canonical, native):
+                assert native is not None
+                return _inspect_rollback_recovery(control, rollback_id, canonical, native)
+        except ApplyReviewRejected as exc:
+            raise RollbackRecoveryRejected(str(exc)) from None
     if sys.platform != "linux":
         raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_SECURE_READ_UNSUPPORTED")
+    return _inspect_rollback_recovery(state, rollback_id, project, None)
+
+
+def _inspect_rollback_recovery(
+    state: Path, rollback_id: str, project: Path, native: WindowsProjectReader | None
+) -> RollbackRecoveryReview:
     operation, journal, control_hash, source_matches = read_control(state, rollback_id)
-    if operation.plan.writer_contract == WINDOWS_ROLLBACK_WRITER:
+    if (operation.plan.writer_contract == WINDOWS_ROLLBACK_WRITER) != (native is not None):
         raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_SECURE_READ_UNSUPPORTED")
     plan = operation.plan.source.plan
     if str(project) != plan.project_root_ref or content_hash(str(project)) != plan.project_id:
@@ -203,20 +311,31 @@ def inspect_rollback_recovery(
     }:
         raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_OPERATION_NOT_SETTLED")
     selected = {change.source_index: index for index, change in enumerate(operation.plan.changes)}
-    with EvaluationDirectory(project) as root:
-        assert root.descriptor is not None
-        root_hash = content_hash(json.dumps(identity(os.fstat(root.descriptor))))
+    entries = []
+    if native is not None:
+        root_hash = native.identity_hash()
         if root_hash != plan.project_identity_hash:
             raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_PROJECT_IDENTITY_CHANGED")
-        entries = []
-        for entry in operation.plan.scope:
-            index = selected.get(entry.source_index)
+        for source_entry in operation.plan.source_review.entries:
+            index = selected.get(source_entry.index)
             record = journal[index] if index is not None and index < len(journal) else None
-            entries.append(inspect_entry(root, operation, entry, index, record))
-        with EvaluationDirectory(project) as reopened:
-            assert reopened.descriptor is not None
-            if identity(os.fstat(root.descriptor)) != identity(os.fstat(reopened.descriptor)):
+            entries.append(inspect_windows_entry(native, operation, source_entry, index, record))
+        if native.identity_hash() != root_hash:
+            raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_PROJECT_IDENTITY_CHANGED")
+    else:
+        with EvaluationDirectory(project) as root:
+            assert root.descriptor is not None
+            root_hash = content_hash(json.dumps(identity(os.fstat(root.descriptor))))
+            if root_hash != plan.project_identity_hash:
                 raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_PROJECT_IDENTITY_CHANGED")
+            for entry in operation.plan.scope:
+                index = selected.get(entry.source_index)
+                record = journal[index] if index is not None and index < len(journal) else None
+                entries.append(inspect_entry(root, operation, entry, index, record))
+            with EvaluationDirectory(project) as reopened:
+                assert reopened.descriptor is not None
+                if identity(os.fstat(root.descriptor)) != identity(os.fstat(reopened.descriptor)):
+                    raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_PROJECT_IDENTITY_CHANGED")
     if read_control(state, rollback_id)[2] != control_hash:
         raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_CONTROL_CHANGED_DURING_REVIEW")
     return RollbackRecoveryReview.model_validate(
@@ -235,7 +354,11 @@ def inspect_rollback_recovery(
             "status": "REQUIRES_ATTENTION"
             if not source_matches
             or operation.status == "ROLLBACK_INCOMPLETE"
-            or any(e.assessment in {"DIVERGED", "UNRESOLVED_INTENT"} for e in entries)
+            or any(
+                e.assessment
+                in {"DIVERGED", "UNRESOLVED_INTENT", "RECORDED_RESTORE_VERSION_UNKNOWN"}
+                for e in entries
+            )
             else "REVIEWED_NOT_AUTHORIZED",
             "entries": entries,
         }
@@ -270,9 +393,21 @@ async def rollback_recovery_in_worker(
         review = RollbackRecoveryReview.model_validate_json(json.dumps(payload["review"]))
         if (
             review.rollback_id != rollback_id
-            or review.project_id != content_hash(str(project))
             or payload["observation_hash"] != review.observation_hash
+            or any(
+                isinstance(entry.current, WindowsObservedFile) != (sys.platform == "win32")
+                for entry in review.entries
+            )
         ):
+            raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_WORKER_BINDING_MISMATCH")
+        expected_project = content_hash(str(project))
+        if sys.platform == "win32":
+            expected_project, root_identity = await asyncio.to_thread(
+                windows_review_binding, state, project
+            )
+            if review.project_identity_hash != root_identity:
+                raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_WORKER_BINDING_MISMATCH")
+        if review.project_id != expected_project:
             raise RollbackRecoveryRejected("ROLLBACK_RECOVERY_WORKER_BINDING_MISMATCH")
         return review
     except RollbackRecoveryRejected:

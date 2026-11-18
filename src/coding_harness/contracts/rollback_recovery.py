@@ -3,9 +3,13 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
-from coding_harness.contracts.apply_recovery import ApplyObservedFile
+from coding_harness.contracts.apply_recovery import (
+    ApplyObservedFile,
+    RecoveryFileObservation,
+    WindowsObservedFile,
+)
 from coding_harness.contracts.types import Contract, content_hash
 
 
@@ -28,13 +32,13 @@ class RollbackRecoveryEntry(Contract):
     rollback_index: int | None = Field(ge=0, le=99)
     journal_state: Literal["NOT_SELECTED", "NOT_DISPATCHED", "INTENT", "RESTORED"]
     parent_identity_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
-    current: ApplyObservedFile
+    current: RecoveryFileObservation
     current_state: Literal["BEFORE_ROLLBACK", "RESTORED", "UNCHANGED", "OTHER"]
     original_path: str | None = Field(max_length=1200)
-    original: ApplyObservedFile | None
+    original: RecoveryFileObservation | None
     original_matches_plan: bool | None
     counter_path: str | None = Field(max_length=1200)
-    counter: ApplyObservedFile | None
+    counter: RecoveryFileObservation | None
     counter_state: Literal[
         "NOT_REFERENCED", "MISSING", "EXPECTED_CANDIDATE", "RESTORE_STAGING", "OTHER"
     ]
@@ -42,10 +46,27 @@ class RollbackRecoveryEntry(Contract):
         "UNCHANGED_UNSELECTED",
         "NOT_DISPATCHED",
         "RECORDED_RESTORE_OBSERVED",
+        "RECORDED_RESTORE_VERSION_UNKNOWN",
         "UNRESOLVED_INTENT",
         "DIVERGED",
     ]
     ancestor_counters: list[RollbackCounterObservation] = Field(default_factory=list, max_length=1)
+
+    @model_validator(mode="after")
+    def coherent_writer(self) -> "RollbackRecoveryEntry":
+        windows = isinstance(self.current, WindowsObservedFile)
+        if (
+            any(
+                item is not None and isinstance(item, WindowsObservedFile) != windows
+                for item in (self.original, self.counter)
+            )
+            or windows
+            and self.ancestor_counters
+            or not windows
+            and self.assessment == "RECORDED_RESTORE_VERSION_UNKNOWN"
+        ):
+            raise ValueError("ROLLBACK_RECOVERY_WRITER_MISMATCH")
+        return self
 
 
 class RollbackRecoveryReview(Contract):

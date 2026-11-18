@@ -104,6 +104,12 @@ harness --state-dir $State rollback $RollbackId --json
 准备返回退出码 3，方案绑定 `windows-text-rollback-v1`、项目身份和文件版本。用准备结果中的
 `operation.rollback_id` 和 `operation.approval_id` 执行上述各步。回滚把新建的候选移入回滚槽，
 并把已删除的原件移回空闲目标。两种移动都保留文件身份，已有同名文件时拒绝覆盖。
-回滚中断时，`inspect-rollback` 展示已确认结果和未决意图。完整运行、取消、恢复、审查、审批、
-文件回写和回滚仍待 Windows 实机验证。
+回滚终止后，`inspect-rollback` 展示日志状态，并可通过下列命令核对当前文件、保留槽和已记录文件版本。
+
+```powershell
+harness --state-dir $State review-rollback-recovery $RollbackId --project $Project --json
+```
+
+未决意图、版本偏离或没有版本证据的旧恢复记录返回退出码 6，原文件、审批和日志保留。完整运行、
+取消、恢复、审查、审批、文件回写和回滚仍待 Windows 实机验证。
 Windows 原生工具链与 GUI 沙箱属于后续工作。 [回写边界](APPLY.md)
