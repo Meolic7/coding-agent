@@ -1,0 +1,323 @@
+"""Read-only desktop views of a run and its recorded model and tool turns."""
+
+import hashlib
+import json
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+
+from coding_harness.config import OpenAIModelConfig
+from coding_harness.context.evidence import render_compaction
+from coding_harness.context.history import session_prefix
+from coding_harness.context.structured import render_summary_message
+from coding_harness.contracts.compaction import CompactionRecord, StructuredCompactionRecord
+from coding_harness.contracts.errors import HarnessError
+from coding_harness.contracts.types import Message, ModelRequest, ModelRequestRecord, Run
+from coding_harness.models.configuration import ResolvedModel
+from coding_harness.models.openai_compatible import request_body
+from coding_harness.runtime.run_setup import load_setup
+from coding_harness.state.sqlite import SQLiteStore
+from coding_harness.tools.schema import definitions
+
+
+def pretty(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, indent=2)
+
+
+def session_history(state: Path) -> dict[str, list[tuple[str, str]]]:
+    if not (state / "state.sqlite3").is_file():
+        return {}
+    with closing(SQLiteStore.read_only(state / "state.sqlite3")) as store:
+        rows = store.db.execute(
+            "SELECT r.session_id,r.run_id,substr(json_extract(r.data,'$.task_text'),1,80) "
+            "FROM runs r JOIN sessions s ON s.session_id=r.session_id "
+            "WHERE coalesce(json_extract(r.data,'$.purpose'),'agent')='agent' "
+            "AND json_extract(s.data,'$.deleted_at') IS NULL ORDER BY r.rowid DESC"
+        )
+        sessions = {}
+        for sid, rid, task in rows:
+            sessions.setdefault(sid, []).append((rid, " ".join(task.split())))
+        return sessions
+
+
+def budget_text(run: Run, accounted: int, reservation: int) -> str:
+    cap = run.budget.max_total_tokens
+    if cap is None:
+        return "本次运行没有设置 token 总预算。"
+    lines = [
+        f"任务预算  {cap:,} tokens",
+        f"账本占用  {accounted:,} tokens",
+        f"剩余额度  {max(0, cap - accounted):,} tokens",
+    ]
+    if reservation:
+        lines.append(f"最近一次请求的预留  {reservation:,} tokens")
+    if run.error and run.error.code == "MODEL_TOKEN_BUDGET":
+        lines.append("剩余额度不足以预留下一次请求。可查看已保存的补丁，或调整预算后发起新任务。")
+    return "\n".join(lines)
+
+
+@dataclass
+class Step:
+    key: str
+    parent: str
+    title: str
+    status: str
+    detail: str
+
+
+@dataclass
+class Trace:
+    seq: int
+    run: Run
+    steps: list[Step]
+    accounted: int
+    reservation: int
+    exported: bool
+
+    @property
+    def budget(self) -> str:
+        return budget_text(self.run, self.accounted, self.reservation)
+
+
+def turn_context(
+    rid: str,
+    tid: str,
+    history: list[Message],
+    record: ModelRequestRecord | None,
+    config: OpenAIModelConfig | None,
+) -> str:
+    # A prefix is authoritative only when the reconstructed wire body matches its receipt.
+    if config and record:
+        request = ModelRequest(
+            run_id=rid,
+            model_turn_id=tid,
+            messages=history,
+            tools=definitions(),
+            output_limit=record.reservation.output_limit,
+        )
+        settings = ResolvedModel(config, "", record.reservation.profile.model, None)
+        try:
+            body = request_body(request, settings)
+            if hashlib.sha256(body).hexdigest() == record.reservation.prompt_hash:
+                wire = json.loads(body)
+                sections = [f"模型　{wire['model']}"]
+                if record.reservation.estimated_input is not None:
+                    sections.append(
+                        f"预留输入 {record.reservation.inputs:,}，"
+                        f"本轮输出上限 {record.reservation.outputs:,} tokens"
+                    )
+                if "thinking" in wire:
+                    effort = wire.get("reasoning_effort", "high")
+                    setting = "关闭" if wire["thinking"]["type"] == "disabled" else effort
+                    sections.append(f"思考　{setting}")
+                for message in wire["messages"]:
+                    role, content = message["role"], message.get("content") or ""
+                    if role == "tool":
+                        content = pretty(json.loads(content))
+                    if message.get("tool_calls"):
+                        content += "\n" + pretty(message["tool_calls"])
+                    sections.append(f"[{role}]\n{content.strip()}")
+                sections.append("工具定义\n" + pretty(wire.get("tools", [])))
+                return "请求上下文 · 已核对请求哈希\n\n" + "\n\n".join(sections)
+        except (HarnessError, ValueError):
+            pass
+    return "历史消息 · 无法核实此轮实际发送的上下文\n\n" + pretty(
+        [
+            m.model_dump(mode="json", exclude_none=True, exclude={"reasoning_content"})
+            for m in history
+        ]
+    )
+
+
+def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
+    with closing(SQLiteStore.read_only(state / "state.sqlite3")) as store:
+        seq = store.db.execute(
+            "SELECT coalesce(max(seq),0) FROM events WHERE run_id=?", (rid,)
+        ).fetchone()[0]
+        if seq == previous_seq:
+            return None
+        run = store.read_run(rid)
+        events = store.events(rid)
+        prefix = session_prefix(store, run)
+        messages = prefix + store.messages(rid)
+        records = {r.model_turn_id: r for r in store.model_requests(rid)}
+        attempts = {a.tool_call_id: a for a in store.attempts(rid)}
+        try:
+            config = load_setup(store, state, rid).config.model if records else None
+        except (OSError, ValueError):
+            config = None
+    accounted = sum(r.accounted_tokens for r in records.values())
+    reservation = next((r.reservation.tokens for r in reversed(records.values())), 0)
+    steps = [Step("task", "", "用户任务", "", run.task_text + "\n\n" + rid)]
+    if prefix:
+        calls = sum(len(message.tool_calls) for message in prefix)
+        steps.append(
+            Step(
+                "session_history",
+                "",
+                "载入会话历史",
+                "",
+                f"已载入 {len(prefix)} 条历史消息，含 {calls} 次有结果的工具调用。"
+                "\n这些消息和当前请求一起参与本轮的上下文选择。",
+            )
+        )
+    tool_times = {
+        str(e.payload["tool_call_id"]): e.timestamp.astimezone().strftime("%H:%M:%S")
+        for e in events
+        if e.kind == "tool.proposed" and "tool_call_id" in e.payload
+    }
+    responses = {
+        m.model_turn_id: i
+        for i, m in enumerate(messages)
+        if m.role == "assistant" and m.model_turn_id
+    }
+    failed = {
+        str(e.payload["model_turn_id"]): e.payload for e in events if e.kind == "model.failed"
+    }
+    corrections = {
+        m.model_turn_id: i
+        for i, m in enumerate(messages)
+        if m.role == "user"
+        and m.model_turn_id
+        and failed.get(m.model_turn_id, {}).get("correction_id") == m.message_id
+    }
+    boundaries = {**responses, **corrections}
+    by_id = {m.message_id: m for m in messages}
+    selected = None
+    retry_of = None
+    starts = [e for e in events if e.kind == "model.started"]
+    number = 0
+    view_note = ""
+    estimate_labels = {
+        "provider_usage_plus_tail": "模型实报用量 + 后续消息估算",
+        "token_heuristic": "按消息内容估算 token",
+        "utf8_json_bytes_estimated": "旧版 JSON 字节估算",
+    }
+    for event in events:
+        data = event.payload
+        when = event.timestamp.astimezone().strftime("%H:%M:%S")
+        if event.kind == "context.compression_triggered":
+            detail = (
+                f"{when}　准备第 {number + 1} 轮模型请求\n策略　{data['strategy']}\n"
+                f"原始消息　{data['source_messages']} 条\n"
+                f"输入估算　{data['input_estimate']:,}，上限　{data['input_limit']:,}"
+                f"\n依据　{estimate_labels.get(data.get('estimate_source'), '旧版 JSON 字节估算')}"
+            )
+            steps.append(Step(event.event_id, "", "触发上下文压缩", "", detail))
+        elif event.kind == "context.compacted":
+            encoded = json.dumps(data["record"])
+            if "model_turn_id" in data and messages:
+                derived = render_summary_message(
+                    StructuredCompactionRecord.model_validate_json(encoded), messages[0]
+                )
+            else:
+                derived = render_compaction(CompactionRecord.model_validate_json(encoded))
+            if derived:
+                by_id[derived.message_id] = derived
+        elif event.kind == "context.view_built":
+            view_note = (
+                f"上下文估算　{data['input_estimate']:,} / {data['input_limit']:,}　"
+                f"{estimate_labels.get(data.get('estimate_source'), '本地估算')}\n\n"
+            )
+            ids = data["retained_message_ids"]
+            selected = [by_id[i] for i in ids] if all(i in by_id for i in ids) else None
+            if data["dropped_messages"]:
+                added = len(data["derived_message_ids"])
+                title = "已生成压缩上下文" if added else "已裁剪历史消息"
+                detail = (
+                    f"{when}　准备第 {number + 1} 轮模型请求\n策略　{data['strategy']}\n"
+                    f"原始 {data['source_messages']} 条，移出原文 {data['dropped_messages']} 条，"
+                    f"派生消息 {added} 条，最终 {len(ids)} 条。\n"
+                    f"处理后输入估算　{data['input_estimate']:,} / {data['input_limit']:,}"
+                )
+                steps.append(Step(event.event_id, "", title, "", detail))
+        if event.kind != "model.started":
+            continue
+        number += 1
+        tid = str(event.payload["model_turn_id"])
+        index = responses.get(tid)
+        # For a turn without a recorded reply, stop before any later reply.
+        end = boundaries.get(tid)
+        if end is None:
+            end = next(
+                (
+                    boundaries[t]
+                    for e in starts[number:]
+                    if (t := str(e.payload["model_turn_id"])) in boundaries
+                ),
+                len(messages),
+            )
+        record = records.get(tid)
+        detail = turn_context(rid, tid, selected or messages[:end], record, config)
+        detail = view_note + detail
+        view_note = ""
+        selected = None
+        if record and record.usage:
+            u = record.usage
+            inputs = u.input_tokens if u.input_tokens is not None else "未知"
+            outputs = u.output_tokens if u.output_tokens is not None else "未知"
+            detail = f"输入 {inputs}  ·  输出 {outputs} tokens\n\n" + detail
+        answer = messages[index] if index is not None else None
+        if answer and answer.content:
+            detail = "模型回复\n" + answer.content + "\n\n" + detail
+        status = record.status if record else ("SETTLED" if answer else "STARTED")
+        if tid in failed:
+            status = "FAILED"
+        detail = f"{event.timestamp.astimezone():%H:%M:%S}   第 {number} 轮\n\n" + detail
+        title = f"第 {number} 轮模型请求"
+        if tid.startswith("summary_"):
+            title += " · 生成结构化摘要"
+        elif retry_of is not None:
+            title += f" · 重试第 {retry_of} 轮"
+            retry_of = None
+        steps.append(Step(tid, "", title, status, detail))
+        if tid in corrections:
+            retry_of = number
+            feedback = messages[corrections[tid]]
+            label = (
+                "JSON 参数校验反馈"
+                if failed[tid]["error_code"] == "INVALID_TOOL_JSON"
+                else "异常恢复反馈"
+            )
+            steps.append(Step(feedback.message_id, tid, label, "FAILED", feedback.content))
+        elif failed.get(tid, {}).get("error_code") == "INVALID_TOOL_JSON" and run.error:
+            steps.append(Step(tid + "_json", tid, "JSON 参数校验失败", "FAILED", run.error.message))
+        for call in answer.tool_calls if answer else []:
+            attempt = attempts.get(call.tool_call_id)
+            result = attempt.result if attempt else None
+            detail = "调用参数\n" + pretty(call.arguments)
+            if call.tool_call_id in tool_times:
+                detail = f"{tool_times[call.tool_call_id]}   {call.tool_name}\n\n" + detail
+            if result:
+                detail += "\n\n工具结果\n" + pretty(
+                    result.model_dump(mode="json", exclude_none=True)
+                )
+            elif attempt:
+                detail += "\n\n执行状态  " + attempt.status
+            steps.append(
+                Step(
+                    call.tool_call_id,
+                    tid,
+                    call.tool_name,
+                    attempt.status if attempt else "PENDING",
+                    detail,
+                )
+            )
+    if run.status not in {"CREATED", "RUNNING"}:
+        detail = run.final_output or (run.error.message if run.error else run.status)
+        if run.error and run.error.code == "MODEL_TOKEN_BUDGET":
+            detail = f"模型请求因 token 预算停止\n{run.error.code}"
+        elif run.error:
+            detail = run.error.code + "\n" + detail
+        steps.append(
+            Step(
+                "outcome",
+                "",
+                "运行结果",
+                run.status,
+                detail + "\n\n" + budget_text(run, accounted, reservation),
+            )
+        )
+    return Trace(
+        seq, run, steps, accounted, reservation, any(e.kind == "workspace.exported" for e in events)
+    )
