@@ -31,7 +31,7 @@ from coding_harness.contracts.types import (
     tool_operation_id,
 )
 from coding_harness.policy.approvals import ApprovalService
-from coding_harness.tools.schema import definitions, normalize
+from coding_harness.tools.schema import SCHEMAS, definitions, normalize, validation_feedback
 
 
 class Gateway:
@@ -71,11 +71,16 @@ class Gateway:
         error: ErrorInfo | None = None
         try:
             action = normalize(call.tool_name, call.arguments)
-        except (ValidationError, ValueError, LookupError) as exc:
+        except (ValidationError, LookupError) as exc:
             action = self._raw_action(call)
             error = ErrorInfo(
                 code="UNKNOWN_TOOL" if isinstance(exc, LookupError) else "INVALID_TOOL_ARGUMENTS",
-                message="Tool name or arguments failed gateway validation",
+                message=(
+                    validation_feedback(call.tool_name, exc)
+                    if isinstance(exc, ValidationError)
+                    else "Choose an available tool: " + ", ".join(SCHEMAS)
+                ),
+                retryable=True,
                 layer="tool",
             )
         decision = (

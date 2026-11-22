@@ -1,51 +1,20 @@
 from __future__ import annotations
 
+import json
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, JsonValue
+from pydantic import (
+    AfterValidator,
+    Field,
+    JsonValue,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 
 from coding_harness.contracts.types import Contract, ProposedAction, ToolDefinition, action_hash
 
-
-class ListFiles(Contract):
-    path: str = "."
-    glob: str = "*"
-    limit: int = Field(default=200, ge=1, le=1000)
-
-
-class ReadFile(Contract):
-    path: str
-    start_line: int = Field(default=1, ge=1)
-    max_bytes: int = Field(default=32768, ge=1, le=32768)
-
-
-class Search(Contract):
-    query: str = Field(min_length=1, max_length=1024)
-    path: str = "."
-    limit: int = Field(default=100, ge=1, le=100)
-
-
-class EditFile(Contract):
-    path: str
-    operation: Literal["create", "update", "delete"]
-    expected_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
-    content: str = Field(default="", max_length=65536)
-
-
-class RunCommand(Contract):
-    argv: list[str] = Field(min_length=1, max_length=100)
-    cwd: str = "."
-    timeout_seconds: int = Field(default=60, ge=1, le=60)
-
-
-SCHEMAS: dict[str, type[Contract]] = {
-    "list_files": ListFiles,
-    "read_file": ReadFile,
-    "search": Search,
-    "edit_file": EditFile,
-    "run_command": RunCommand,
-}
 _RESERVED = {
     "CON",
     "PRN",
@@ -64,18 +33,96 @@ def relative_path(value: str, *, directory: bool = False) -> str:
         or ":" in value
         or any(ord(char) < 32 or ord(char) == 127 for char in value)
     ):
-        raise ValueError("Invalid project-relative POSIX path")
+        raise ValueError(
+            "Use a project-relative path of 1 to 1024 characters with forward slashes, "
+            "without colons or control characters"
+        )
     path = PurePosixPath(value)
     if path.is_absolute() or ".." in path.parts:
-        raise ValueError("Path outside task workspace")
+        raise ValueError("Use a project-relative path without a leading slash or .. components")
     for part in path.parts:
         if part.endswith((".", " ")) or part.split(".")[0].upper() in _RESERVED:
-            raise ValueError("Unsupported platform-specific path")
+            raise ValueError(
+                "Use portable path components without reserved Windows names "
+                "or trailing dots or spaces"
+            )
         if part.casefold() in {".git", ".harness"}:
-            raise ValueError("Control directory is not a model tool target")
+            raise ValueError("Choose a project path outside .git and .harness")
     if str(path) == "." and not directory:
-        raise ValueError("Expected a file path")
+        raise ValueError("Supply a relative file name, for example src/main.py")
     return str(path)
+
+
+FilePath = Annotated[str, AfterValidator(relative_path)]
+DirectoryPath = Annotated[str, AfterValidator(lambda value: relative_path(value, directory=True))]
+
+
+class ListFiles(Contract):
+    path: DirectoryPath = "."
+    glob: str = Field(
+        default="*",
+        max_length=200,
+        pattern=r"^[^/\\]*$",
+        description="文件名模式，例如 *.js；目录请放在 path 中",
+    )
+    limit: int = Field(default=200, ge=1, le=1000)
+
+
+class ReadFile(Contract):
+    path: FilePath
+    start_line: int = Field(default=1, ge=1)
+    max_bytes: int = Field(default=32768, ge=1, le=32768)
+
+
+class Search(Contract):
+    query: str = Field(min_length=1, max_length=1024)
+    path: DirectoryPath = "."
+    limit: int = Field(default=100, ge=1, le=100)
+
+
+class EditFile(Contract):
+    path: FilePath
+    operation: Literal["create", "update", "delete"]
+    expected_hash: str | None = Field(
+        default=None, validate_default=True, pattern=r"^[a-f0-9]{64}$"
+    )
+    content: str = Field(default="", max_length=65536)
+
+    @field_validator("expected_hash")
+    @classmethod
+    def check_hash(cls, value: str | None, info: ValidationInfo) -> str | None:
+        operation = info.data.get("operation")
+        if operation in {"update", "delete"} and value is None:
+            raise ValueError(
+                "For update/delete, supply the current file hash (64 lowercase hex digits)"
+            )
+        if operation == "create" and value is not None:
+            raise ValueError("For create, omit expected_hash or set it to null")
+        return value
+
+    @field_validator("content")
+    @classmethod
+    def check_deleted_content(cls, value: str, info: ValidationInfo) -> str:
+        if info.data.get("operation") == "delete" and value:
+            raise ValueError("For delete, omit content or supply an empty string")
+        return value
+
+
+class RunCommand(Contract):
+    argv: list[Annotated[str, Field(min_length=1, max_length=8192, pattern=r"^[^\x00]*$")]] = Field(
+        min_length=1, max_length=100
+    )
+    cwd: DirectoryPath = "."
+    timeout_seconds: int = Field(default=60, ge=1, le=60)
+
+
+SCHEMAS: dict[str, type[Contract]] = {
+    "list_files": ListFiles,
+    "read_file": ReadFile,
+    "search": Search,
+    "edit_file": EditFile,
+    "run_command": RunCommand,
+}
 
 
 def normalize(tool_name: str, arguments: dict[str, JsonValue]) -> ProposedAction:
@@ -84,28 +131,41 @@ def normalize(tool_name: str, arguments: dict[str, JsonValue]) -> ProposedAction
         raise LookupError("Unknown tool")
     params = schema.model_validate(arguments)
     normalized = params.model_dump(mode="json")
-    if isinstance(params, (ListFiles, ReadFile, Search, EditFile)):
-        normalized["path"] = relative_path(
-            params.path, directory=isinstance(params, (ListFiles, Search))
-        )
-    if isinstance(params, RunCommand):
-        normalized["cwd"] = relative_path(params.cwd, directory=True)
-        if any(not part or "\x00" in part or len(part) > 8192 for part in params.argv):
-            raise ValueError("Invalid command argv")
-    if isinstance(params, ListFiles) and (
-        "/" in params.glob or "\\" in params.glob or len(params.glob) > 200
-    ):
-        raise ValueError("Glob must match file names only")
-    if isinstance(params, EditFile):
-        if params.operation != "create" and params.expected_hash is None:
-            raise ValueError("An expected hash is required for update/delete")
-        if params.operation == "create" and params.expected_hash is not None:
-            raise ValueError("Create must not have an expected hash")
-        if params.operation == "delete" and params.content:
-            raise ValueError("Delete must not supply new content")
     return ProposedAction(
         tool_name=tool_name, arguments=normalized, arguments_hash=action_hash(tool_name, normalized)
     )
+
+
+def validation_feedback(tool_name: str, exc: ValidationError) -> str:
+    properties = SCHEMAS[tool_name].model_json_schema()["properties"]
+    lines = [f"{tool_name} 参数未通过校验。请修正后重新调用。"]
+    errors = exc.errors(include_url=False)
+    for error in errors[:16]:
+        loc = error["loc"]
+        field = str(loc[0]) if loc else "arguments"
+        location = field + "".join(f"[{index}]" for index in loc[1:])
+        rule = properties.get(field, {})
+        if len(loc) > 1:
+            rule = rule.get("items", {})
+        if error["type"] == "extra_forbidden":
+            expected = "允许的字段为 " + ", ".join(properties)
+        elif rule.get("type") == "integer":
+            expected = f"允许整数，最小值 {rule['minimum']}"
+            if "maximum" in rule:
+                expected += f"，最大值 {rule['maximum']}"
+            if "default" in rule:
+                expected += f"，省略时使用 {rule['default']}"
+            if type(error.get("input")) is int:
+                expected += f"，收到 {error['input']}"
+        elif "enum" in rule:
+            expected = "允许值为 " + ", ".join(rule["enum"])
+        else:
+            constraints = {k: v for k, v in rule.items() if k != "title"}
+            expected = json.dumps(constraints, ensure_ascii=False)
+        lines.append(f"{location[:100]}: {error['msg']}. {expected}")
+    if len(errors) > 16:
+        lines.append(f"{len(errors) - 16} additional errors; fix these fields first.")
+    return "\n".join(lines)
 
 
 def definitions() -> list[ToolDefinition]:
