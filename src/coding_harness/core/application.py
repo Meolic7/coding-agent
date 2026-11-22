@@ -179,7 +179,7 @@ class Application:
     async def _execute_steps(self, run_id: str, *, continuation: Continuation) -> None:
         if self.preparer is not None and continuation is None:
             try:
-                async with asyncio.timeout(120):
+                async with asyncio.timeout(240):
                     await self.preparer.prepare(run_id)
             except CancellationRequested as exc:
                 self.store.transition(

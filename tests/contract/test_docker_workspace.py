@@ -45,6 +45,11 @@ class VolumeDocker(FakeDocker):
                 name = f"harness-{self.run_id}"
                 return DockerOutput(0, name.encode() if self.volume_exists else b"", b"")
             if operation == "create":
+                self.volume_attempt = next(
+                    arg.split("=", 1)[1]
+                    for arg in arguments
+                    if arg.startswith("com.coding-harness.volume-attempt=")
+                )
                 self.volume_exists = True
                 return DockerOutput(0, name.encode(), b"")
             if operation == "inspect":
@@ -57,6 +62,9 @@ class VolumeDocker(FakeDocker):
                                 "com.coding-harness.managed": "true",
                                 "com.coding-harness.run": self.run_id,
                                 "com.coding-harness.workspace-layout": "project",
+                                "com.coding-harness.volume-attempt": getattr(
+                                    self, "volume_attempt", None
+                                ),
                             },
                         }
                     ).encode(),

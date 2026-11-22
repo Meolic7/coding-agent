@@ -4,6 +4,7 @@ import hashlib
 import json
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from coding_harness.config import OpenAIModelConfig
@@ -193,9 +194,31 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
         "token_heuristic": "按消息内容估算 token",
         "utf8_json_bytes_estimated": "旧版 JSON 字节估算",
     }
+    finished_stages = {
+        e.payload["id"]: e.payload for e in events if e.kind == "workspace.stage_finished"
+    }
     for event in events:
         data = event.payload
         when = event.timestamp.astimezone().strftime("%H:%M:%S")
+        if event.kind == "workspace.stage_started":
+            finish = finished_stages.get(data["id"])
+            if finish:
+                status, elapsed = finish["status"], finish["seconds"]
+            else:
+                status = "RUNNING" if run.status == "RUNNING" else "INTERRUPTED"
+                end = datetime.now(UTC) if status == "RUNNING" else events[-1].timestamp
+                elapsed = max(0, (end - event.timestamp).total_seconds())
+                if status == "RUNNING":
+                    seq = -1  # Refresh the elapsed time while the Docker call is pending.
+            title = f"{data['label']} · 第 {data['attempt']} 次 · {elapsed:.1f} 秒"
+            detail = {
+                "TIMEOUT": "等待超时",
+                "INTERRUPTED": "已中断",
+                "FAILED": "失败",
+                "SUCCEEDED": "完成",
+                "RUNNING": "等待中",
+            }[status]
+            steps.append(Step(data["id"], "", title, status, f"{when}　{title}　{detail}"))
         if event.kind == "context.compression_triggered":
             detail = (
                 f"{when}　准备第 {number + 1} 轮模型请求\n策略　{data['strategy']}\n"

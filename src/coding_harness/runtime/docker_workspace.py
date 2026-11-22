@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from coding_harness.contracts.checkpoint import RecoveryCheckpoint
@@ -75,7 +77,8 @@ class DockerWorkspace:
         if control.is_relative_to(source) or source.is_relative_to(control):
             raise WorkspaceError("CONTROL_DIRECTORY_OVERLAPS_PROJECT")
         self._prepare_intent(request, {"source_root_ref": str(project_reference)})
-        snapshot = await run_job("snapshot", project, self.root / "snapshot")
+        with self._prep_stage("生成项目快照"):
+            snapshot = await run_job("snapshot", project, self.root / "snapshot")
         await self._import_snapshot(request, snapshot["snapshot_id"], snapshot["manifest_hash"])
 
     async def prepare_checkpoint(self, checkpoint: RecoveryCheckpoint) -> None:
@@ -128,43 +131,10 @@ class DockerWorkspace:
         self, request: ExecutionRequest, snapshot_id: object, manifest_hash: object
     ) -> None:
         self.cancel_checkpoint()
-        await run_job("volume-archive", self.root / "snapshot", self.root / "import.tar")
+        with self._prep_stage("打包待导入工作区"):
+            await run_job("volume-archive", self.root / "snapshot", self.root / "import.tar")
         self.cancel_checkpoint()
-        existing = await self.runner.client.call(
-            [
-                "volume",
-                "ls",
-                "--filter",
-                f"name=^{self.volume_name}$",
-                "--format",
-                "{{.Name}}",
-            ],
-            limit=4096,
-        )
-        if existing.returncode or existing.truncated or existing.stdout.strip():
-            self.control_uncertain = True
-            raise ExecutionUncertain("Task volume is existing or could not be inspected")
-        self.cancel_checkpoint()
-        self.control_uncertain = True
-        created = await self.runner.client.call(
-            [
-                "volume",
-                "create",
-                "--label",
-                "com.coding-harness.managed=true",
-                "--label",
-                f"com.coding-harness.run={self.runner.run_id}",
-                "--label",
-                f"{VOLUME_ATTEMPT_LABEL}={request.attempt_id}",
-                "--label",
-                f"{VOLUME_LAYOUT_LABEL}=project",
-                self.volume_name,
-            ],
-            limit=4096,
-        )
-        if created.returncode or created.stdout.decode().strip() != self.volume_name:
-            raise ExecutionUncertain("Task volume creation was not confirmed")
-        await self._verify_volume()
+        await self._provision_volume(request.attempt_id)
         self.volume_created = True
         self.control_uncertain = False
         self.store.event(
@@ -173,33 +143,39 @@ class DockerWorkspace:
             {"volume_name": self.volume_name, "attempt_id": request.attempt_id},
         )
         self.cancel_checkpoint()
-        identity = await self.runner.prepare_execution(request, import_volume_root=True)
+        with self._prep_stage("准备导入容器"):
+            identity = await self.runner.prepare_execution(request, import_volume_root=True)
         self.store.event(self.runner.run_id, "workspace.execution_created", identity.model_dump())
         self.cancel_checkpoint()
         self.control_uncertain = True
-        await self.runner.client.copy_in(
-            ["cp", "--archive", "-", f"{identity.execution_id}:/workspace"],
-            self.root / "import.tar",
-        )
+        with self._prep_stage("复制项目到任务卷"):
+            await self.runner.client.copy_in(
+                ["cp", "--archive", "-", f"{identity.execution_id}:/workspace"],
+                self.root / "import.tar",
+            )
         self.control_uncertain = False
         self.cancel_checkpoint()
         # The import container is never started. Measure using the same subpath as every tool.
         self.store.event(
             self.runner.run_id, "workspace.imported", {"attempt_id": request.attempt_id}
         )
-        await self.runner.result_committed(identity)
+        with self._prep_stage("释放导入容器"):
+            await self.runner.result_committed(identity)
         request = self._prepare_request()
         self.store.event(
             self.runner.run_id,
             "workspace.monitor_intent",
             {"attempt_id": request.attempt_id, "stage": "import"},
         )
-        identity = await self.runner.prepare_execution(request)
-        self.store.event(self.runner.run_id, "workspace.execution_created", identity.model_dump())
-        measurement = await self.runner.execute(request)
-        self.cancel_checkpoint()
-        if measurement.status != "succeeded":
-            raise WorkspaceError("WORKSPACE_INITIALIZATION_FAILED")
+        with self._prep_stage("验证导入后的工作区"):
+            identity = await self.runner.prepare_execution(request)
+            self.store.event(
+                self.runner.run_id, "workspace.execution_created", identity.model_dump()
+            )
+            measurement = await self.runner.execute(request)
+            self.cancel_checkpoint()
+            if measurement.status != "succeeded":
+                raise WorkspaceError("WORKSPACE_INITIALIZATION_FAILED")
         self.store.event(
             self.runner.run_id,
             "workspace.prepared",
@@ -211,7 +187,8 @@ class DockerWorkspace:
             },
         )
         self.ready = True
-        await self.runner.result_committed(identity)
+        with self._prep_stage("释放验证容器"):
+            await self.runner.result_committed(identity)
         (self.root / "import.tar").unlink()
         self.runner.task_mode = True
 
@@ -334,7 +311,104 @@ class DockerWorkspace:
             action=normalize("run_command", RunCommand(argv=command).model_dump(mode="json")),
         )
 
-    async def _verify_volume(self) -> None:
+    @contextmanager
+    def _prep_stage(self, label: str, attempt: int = 1):
+        stage = {"label": label, "attempt": attempt, "id": new_id("step")}
+        started = time.monotonic()
+        self.store.event(self.runner.run_id, "workspace.stage_started", stage)
+        status = "SUCCEEDED"
+        try:
+            yield
+        except TimeoutError:
+            status = "TIMEOUT"
+            raise
+        except (CancellationRequested, asyncio.CancelledError):
+            status = "INTERRUPTED"
+            raise
+        except Exception:
+            status = "FAILED"
+            raise
+        finally:
+            self.store.event(
+                self.runner.run_id,
+                "workspace.stage_finished",
+                {**stage, "status": status, "seconds": round(time.monotonic() - started, 3)},
+            )
+
+    async def _provision_volume(self, attempt_id: str) -> None:
+        for number in (1, 2):
+            self.cancel_checkpoint()
+            try:
+                with self._prep_stage("查询已有任务卷", number):
+                    output = await self.runner.client.call(
+                        [
+                            "volume",
+                            "ls",
+                            "--filter",
+                            f"name=^{self.volume_name}$",
+                            "--format",
+                            "{{.Name}}",
+                        ],
+                        timeout_seconds=30,
+                        limit=4096,
+                    )
+                    if output.returncode or output.truncated or output.stdout.strip():
+                        self.control_uncertain = True
+                        raise ExecutionUncertain(
+                            "Task volume is existing or could not be inspected"
+                        )
+                break
+            except TimeoutError:
+                if number == 2:
+                    raise HarnessError(
+                        ErrorInfo(
+                            code="DOCKER_VOLUME_QUERY_TIMEOUT",
+                            layer="environment",
+                            message="查询 Docker 任务卷连续两次超时，每次等待 30 秒。",
+                            retryable=True,
+                        )
+                    ) from None
+        self.cancel_checkpoint()
+        self.control_uncertain = True
+        label = "核对新卷归属"
+        try:
+            with self._prep_stage("创建任务卷"):
+                created = await self.runner.client.call(
+                    [
+                        "volume",
+                        "create",
+                        "--label",
+                        "com.coding-harness.managed=true",
+                        "--label",
+                        f"com.coding-harness.run={self.runner.run_id}",
+                        "--label",
+                        f"{VOLUME_ATTEMPT_LABEL}={attempt_id}",
+                        "--label",
+                        f"{VOLUME_LAYOUT_LABEL}=project",
+                        self.volume_name,
+                    ],
+                    timeout_seconds=30,
+                    limit=4096,
+                )
+                if (
+                    created.returncode
+                    or created.truncated
+                    or created.stdout.decode().strip() != self.volume_name
+                ):
+                    raise ExecutionUncertain("Task volume creation was not confirmed")
+        except TimeoutError:
+            label = "创建超时，检查本次任务卷是否已建立"
+        for number in (1, 2):
+            self.cancel_checkpoint()
+            try:
+                with self._prep_stage(label, number):
+                    await self._verify_volume(attempt_id=attempt_id)
+                break
+            except TimeoutError:
+                if number == 2:
+                    raise
+
+    async def _verify_volume(self, *, attempt_id: str | None = None) -> None:
         output = await self.runner.client.call(
             [
                 "volume",
@@ -343,6 +417,7 @@ class DockerWorkspace:
                 '{"name":{{json .Name}},"labels":{{json .Labels}}}',
                 self.volume_name,
             ],
+            timeout_seconds=30 if attempt_id else 10,
             limit=4096,
         )
         try:
@@ -353,6 +428,13 @@ class DockerWorkspace:
                 or data["name"] != self.volume_name
                 or data["labels"]["com.coding-harness.managed"] != "true"
                 or data["labels"]["com.coding-harness.run"] != self.runner.run_id
+                or (
+                    attempt_id is not None
+                    and (
+                        data["labels"].get(VOLUME_ATTEMPT_LABEL) != attempt_id
+                        or data["labels"].get(VOLUME_LAYOUT_LABEL) != "project"
+                    )
+                )
             ):
                 raise ValueError("Ownership mismatch")
         except (ValueError, KeyError, TypeError) as exc:

@@ -159,16 +159,24 @@ class DockerRunner:
         return identity
 
     async def verify_volume(self) -> str | None:
-        output = await self.client.call(
-            [
-                "volume",
-                "inspect",
-                "--format",
-                '{"name":{{json .Name}},"labels":{{json .Labels}}}',
-                f"harness-{self.run_id}",
-            ],
-            limit=4096,
-        )
+        for attempt in (1, 2):
+            self.cancel_checkpoint()
+            try:
+                output = await self.client.call(
+                    [
+                        "volume",
+                        "inspect",
+                        "--format",
+                        '{"name":{{json .Name}},"labels":{{json .Labels}}}',
+                        f"harness-{self.run_id}",
+                    ],
+                    timeout_seconds=30,
+                    limit=4096,
+                )
+                break
+            except TimeoutError:
+                if attempt == 2:
+                    raise
         try:
             data = json.loads(output.stdout)
             if (
