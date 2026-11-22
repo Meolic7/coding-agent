@@ -116,3 +116,31 @@ async def test_real_command_timeout_and_bounded_output(docker_environment):
     output = await command(env, ["python", "-c", "import sys; sys.stdout.write('x' * 2097152)"])
     assert output.exit_code == 0 and output.truncated
     assert len(output.stdout_preview.encode()) + len(output.stderr_preview.encode()) <= 32768
+
+
+async def test_task_reuses_container_and_reaps_detached_writer(docker_environment):
+    env = docker_environment
+    run_id = env["run"].run_id
+    env["store"].transition(run_id, RunStatus.RUNNING)
+    # Leave stdout inherited as well as starting a separate process session.
+    child = "import time; from pathlib import Path; time.sleep(2); Path('late').touch()"
+    spawn = (
+        "import subprocess,sys; "
+        f"subprocess.Popen([sys.executable,'-c',{child!r}],start_new_session=True)"
+    )
+    first = await command(env, ["python", "-c", spawn])
+    second = await command(
+        env,
+        [
+            "python",
+            "-c",
+            "import time; from pathlib import Path; time.sleep(2.1); "
+            "assert not Path('late').exists()",
+        ],
+    )
+    assert first.exit_code == second.exit_code == 0
+    attempts = env["store"].attempts(run_id)
+    assert len(attempts) == 2
+    assert len({a.attempt_id for a in attempts}) == 2
+    assert len({a.execution_identity.execution_id for a in attempts}) == 1
+    assert all(a.result.status == "succeeded" for a in attempts)

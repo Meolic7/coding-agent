@@ -301,6 +301,9 @@ def test_interrupted_controller_never_uses_confirmed_cancel_exit_code(
     _, _, _, run = system([])
     if command == "run":
         project, script, _ = scenario(tmp_path)
+        monkeypatch.setattr(
+            "coding_harness.cli.main.user_config_path", lambda _: tmp_path / "config"
+        )
         ready(monkeypatch)
         arguments = [
             "run",

@@ -16,7 +16,7 @@ from coding_harness.contracts.types import (
     content_hash,
 )
 from coding_harness.runtime.docker_client import DockerOutput, DockerTransport
-from coding_harness.runtime.docker_runner import _INSPECT
+from coding_harness.runtime.docker_runner import _INSPECT, TASK_LABEL
 
 _ATTEMPT = re.compile(r"attempt_[a-f0-9]{32}")
 _ID = re.compile(r"[a-f0-9]{64}")
@@ -54,7 +54,9 @@ class DockerReconciler:
         attempt_id: str,
         expected: ExecutionIdentity | None,
     ) -> tuple[ExecutionIdentity, dict[str, object]] | None:
-        name = f"harness-{attempt_id}"
+        name = expected.container_name if expected else f"harness-{attempt_id}"
+        if not name or not name.startswith("harness-") or not _ATTEMPT.fullmatch(name[8:]):
+            raise OwnershipMismatch
         output = await self._call(["inspect", "--format", _INSPECT, name])
         if output.returncode or output.truncated:
             # An inspect error alone cannot distinguish absence from daemon failure.
@@ -78,7 +80,8 @@ class DockerReconciler:
                 or data["name"] != f"/{name}"
                 or labels.get("com.coding-harness.managed") != "true"
                 or labels.get("com.coding-harness.run") != run_id
-                or labels.get("com.coding-harness.attempt") != attempt_id
+                or labels.get("com.coding-harness.attempt") != name[8:]
+                or (name != f"harness-{attempt_id}" and labels.get(TASK_LABEL) != "true")
                 or (
                     expected is not None
                     and (
@@ -104,7 +107,7 @@ class DockerReconciler:
                 run_id=run_id,
                 attempt_id=attempt_id,
             )
-            return identity, state
+            return identity, {**state, "task_container": labels.get(TASK_LABEL) == "true"}
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise ObservationUnavailable from exc
 
@@ -157,7 +160,11 @@ class DockerReconciler:
                 attempt_id=attempt_id,
                 identity=identity,
                 state="STOPPED_BY_RECOVERY" if stopped_here else "STOPPED",
-                reason="RESULT_PERSISTED" if persisted else "RESULT_OR_START_OUTCOME_UNCONFIRMED",
+                reason="TASK_CONTAINER_SETTLED"
+                if state.get("task_container")
+                else "RESULT_PERSISTED"
+                if persisted
+                else "RESULT_OR_START_OUTCOME_UNCONFIRMED",
                 result_persisted=persisted,
                 exit_code=code if state.get("Status") == "exited" and type(code) is int else None,
             )
@@ -259,7 +266,7 @@ class DockerReconciler:
         volume, ids = await self.volume_inventory(run_id)
         known = {
             observation.identity.execution_id: observation
-            for observation in report.observations
+            for observation in sorted(report.observations, key=lambda item: item.result_persisted)
             if observation.identity is not None
             and observation.state in {"STOPPED", "STOPPED_BY_RECOVERY"}
         }

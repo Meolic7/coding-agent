@@ -287,6 +287,6 @@ def test_documented_f01_script_matches_fixture_bytes_and_runs_through_cli(tmp_pa
     assert transport.volume["calculator.py"] == original.replace(b"return a - b", b"return a + b")
     assert (project / "calculator.py").read_bytes() == original
     assert any(
-        args[0] == "create" and args[-4:] == ["python", "-m", "pytest", "-q"]
+        args[0] == "exec" and args[-4:] == ["python", "-m", "pytest", "-q"]
         for args in transport.calls
     )

@@ -1,4 +1,4 @@
-"""One short-lived container per tool attempt. Production CLI integration is separate."""
+"""Run isolated helpers and reuse a task-owned container for workspace tools."""
 
 from __future__ import annotations
 
@@ -20,9 +20,11 @@ from coding_harness.contracts.types import (
 from coding_harness.runtime.docker_client import DockerOutput, DockerTransport
 from coding_harness.runtime.docker_plan import SandboxUnavailable, create_plan, require_sandbox
 from coding_harness.runtime.doctor import DockerReport
-from coding_harness.tools.schema import RunCommand
+from coding_harness.runtime.task_command import SUPERVISOR
+from coding_harness.tools.schema import RunCommand, relative_path
 
 _WORKER = ["python", "-I", "-m", "coding_harness.runtime.sandbox_worker"]
+TASK_LABEL = "com.coding-harness.task-container"
 VOLUME_LAYOUT_LABEL = "com.coding-harness.workspace-layout"
 _INSPECT = (
     '{"id":{{json .Id}},"name":{{json .Name}},'
@@ -54,6 +56,9 @@ class DockerRunner:
         self.active: dict[str, asyncio.Task[DockerOutput]] = {}
         self.bindings: dict[str, tuple[str, str]] = {}
         self.monitor_interval_seconds = 2.0
+        self.task_mode = False
+        self.task_container: ExecutionIdentity | None = None
+        self.launched: set[str] = set()
         self.cancel_requested = False
         self.uncertain_launches = False
         self.cancelled_attempts: set[str] = set()
@@ -73,6 +78,25 @@ class DockerRunner:
             command, cwd = params.argv, params.cwd
         else:
             command, cwd = _WORKER, "."
+        if self.task_mode:
+            if self.identities or self.uncertain_launches:
+                raise ExecutionUncertain("Task container is busy or requires reconciliation")
+            if self.task_container is not None:
+                identity = self.task_container.model_copy(update={"attempt_id": request.attempt_id})
+                self.identities[request.attempt_id] = identity
+                self.bindings[request.attempt_id] = (
+                    request.tool_call_id,
+                    request.action.arguments_hash,
+                )
+                return identity
+            # PID 1 survives between exec calls and reaps orphaned children.
+            command = [
+                "python",
+                "-I",
+                "-c",
+                "import signal; signal.signal(signal.SIGCHLD, signal.SIG_IGN); signal.pause()",
+            ]
+            cwd = "."
         try:
             require_sandbox(self.config, self.report)
             layout = await self.verify_volume()
@@ -98,7 +122,11 @@ class DockerRunner:
             ) from exc
         self.cancel_checkpoint()
         try:
-            output = await self.client.call(plan.argv[1:])
+            argv = plan.argv[1:]
+            if self.task_mode:
+                argv.remove("--init")
+                argv[1:1] = ["--label", f"{TASK_LABEL}=true"]
+            output = await self.client.call(argv)
         except BaseException as exc:
             # The deterministic name and persisted PREPARED attempt allow later reconciliation.
             self.uncertain_launches = True
@@ -118,6 +146,8 @@ class DockerRunner:
             run_id=request.run_id,
             attempt_id=request.attempt_id,
         )
+        if self.task_mode:
+            self.task_container = identity
         self.identities[request.attempt_id] = identity
         self.bindings[request.attempt_id] = (request.tool_call_id, request.action.arguments_hash)
         try:
@@ -174,7 +204,11 @@ class DockerRunner:
                 or result["name"] != f"/{identity.container_name}"
                 or labels.get("com.coding-harness.managed") != "true"
                 or labels.get("com.coding-harness.run") != identity.run_id
-                or labels.get("com.coding-harness.attempt") != identity.attempt_id
+                or identity.container_name != f"harness-{labels.get('com.coding-harness.attempt')}"
+                or (
+                    identity.container_name != f"harness-{identity.attempt_id}"
+                    and labels.get(TASK_LABEL) != "true"
+                )
                 or not isinstance(result["state"], dict)
             ):
                 raise ValueError("Identity mismatch")
@@ -276,7 +310,17 @@ class DockerRunner:
         ):
             raise ExecutionUncertain("Execution action changed after preparation")
         state = await self._inspect(identity)
-        if state.get("Status") != "created":
+        if self.task_mode:
+            if request.attempt_id in self.launched:
+                raise ExecutionUncertain("Refusing to replay a task execution")
+            if state.get("Status") in {"created", "exited"}:
+                started = await self.client.call(["start", identity.execution_id])
+                if started.returncode:
+                    raise ExecutionUncertain("Task container could not start")
+            elif state.get("Status") != "running":
+                raise ExecutionUncertain("Task container is unavailable")
+            self.launched.add(request.attempt_id)
+        elif state.get("Status") != "created":
             raise ExecutionUncertain("Refusing to replay an existing execution")
         self.cancel_checkpoint()
         command = request.action.tool_name == "run_command"
@@ -288,9 +332,29 @@ class DockerRunner:
             if command
             else 30
         )
+        arguments = ["start", "--attach", "--interactive", identity.execution_id]
+        if self.task_mode:
+            arguments = ["exec", "-i"]
+            if command:
+                params = RunCommand.model_validate(request.action.arguments)
+                cwd = relative_path(params.cwd, directory=True)
+                arguments.extend(
+                    [
+                        "--workdir",
+                        "/workspace/" + cwd,
+                        identity.execution_id,
+                        "python",
+                        "-I",
+                        "-c",
+                        SUPERVISOR,
+                        *params.argv,
+                    ]
+                )
+            else:
+                arguments.extend([identity.execution_id, *_WORKER])
         task = asyncio.create_task(
             self.client.call(
-                ["start", "--attach", "--interactive", identity.execution_id],
+                arguments,
                 input_bytes=None if command else request.model_dump_json().encode("utf-8"),
                 timeout_seconds=timeout + 15,
             )
@@ -342,12 +406,28 @@ class DockerRunner:
             if not await self._stop(identity):
                 raise ExecutionUncertain("Container stop was not confirmed")
         state = await self._inspect(identity)
-        code = state.get("ExitCode")
+        if self.task_mode and error is None and not cancelled:
+            if state.get("Status") != "running":
+                raise ExecutionUncertain("Task container stopped during execution")
+            if command:
+                # Even if a command terminated its supervisor, no surviving process
+                # may write into the next turn. PID 1 is the trusted keeper.
+                probe = (
+                    "import os,sys; sys.exit(any(p.isdigit() and int(p) not in (1,os.getpid()) "
+                    "for p in os.listdir('/proc')))"
+                )
+                clean = await self.client.call(
+                    ["exec", identity.execution_id, "python", "-I", "-c", probe]
+                )
+                if clean.returncode and not await self._stop(identity):
+                    raise ExecutionUncertain("Background process cleanup was not confirmed")
+        code = output.returncode if self.task_mode else state.get("ExitCode")
         if type(code) is not int:
             raise ExecutionUncertain("Container exit code was not confirmed")
         if (
             error is None
             and not cancelled
+            and not self.task_mode
             and (
                 state.get("Status") != "exited"
                 or state.get("Running") is not False
@@ -395,6 +475,14 @@ class DockerRunner:
         )
 
     async def result_committed(self, identity: ExecutionIdentity) -> None:
+        if self.task_mode:
+            if self.identities.get(identity.attempt_id) != identity or self.active:
+                raise ExecutionUncertain("Task tool completion is not settled")
+            del self.identities[identity.attempt_id]
+            self.bindings.pop(identity.attempt_id)
+            self.launched.discard(identity.attempt_id)
+            self.cancelled_attempts.discard(identity.attempt_id)
+            return
         if identity.attempt_id not in self.identities or not await self._stop(identity):
             raise ExecutionUncertain("Cleanup ownership or stop state is unknown")
         output = await self.client.call(["rm", identity.execution_id])
@@ -404,7 +492,19 @@ class DockerRunner:
         self.cancelled_attempts.discard(identity.attempt_id)
         self.bindings.pop(identity.attempt_id, None)
 
+    async def release_idle_container(self) -> None:
+        identity = self.task_container
+        if identity is None:
+            return
+        if self.active or self.identities or not await self._stop(identity):
+            raise ExecutionUncertain("Cannot release an unsettled task container")
+        output = await self.client.call(["rm", identity.execution_id])
+        if output.returncode:
+            raise ExecutionUncertain("Task container removal failed")
+        self.task_container = None
+
     async def ensure_quiescent(self) -> None:
+        await self.release_idle_container()
         if self.active:
             raise ExecutionUncertain("An execution RPC is still pending")
         for identity in list(self.identities.values()):

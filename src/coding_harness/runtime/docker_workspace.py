@@ -213,6 +213,7 @@ class DockerWorkspace:
         self.ready = True
         await self.runner.result_committed(identity)
         (self.root / "import.tar").unlink()
+        self.runner.task_mode = True
 
     async def reopen(self) -> None:
         """Attach only to a paused run's existing volume; never create or import anything."""
@@ -241,13 +242,16 @@ class DockerWorkspace:
         reconciler = DockerReconciler(self.runner.client)
         try:
             before = await reconciler.workspace_inventory(report, set(export_attempts))
-            committed = [
-                attempt.execution_identity
+            committed = {
+                attempt.execution_identity.execution_id
                 for attempt in self.store.attempts(run.run_id)
-                if attempt.result is not None and attempt.status in {"SUCCEEDED", "FAILED"}
-            ]
+                if attempt.execution_identity is not None
+                and attempt.result is not None
+                and attempt.status in {"SUCCEEDED", "FAILED"}
+            }
             if any(
-                identity not in committed and identity.attempt_id not in export_attempts
+                identity.execution_id not in committed
+                and identity.attempt_id not in export_attempts
                 for identity in before.attached
             ):
                 raise ExecutionUncertain("Task volume has an unverified attached execution")
@@ -269,6 +273,7 @@ class DockerWorkspace:
             self._reopened()
             if postcheck_attempt_id is not None:
                 await self.check(run.run_id, postcheck_attempt_id, "after")
+                await self.runner.release_idle_container()
                 await self._verify_recovered_inventory(reconciler, report, before.volume_hash)
             return before.volume_hash
         except (ObservationUnavailable, OwnershipMismatch) as exc:
@@ -319,6 +324,7 @@ class DockerWorkspace:
             {"volume_name": self.volume_name, "image_id": self.runner.report.image_id},
         )
         self.volume_created = self.ready = True
+        self.runner.task_mode = True
 
     def _helper_request(self, command: list[str]) -> ExecutionRequest:
         return ExecutionRequest(
@@ -397,6 +403,7 @@ class DockerWorkspace:
             or self.exporter.active
         ):
             raise ExecutionUncertain("Fingerprint requires settled workspace control")
+        await self.runner.release_idle_container()
         # An empty run-wide inventory also catches resources absent from these in-memory managers.
         output = await self.runner.client.call(
             [
@@ -594,9 +601,9 @@ class DockerWorkspace:
                 "stage": stage,
             },
         )
-        identity = await self.exporter.prepare_execution(request)
+        identity = await self.runner.prepare_execution(request)
         self.store.event(run_id, "workspace.execution_created", identity.model_dump())
-        result = await self.exporter.execute(request)
+        result = await self.runner.execute(request)
         self.cancel_checkpoint()
         try:
             measurement = json.loads(result.stdout_preview)
@@ -619,7 +626,7 @@ class DockerWorkspace:
                     "result": result.model_dump(mode="json"),
                 },
             )
-            await self.exporter.result_committed(identity)
+            await self.runner.result_committed(identity)
             raise HarnessError(
                 ErrorInfo(
                     code="WORKSPACE_MONITOR_FAILED",
@@ -637,7 +644,7 @@ class DockerWorkspace:
                 "entries": measurement["entries"],
             },
         )
-        await self.exporter.result_committed(identity)
+        await self.runner.result_committed(identity)
 
     async def cleanup(self) -> None:
         # Explicit cleanup only; artifacts and database records remain available.
@@ -691,6 +698,7 @@ class DockerWorkspace:
             return  # Leave evidence from the original export attempt intact.
         code = error.code if error else "RUN_STOPPED"
         if code.startswith("WORKSPACE_"):
+            await self.runner.ensure_quiescent()
             reason_file = self.root / "blocked-export.json"
             await asyncio.to_thread(
                 reason_file.write_text, json.dumps(code[:128]), encoding="utf-8"
@@ -738,6 +746,13 @@ class DockerWorkspace:
                 observations.append(await manager.cancel(identity))
         if any(not observation.stopped for observation in observations):
             blockers.append("EXECUTION_STOP_UNCONFIRMED")
+        if self.runner.task_container is not None and not blockers:
+            try:
+                for identity in list(self.runner.identities.values()):
+                    await self.runner.result_committed(identity)
+                await self.runner.release_idle_container()
+            except Exception:
+                blockers.append("EXECUTION_STOP_UNCONFIRMED")
         retained = self.volume_created or self.ready or bool(observations)
         if self.volume_created or self.ready:
             try:

@@ -936,12 +936,16 @@ class SQLiteStore:
             return False
         observations = [o for o in report.observations if o.attempt_id == attempt.attempt_id]
         expected_exit = result.exit_code if attempt.action.tool_name == "run_command" else 0
+        # A docker exec result is attested by the controller receipt. The shared
+        # container's exit code belongs to its idle process, not this command.
+        shared = len(observations) == 1 and observations[0].reason == "TASK_CONTAINER_SETTLED"
+        settled = {"STOPPED", "STOPPED_BY_RECOVERY"} if shared else {"STOPPED"}
         if (
             len(observations) != 1
-            or observations[0].state != "STOPPED"
+            or observations[0].state not in settled
             or observations[0].identity != identity
             or observations[0].result_persisted
-            or observations[0].exit_code != expected_exit
+            or (not shared and observations[0].exit_code != expected_exit)
             or "CONFLICTING_RESOURCE_RECORD" in report.blockers
         ):
             return False
@@ -959,7 +963,7 @@ class SQLiteStore:
             if e.kind == "tool.started" and e.payload.get("attempt_id") == attempt.attempt_id
         ]
         if (
-            attempt.attempt_id in stopped_attempts
+            (not shared and attempt.attempt_id in stopped_attempts)
             or len(starts) != 1
             or starts[0].payload.get("execution_identity") != identity.model_dump()
         ):

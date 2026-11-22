@@ -144,12 +144,17 @@ async def cleanup_owned(root, config, preflight):
             runner = DockerRunner(
                 config, preflight, run.run_id, client, LocalArtifacts(root, run.run_id)
             )
+            removed_ids = set()
             for observation in observed.observations:
                 if observation.identity is not None:
                     runner.identities[observation.identity.attempt_id] = observation.identity
             # Only verified records are eligible, even in test cleanup.
             for identity in list(runner.identities.values()):
-                await runner.result_committed(identity)
+                if identity.execution_id not in removed_ids:
+                    await runner.result_committed(identity)
+                    removed_ids.add(identity.execution_id)
+                else:
+                    del runner.identities[identity.attempt_id]
             if observed.workspace == "AVAILABLE":
                 workspace = DockerWorkspace(runner, root, store)
                 workspace.ready = True
@@ -196,8 +201,16 @@ async def test_reconcile_container_creation_or_live_writer(docker_environment, t
                             attempts = []
                         if attempts and attempts[0].execution_identity:
                             identity = attempts[0].execution_identity
-                            logs = await client.call(["logs", identity.execution_id], limit=4096)
-                            if logs.returncode == 0 and b"MARKER_WRITTEN" in logs.stdout:
+                            marker = await client.call(
+                                [
+                                    "exec",
+                                    identity.execution_id,
+                                    "test",
+                                    "-s",
+                                    "/workspace/marker.txt",
+                                ]
+                            )
+                            if marker.returncode == 0:
                                 break
                     await asyncio.sleep(0.2)
             # A Windows venv launcher may have a different PID from its interpreter.
@@ -217,14 +230,21 @@ async def test_reconcile_container_creation_or_live_writer(docker_environment, t
             )
             report = await coordinator.reconcile(run_id, recover_results=True)
             observed = next(o for o in report.observations if o.attempt_id == original.attempt_id)
-            assert observed.identity is not None
-            assert observed.state == ("STOPPED" if window == "create" else "STOPPED_BY_RECOVERY")
-            inspect = ["inspect", "--format", "{{json .State}}", observed.identity.execution_id]
+            if window == "create":
+                # A shared container exists for the earlier workspace check,
+                # but this tool has not durably acquired an execution identity.
+                assert observed.state == "ABSENT" and observed.identity is None
+                physical = next(
+                    o.identity for o in report.observations if o.reason == "TASK_CONTAINER_SETTLED"
+                )
+            else:
+                assert observed.state == "STOPPED_BY_RECOVERY"
+                physical = observed.identity
+            assert physical is not None
+            inspect = ["inspect", "--format", "{{json .State}}", physical.execution_id]
             first = await client.call(inspect)
             assert first.returncode == 0
-            assert json.loads(first.stdout)["Status"] == (
-                "created" if window == "create" else "exited"
-            )
+            assert json.loads(first.stdout)["Status"] == "exited"
             await coordinator.reconcile(run_id, recover_results=True)
             assert await client.call(inspect) == first
             (stored,) = store.attempts(run_id)

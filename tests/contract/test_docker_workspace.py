@@ -29,6 +29,7 @@ class VolumeDocker(FakeDocker):
     def __init__(self, run_id):
         super().__init__(run_id)
         self.volume_exists = False
+        self.task_container = False
         self.volume = {}
         self.measurement_override = None
         self.after_command = lambda: None
@@ -65,8 +66,25 @@ class VolumeDocker(FakeDocker):
                 self.volume_exists = False
                 return DockerOutput(0, name.encode(), b"")
         if arguments[0] == "create":
+            self.task_container = "com.coding-harness.task-container=true" in arguments
             self.status = "created"
+        if self.task_container and arguments[0] == "start" and len(arguments) == 2:
+            self.calls.append(arguments)
+            self.status = "running"
+            return DockerOutput(0, b"", b"")
+        if self.task_container and arguments[:2] == ["exec", "-i"]:
+            # Reuse the scripted process responses of this fake and its graders.
+            self.calls.append(arguments)
+            self.command = arguments[arguments.index("-c") + 2 :] if "-c" in arguments else []
+            response = await self.call(["start", "--attach", "fake-process"], **kwargs)
+            if self.status == "exited" and not self.stop_event.is_set():
+                self.status = "running"
+            return response
         result = await super().call(arguments, **kwargs)
+        if self.task_container and arguments[0] == "inspect":
+            data = json.loads(result.stdout)
+            data["labels"]["com.coding-harness.task-container"] = "true"
+            return DockerOutput(0, json.dumps(data).encode(), b"")
         if arguments[0] == "start" and kwargs.get("input_bytes"):
             execution = ExecutionRequest.model_validate_json(kwargs["input_bytes"])
             memory = InMemoryRunner({path: raw.decode() for path, raw in self.volume.items()}, {})

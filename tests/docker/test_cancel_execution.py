@@ -60,12 +60,18 @@ async def ready_run(root):
                         attempts = store.attempts(run_id)
                         if attempts and attempts[0].execution_identity is not None:
                             identity = attempts[0].execution_identity
-                            logs = await client.call(
-                                ["logs", "--tail", "1", identity.execution_id],
+                            marker = await client.call(
+                                [
+                                    "exec",
+                                    identity.execution_id,
+                                    "test",
+                                    "-s",
+                                    "/workspace/marker.txt",
+                                ],
                                 timeout_seconds=5,
                                 limit=1024,
                             )
-                            if logs.returncode == 0 and logs.stdout.strip() == b"READY":
+                            if marker.returncode == 0:
                                 return run_id
                 finally:
                     store.close()
@@ -194,14 +200,12 @@ async def test_cli_cancel_during_pending_start_waits_and_stops_late_launch(
 
     async def delay_target_start(arguments, **kwargs):
         nonlocal target, dispatches
-        if arguments[0] == "start" and arguments[-1] == target:
+        if arguments[0] == "exec" and arguments[-len(command) :] == command:
+            target = workspace.runner.task_container.execution_id
             pending.set()
             await release.wait()
             dispatches += 1
         result = await original(arguments, **kwargs)
-        if arguments[0] == "create" and arguments[-len(command) :] == command:
-            assert result.returncode == 0 and not result.truncated
-            target = result.stdout.decode("ascii").strip()
         if (
             arguments[0] == "inspect"
             and arguments[-1] == target
@@ -210,7 +214,7 @@ async def test_cli_cancel_during_pending_start_waits_and_stops_late_launch(
             and workspace.runner.cancel_requested
         ):
             assert (
-                result.returncode == 0 and json.loads(result.stdout)["state"]["Status"] == "created"
+                result.returncode == 0 and json.loads(result.stdout)["state"]["Status"] == "running"
             )
             inspected.set()
         return result
