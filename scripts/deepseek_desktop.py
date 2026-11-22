@@ -1,5 +1,6 @@
 """Chinese Windows workbench for DeepSeek runs and their local execution history."""
 
+import asyncio
 import json
 import os
 import queue
@@ -24,6 +25,7 @@ from coding_harness.contracts.types import content_hash
 from coding_harness.contracts.workspace import ChangeSet, WorkspaceSnapshot
 from coding_harness.evaluation.files import EvaluationDirectory
 from coding_harness.runtime.desktop_trace import read_trace, session_history
+from coding_harness.runtime.retained_export import recover_retained_export
 from coding_harness.state.sqlite import SQLiteStore
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -205,6 +207,13 @@ class DesktopPatch:
         return "\n".join(lines) + "\n\n" + self.diff
 
 
+def reexport_patch(rid):
+    result = asyncio.run(recover_retained_export(STATE, rid))
+    if not result.changeset.complete:
+        return "已重新导出，补丁不完整：" + "、".join(result.changeset.reasons)
+    return f"已从保留的工作区重新导出并核验，共 {len(result.changeset.changes)} 个变更。"
+
+
 def verified_patch(rid):
     diff = harness_command("diff", rid)
     if diff["run_id"] != rid or not re.fullmatch(r"run_[0-9a-f]{32}", rid):
@@ -346,6 +355,7 @@ class Desktop:
         self.pool = ThreadPoolExecutor(max_workers=4)
         self.notices = queue.Queue()
         self.job = self.reader = self.patch_job = self.apply_job = None
+        self.reexporting = False
         self.patch = None
         self.writeback_notices = {}
         self.rid = self.trace = self.detail_value = self.patch_rid = None
@@ -551,6 +561,10 @@ class Desktop:
             state="disabled",
         )
         self.apply_button.pack(side="right")
+        self.reexport_button = ttk.Button(
+            actions, text="从保留的工作区重新导出", command=self.reexport, state="disabled"
+        )
+        self.reexport_button.pack(side="right", padx=4)
         self.apply_status = tk.StringVar()
         ttk.Label(
             actions, textvariable=self.apply_status, style="Muted.TLabel", wraplength=300
@@ -829,6 +843,7 @@ class Desktop:
         self.rid = rid
         self.patch = None
         self.apply_button.state(["disabled"])
+        self.reexport_button.state(["disabled"])
         self.apply_status.set(self.writeback_notices.get(rid, "").partition("\n")[0])
         self.trace = self.patch_rid = self.detail_value = None
         self.tree.delete(*self.tree.get_children())
@@ -873,6 +888,17 @@ class Desktop:
         self.apply_button.state(
             ["!disabled" if ready and not self.job and not self.apply_job else "disabled"]
         )
+
+        recoverable = self.trace and self.trace.can_reexport and not self.job and not self.apply_job
+        self.reexport_button.state(["!disabled" if recoverable else "disabled"])
+
+    def reexport(self):
+        if self.job or self.apply_job or not self.trace or not self.trace.can_reexport:
+            return
+        self.apply_status.set("正在核对保留卷并重新导出…")
+        self.reexporting = True
+        self.apply_job = self.pool.submit(reexport_patch, self.rid)
+        self.lock_controls(True)
 
     def confirm_apply(self):
         patch = self.patch
@@ -992,6 +1018,7 @@ class Desktop:
         self.render_result()
         if not trace.exported:
             show(self.patch_box, "尚无已导出的变更。")
+        self.update_apply_button()
         self.want_patch()
 
     def render_result(self, patch_error=""):
@@ -1088,7 +1115,11 @@ class Desktop:
             try:
                 notice = self.apply_job.result()
             except Exception as exc:
-                notice = f"写回未完成。{exc}"
+                notice = f"重新导出失败。{exc}" if self.reexporting else f"写回未完成。{exc}"
+            if self.reexporting:
+                self.final_read = True
+                self.patch_rid = None
+                self.reexporting = False
             self.apply_job = None
             self.lock_controls(False)
             self.writeback_notices[self.rid] = notice

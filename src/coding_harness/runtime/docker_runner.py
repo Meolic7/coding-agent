@@ -138,7 +138,11 @@ class DockerRunner:
             or re.fullmatch(r"[a-f0-9]{64}", container_id) is None
         ):
             self.uncertain_launches = True
-            raise ExecutionUncertain("Docker create did not confirm an execution identity")
+            detail = output.stderr[:400].decode("utf-8", errors="replace").strip()
+            raise ExecutionUncertain(
+                "Docker create did not confirm an execution identity "
+                f"(exit {output.returncode}): {detail}"
+            )
         identity = ExecutionIdentity(
             backend="docker",
             execution_id=container_id,

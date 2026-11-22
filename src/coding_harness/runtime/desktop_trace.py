@@ -74,6 +74,7 @@ class Trace:
     accounted: int
     reservation: int
     exported: bool
+    can_reexport: bool = False
 
     @property
     def budget(self) -> str:
@@ -200,6 +201,21 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
     for event in events:
         data = event.payload
         when = event.timestamp.astimezone().strftime("%H:%M:%S")
+        if event.kind in {
+            "workspace.export_error",
+            "workspace.reexport_failed",
+            "artifact.export_failed",
+        }:
+            detail = data.get("detail") or data.get("reason") or "未记录具体原因"
+            steps.append(
+                Step(
+                    event.event_id,
+                    "",
+                    str(data.get("stage", "导出失败")),
+                    "FAILED",
+                    f"{when}　{detail}",
+                )
+            )
         if event.kind == "workspace.stage_started":
             finish = finished_stages.get(data["id"])
             if finish:
@@ -342,5 +358,13 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
             )
         )
     return Trace(
-        seq, run, steps, accounted, reservation, any(e.kind == "workspace.exported" for e in events)
+        seq,
+        run,
+        steps,
+        accounted,
+        reservation,
+        any(e.kind == "workspace.exported" for e in events),
+        run.status in {"FAILED", "BUDGET_EXCEEDED"}
+        and any(e.kind == "workspace.prepared" for e in events)
+        and not any(e.kind in {"workspace.exported", "workspace.cleaned"} for e in events),
     )

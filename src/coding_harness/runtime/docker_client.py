@@ -217,7 +217,10 @@ class BoundedProcess:
             destination=destination,
         )
         if result.returncode:
-            raise DockerRPCError("DOCKER_COPY_FAILED")
+            raise DockerRPCError(
+                f"DOCKER_COPY_FAILED (exit {result.returncode}): "
+                + result.stderr[:400].decode("utf-8", errors="replace").strip()
+            )
 
     async def copy_in(
         self,

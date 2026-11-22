@@ -43,6 +43,17 @@ from coding_harness.runtime.workspaces import WorkspaceError
 from coding_harness.tools.schema import RunCommand, normalize
 
 
+def export_failure_detail(exc: Exception) -> str:
+    parts = []
+    cause = exc
+    while cause is not None and len(parts) < 3:
+        parts.append(
+            f"{type(cause).__name__}: {str(cause)[:200]}" if str(cause) else type(cause).__name__
+        )
+        cause = cause.__cause__
+    return " ← ".join(parts)
+
+
 class DockerWorkspace:
     def __init__(self, runner: DockerRunner, state_root: Path, store: StateStore) -> None:
         self.runner, self.store = runner, store
@@ -440,40 +451,63 @@ class DockerWorkspace:
         except (ValueError, KeyError, TypeError) as exc:
             raise ExecutionUncertain("Task volume ownership could not be verified") from exc
 
-    async def export(self) -> dict[str, object]:
-        self.cancel_checkpoint()
-        if not self.ready:
-            raise WorkspaceError("WORKSPACE_NOT_READY")
-        await self.runner.ensure_quiescent()
-        await self.exporter.ensure_quiescent()
-        await self._verify_volume()
-        readonly = self.exporter
-        request = self._helper_request(["true"])
-        intent: dict[str, object] = {
-            "attempt_id": request.attempt_id,
-            "volume_name": self.volume_name,
-            "layout": EXPORT_ATTEMPT_LAYOUT,
-        }
-        if self.export_retry is not None:
-            previous, kept = self.export_retry
-            intent.update(retry_of=previous, preserved=list(kept))
-        self.store.event(self.runner.run_id, "workspace.export_intent", intent)
-        staging = prepare_export(self.root, request.attempt_id)
-        identity = await readonly.prepare_execution(request)
-        self.store.event(self.runner.run_id, "workspace.execution_created", identity.model_dump())
-        archive = staging / "candidate.tar"
-        await self.runner.client.copy_out(
-            ["cp", f"{identity.execution_id}:/workspace/.", "-"], archive
-        )
-        self.cancel_checkpoint()
-        result = await run_job("export", archive, self.root / "snapshot", staging / "changes")
-        self.cancel_checkpoint()
-        publish_export(self.root, staging)
-        self.cancel_checkpoint()
-        self.store.event(self.runner.run_id, "workspace.exported", result)
-        await readonly.result_committed(identity)
-        archive.unlink()
-        staging.rmdir()
+    @contextmanager
+    def _export_step(self, stage):
+        try:
+            yield
+        except Exception as exc:
+            self.store.event(
+                self.runner.run_id,
+                "workspace.export_error",
+                {"stage": stage, "detail": export_failure_detail(exc)},
+            )
+            raise
+
+    async def export(self, *, verify_copy=None) -> dict[str, object]:
+        with self._export_step("核验卷并准备导出"):
+            self.cancel_checkpoint()
+            if not self.ready:
+                raise WorkspaceError("WORKSPACE_NOT_READY")
+            await self.runner.ensure_quiescent()
+            await self.exporter.ensure_quiescent()
+            await self._verify_volume()
+            readonly = self.exporter
+            request = self._helper_request(["true"])
+            intent: dict[str, object] = {
+                "attempt_id": request.attempt_id,
+                "volume_name": self.volume_name,
+                "layout": EXPORT_ATTEMPT_LAYOUT,
+            }
+            if self.export_retry is not None:
+                previous, kept = self.export_retry
+                intent.update(retry_of=previous, preserved=list(kept))
+            self.store.event(self.runner.run_id, "workspace.export_intent", intent)
+        with self._export_step("创建补丁暂存目录"):
+            staging = prepare_export(self.root, request.attempt_id)
+        with self._export_step("创建只读导出容器"):
+            identity = await readonly.prepare_execution(request)
+            self.store.event(
+                self.runner.run_id, "workspace.execution_created", identity.model_dump()
+            )
+            archive = staging / "candidate.tar"
+        with self._export_step("从任务卷复制文件"):
+            await self.runner.client.copy_out(
+                ["cp", f"{identity.execution_id}:/workspace/.", "-"], archive
+            )
+            self.cancel_checkpoint()
+            if verify_copy is not None:
+                await verify_copy(identity.execution_id)
+        with self._export_step("对比原始快照并生成补丁"):
+            result = await run_job("export", archive, self.root / "snapshot", staging / "changes")
+            self.cancel_checkpoint()
+        with self._export_step("发布补丁并记录导出结果"):
+            publish_export(self.root, staging)
+            self.cancel_checkpoint()
+            self.store.event(self.runner.run_id, "workspace.exported", result)
+        with self._export_step("清理只读导出容器"):
+            await readonly.result_committed(identity)
+            archive.unlink()
+            staging.rmdir()
         return result
 
     async def _fingerprint_quiescent(self) -> None:

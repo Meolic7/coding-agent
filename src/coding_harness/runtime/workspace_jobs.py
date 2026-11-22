@@ -53,6 +53,13 @@ async def run_job(
         timeout_seconds=timeout_seconds,
         limit=8192,
     )
+    if operation == "export" and result.returncode and not result.truncated:
+        try:
+            detail = json.loads(result.stdout)["detail"]
+        except (ValueError, KeyError, TypeError):
+            detail = None
+        if isinstance(detail, str) and detail:
+            raise WorkspaceError("WORKSPACE_JOB_FAILED: " + detail[:300])
     if result.returncode or result.truncated:
         raise WorkspaceError("WORKSPACE_JOB_FAILED")
     response = json.loads(result.stdout)
@@ -171,8 +178,11 @@ def main() -> int:
             raise ValueError("Invalid job parameters")
         print(json.dumps({"status": "ok", **response}))
         return 0
-    except (OSError, ValueError):
-        print(json.dumps({"status": "failed", "code": "WORKSPACE_JOB_FAILED"}))
+    except (OSError, ValueError) as exc:
+        failure = {"status": "failed", "code": "WORKSPACE_JOB_FAILED"}
+        if args.operation == "export":
+            failure["detail"] = f"{type(exc).__name__}: {exc}"[:300]
+        print(json.dumps(failure))
         return 7
 
 

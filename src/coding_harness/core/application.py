@@ -170,9 +170,14 @@ class Application:
             }:
                 try:
                     await self.stop_handler.stopped(run_id, stopped.status, stopped.error)
-                except Exception:
+                except Exception as exc:
                     self.store.event(
-                        run_id, "artifact.export_failed", {"reason": "STOPPED_ARTIFACTS_FAILED"}
+                        run_id,
+                        "artifact.export_failed",
+                        {
+                            "reason": "STOPPED_ARTIFACTS_FAILED",
+                            "detail": f"{type(exc).__name__}: {exc}"[:500],
+                        },
                     )
         return self.summary(run_id)
 
