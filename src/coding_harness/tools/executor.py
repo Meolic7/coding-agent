@@ -1,4 +1,4 @@
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 
 from coding_harness.contracts.errors import (
     ApprovalRejected,
@@ -48,6 +48,30 @@ def _diagnostic(result: ToolResult) -> str:
         ),
         "",
     )
+
+
+def _budget_feedback(store: StateStore, run_id: str, result: ToolResult) -> ToolResult:
+    run = store.read_run(run_id)
+    turns = run.budget.max_model_turns - run.model_turns
+    calls = run.budget.max_tool_calls - run.tool_calls
+    available: dict[str, JsonValue] = {
+        "model_turns_remaining": turns,
+        "tool_calls_remaining": calls,
+    }
+    near_limit = turns <= 3 or calls <= 3
+    if run.budget.max_total_tokens is not None:
+        records = store.model_requests(run_id)
+        if records:
+            balance = run.budget.max_total_tokens - sum(r.accounted_tokens for r in records)
+            available["tokens_remaining"] = max(0, balance)
+            near_limit |= balance <= 3 * records[-1].accounted_tokens
+    if not near_limit:
+        return result
+    available["guidance"] = (
+        "Prioritize the smallest check that demonstrates the requested behavior. "
+        "When the result is supported, finish. Report any incomplete work or blocked verification."
+    )
+    return result.model_copy(update={"data": {**result.data, "run_budget": available}})
 
 
 def _repeated_command_feedback(
@@ -340,6 +364,7 @@ class Gateway:
                     }
                 }
             )
+        result = _budget_feedback(self.store, context.run_id, result)
         capture = self.result_capture
         captured = (
             capture is not None

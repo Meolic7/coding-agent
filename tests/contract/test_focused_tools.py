@@ -3,6 +3,7 @@ import json
 import pytest
 
 from coding_harness.contracts.types import (
+    Budget,
     StopReason,
     TextDelta,
     ToolCallDelta,
@@ -96,3 +97,18 @@ async def test_identical_replacement_reports_unchanged_content(system):
     result = model.requests[-1].messages[-1].tool_result
     assert summary.run.status == "COMPLETED"
     assert result.data["changed"] is False and result.data["content_hash"] == args["expected_hash"]
+
+
+async def test_last_model_turn_receives_remaining_budget(system):
+    turns = [
+        [
+            ToolCallDelta(index=0, tool_name="list_files", arguments_json="{}"),
+            TurnCompleted(stop_reason=StopReason.TOOLS),
+        ],
+        [TextDelta(text="Done"), TurnCompleted(stop_reason=StopReason.END)],
+    ]
+    app, _, model, run = system(turns, budget=Budget(max_model_turns=2, max_tool_calls=5))
+    summary = await app.execute(run.run_id)
+    budget = model.requests[-1].messages[-1].tool_result.data["run_budget"]
+    assert budget["model_turns_remaining"] == 1 and budget["tool_calls_remaining"] == 4
+    assert summary.run.status == "COMPLETED"
