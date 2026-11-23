@@ -216,10 +216,19 @@ def validation_feedback(tool_name: str, exc: ValidationError) -> str:
 
 def definitions() -> list[ToolDefinition]:
     descriptions = {
-        "search": "Locate literal text. Set context_lines to see neighboring code in one call.",
-        "read_file": "Start with start_line and max_lines near the hit. Expand as needed.",
+        "search": (
+            "Search literal text within the selected project using project-relative paths. "
+            "Set context_lines to see neighboring code in one call."
+        ),
+        "read_file": (
+            "Read a project-relative path. Start with start_line and max_lines near a search hit. "
+            "Once the relevant code is located, use it to make or test the requested change."
+        ),
         "run_command": (
-            "Run a project command. If verification repeats the same blocker, retry only after "
+            "Run a project command. For a bug, use a small behavioral check to reproduce it, "
+            "make the narrowest repair supported by the project's code, and rerun the check. "
+            "An installed copy of the project can differ from the selected source; exercise the "
+            "workspace version. If verification repeats the same blocker, retry only after "
             "a relevant change or to test a new hypothesis. Otherwise report the changes made, "
             "the blocked check and its cause."
         ),
