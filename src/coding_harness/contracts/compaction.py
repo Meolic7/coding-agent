@@ -114,7 +114,7 @@ class EvidenceGroup(Contract):
 class CompactionRecord(Contract):
     schema_version: Literal["compaction-evidence-v1"] = "compaction-evidence-v1"
     provider: Literal["deterministic_evidence"] = "deterministic_evidence"
-    renderer_version: Literal["evidence-view-v1"] = "evidence-view-v1"
+    renderer_version: Literal["evidence-view-v1", "evidence-view-v2"] = "evidence-view-v1"
     model: None = None
     usage: None = None
     additional_model_requests: Literal[0] = 0

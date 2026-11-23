@@ -1,6 +1,7 @@
 """Extract bounded observations from complete source groups; never asks a model to summarize."""
 
 import json
+import re
 from collections.abc import Callable
 
 from pydantic import JsonValue
@@ -21,7 +22,24 @@ class CompactionRejected(ValueError):
     """Fixed verification codes only."""
 
 
-def evidence_group(group: list[Message]) -> EvidenceGroup:
+DIAGNOSTIC = re.compile(
+    r"\b(?:\w*(?:error|exception)(?:\[\w+\])?|fatal|panic|assertion failed)\s*:", re.I
+)
+
+
+def output_excerpt(text: str, *, diagnostic: bool) -> str:
+    if not diagnostic or len(text) <= 128:
+        return text[:128]
+    for line in reversed(text.splitlines()):
+        match = DIAGNOSTIC.search(line)
+        if match:
+            # Keep the error and its detail even after a long filename or timestamp.
+            start = match.start() if len(line) > 128 else 0
+            return line[start : start + 128]
+    return text.rstrip()[-128:]
+
+
+def evidence_group(group: list[Message], *, diagnostic_excerpts: bool = True) -> EvidenceGroup:
     first = group[0]
     if first.role != "assistant" or len(group) != len(first.tool_calls) + 1:
         raise CompactionRejected("COMPACTION_GROUP_INVALID")
@@ -47,6 +65,7 @@ def evidence_group(group: list[Message]) -> EvidenceGroup:
             clipped = True
         data = json.dumps(result.data, sort_keys=True, ensure_ascii=True, allow_nan=False)
         error = result.error.code if result.error else None
+        diagnostic = diagnostic_excerpts and result.status == "failed"
         tools.append(
             ToolEvidence(
                 tool_call_id=call.tool_call_id,
@@ -57,8 +76,8 @@ def evidence_group(group: list[Message]) -> EvidenceGroup:
                 reported_status=result.status,
                 exit_code=result.exit_code,
                 error_code_excerpt=error[:128] if error else None,
-                stdout_excerpt=result.stdout_preview[:128],
-                stderr_excerpt=result.stderr_preview[:128],
+                stdout_excerpt=output_excerpt(result.stdout_preview, diagnostic=diagnostic),
+                stderr_excerpt=output_excerpt(result.stderr_preview, diagnostic=diagnostic),
                 result_data_excerpt=data[:256],
                 result_was_truncated=result.truncated,
                 excerpts_are_incomplete=clipped
@@ -125,6 +144,7 @@ def compact_evidence(
     )
     base = dict(
         run_id=original[0].run_id,
+        renderer_version="evidence-view-v2",
         source_hash=history_hash(original),
         envelope_hash=envelope_hash,
         renderer_hash=content_hash(LABEL),
@@ -211,7 +231,10 @@ def verify_compaction(
         if (
             source is None
             or any(m.message_id in retained for m in source)
-            or evidence_group(source) != fact
+            or evidence_group(
+                source, diagnostic_excerpts=record.renderer_version == "evidence-view-v2"
+            )
+            != fact
         ):
             raise CompactionRejected("COMPACTION_FACT_MISMATCH")
         covered_positions.append(positions[tuple(fact.message_ids)])
