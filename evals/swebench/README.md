@@ -27,6 +27,14 @@ unmodified project, reference repair and candidate repair. Give the model only t
 project snapshot and public issue. The fixture configuration applies exclusively to grading
 containers and can be omitted for a standard run.
 
+For offline Python candidate runs, `python-worker.Dockerfile` accepts a protocol-compatible
+worker image, a compatible Debian-based Python project runtime and a pytest version as the
+`WORKER_IMAGE`, `PROJECT_IMAGE` and `PYTEST_VERSION` build arguments. Use trusted image
+references and record the resulting image ID. Build from an empty context. The image removes
+pip and its bundled wheels after installing the test runner so they cannot provide a newer
+copy of the project under evaluation. Preinstall project-specific dependencies during trusted
+image preparation when required.
+
 ### Historical Requests service fixture
 
 From this directory, use the grader's Python environment to provision the test services:
