@@ -224,6 +224,7 @@ class Gateway:
             result = ToolResult(
                 tool_call_id=call.tool_call_id,
                 status="denied",
+                data={"validation_turn_id": call.model_turn_id} if error is not None else {},
                 error=error
                 or ErrorInfo(
                     code="APPROVAL_CONTEXT_REQUIRED"

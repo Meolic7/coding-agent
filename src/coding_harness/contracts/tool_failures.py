@@ -11,6 +11,7 @@ from coding_harness.contracts.types import ProposedAction, ToolCall, ToolResult
 class ToolFailureStreak:
     count: int = 0
     previous_command: tuple[JsonValue, JsonValue, int, str, str] | None = None
+    previous_validation_turn: str | None = None
 
     def record(self, action: ToolCall | ProposedAction, result: ToolResult) -> int:
         if (
@@ -29,7 +30,17 @@ class ToolFailureStreak:
             )
             self.count = self.count + 1 if command == self.previous_command else 1
             self.previous_command = command
+            self.previous_validation_turn = None
         else:
+            # One model decision can submit several invalid sibling calls before
+            # it sees any feedback. Count opportunities to correct the parameters.
+            turn = result.data.get("validation_turn_id") if result.status == "denied" else None
+            if self.previous_command is not None:
+                self.count = 0
             self.previous_command = None
-            self.count = 0 if result.status == "succeeded" else self.count + 1
+            if result.status == "succeeded":
+                self.count = 0
+            elif not isinstance(turn, str) or turn != self.previous_validation_turn:
+                self.count += 1
+            self.previous_validation_turn = turn if isinstance(turn, str) else None
         return self.count

@@ -99,6 +99,31 @@ async def test_identical_replacement_reports_unchanged_content(system):
     assert result.data["changed"] is False and result.data["content_hash"] == args["expected_hash"]
 
 
+async def test_invalid_siblings_get_one_chance_to_correct_after_a_command_failure(system):
+    batch = [
+        ToolCallDelta(index=index, tool_name="read_file", arguments_json=json.dumps({"path": path}))
+        for index, path in enumerate(["/external/a", "/external/b", "/external/c"])
+    ]
+    end_tools = TurnCompleted(stop_reason=StopReason.TOOLS)
+    turns = [
+        [
+            ToolCallDelta(index=0, tool_name="run_command", arguments_json='{"argv":["probe"]}'),
+            end_tools,
+        ],
+        [*batch, end_tools],
+        [TextDelta(text="Adjusted scope"), TurnCompleted(stop_reason=StopReason.END)],
+    ]
+    app, runner, model, run = system(
+        turns,
+        runner=InMemoryRunner({}, {("probe",): (1, "", "")}),
+        budget=Budget(max_repeated_failures=2),
+    )
+    summary = await app.execute(run.run_id)
+    assert summary.run.status == "COMPLETED"
+    assert len(runner.executions) == 1
+    assert [m.tool_result.status for m in model.requests[-1].messages[-3:]] == ["denied"] * 3
+
+
 async def test_last_model_turn_receives_remaining_budget(system):
     turns = [
         [
