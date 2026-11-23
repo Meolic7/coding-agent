@@ -73,7 +73,39 @@ class BoundedHistoryContext:
         )
         return len(self.envelope.encode()) + len(payload.encode())
 
+    def _turn_limit(self, run_id: str) -> int:
+        if (
+            self.config.strategy == "none"
+            or getattr(self.config, "estimate_mode", None) != "provider_usage"
+        ):
+            return self.limit
+        total = self.store.read_run(run_id).budget.max_total_tokens
+        if total is None:
+            return self.limit
+        records = self.store.model_requests(run_id)
+        if not records:
+            return self.limit
+        remaining = total - sum(record.accounted_tokens for record in records)
+        if remaining <= 1:
+            raise HarnessError(
+                ErrorInfo(
+                    code="MODEL_TOKEN_BUDGET", layer="budget", message="Model budget exhausted"
+                )
+            )
+        # Only constrain the view when its input could consume the remaining run budget.
+        recent_output = next(
+            (
+                record.usage.output_tokens
+                for record in reversed(records)
+                if record.usage is not None and record.usage.output_tokens is not None
+            ),
+            1,
+        )
+        output_room = max(1, min(recent_output, remaining // 4))
+        return min(self.limit, remaining - output_room)
+
     async def build(self, run_id: str) -> list[Message]:
+        limit = self._turn_limit(run_id)
         original = self.store.messages(run_id)
         groups = message_groups(original, run_id)  # Never hide unresolved older calls by pruning.
         source_hash = content_hash(
@@ -84,7 +116,7 @@ class BoundedHistoryContext:
             )
         )
         compression = self.config.strategy in {"evidence_summary", "structured_summary"}
-        summarize = compression and self.estimate(original) > self.limit
+        summarize = compression and self.estimate(original) > limit
         if self.config.strategy == "none" or compression and not summarize:
             selected = original
         else:
@@ -102,16 +134,16 @@ class BoundedHistoryContext:
                 ]
 
             selected = flatten(keep)
-            recent_limit = self.limit
+            recent_limit = limit
             if summarize:
                 # Reserve digest space only after the user messages and latest complete group.
                 reserved = min(
                     self.config.summary_max_input_tokens or 2048,
-                    max(0, self.limit - self.estimate(selected)),
+                    max(0, limit - self.estimate(selected)),
                 )
                 recent_limit -= reserved
             recent_count = 1 if rounds else 0
-            if self.estimate(selected) <= self.limit:
+            if self.estimate(selected) <= limit:
                 for index in reversed(rounds[:-1]):
                     if recent_count >= self.config.keep_recent_rounds:
                         break
@@ -122,7 +154,7 @@ class BoundedHistoryContext:
                     selected = attempt
                     recent_count += 1
         estimated = self.estimate(selected)
-        if estimated > self.limit:
+        if estimated > limit:
             self.store.event(
                 run_id,
                 "context.budget_exceeded",
@@ -134,7 +166,7 @@ class BoundedHistoryContext:
                     "source_hash": source_hash,
                     "source_messages": len(original),
                     "input_estimate": estimated,
-                    "input_limit": self.limit,
+                    "input_limit": limit,
                     "estimate_source": "utf8_json_bytes_estimated",
                 },
             )
@@ -155,12 +187,12 @@ class BoundedHistoryContext:
                     )
                 )
             selected = await self.summarizer.compact(
-                original, groups, selected, self.envelope_hash, self.estimate, self.limit
+                original, groups, selected, self.envelope_hash, self.estimate, limit
             )
             estimated = self.estimate(selected)
         elif summarize:
             record, selected = compact_evidence(
-                original, selected, self.config, self.envelope_hash, self.estimate, self.limit
+                original, selected, self.config, self.envelope_hash, self.estimate, limit
             )
             self.store.event(
                 run_id,
@@ -169,10 +201,10 @@ class BoundedHistoryContext:
             )
             estimated = self.estimate(selected)
         if self.augmenter is not None:
-            selected = await self.augmenter.augment(run_id, selected, self.estimate, self.limit)
+            selected = await self.augmenter.augment(run_id, selected, self.estimate, limit)
             message_groups(selected, run_id)
             estimated = self.estimate(selected)
-            if estimated > self.limit:
+            if estimated > limit:
                 raise HarnessError(
                     ErrorInfo(
                         code="CONTEXT_BUDGET_EXCEEDED",
@@ -199,7 +231,7 @@ class BoundedHistoryContext:
                     m.message_id for m in selected if m.message_id not in original_ids
                 ],
                 "input_estimate": estimated,
-                "input_limit": self.limit,
+                "input_limit": limit,
                 "estimate_source": "utf8_json_bytes_estimated",
                 "envelope_hash": self.envelope_hash,
             },
