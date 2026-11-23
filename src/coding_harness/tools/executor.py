@@ -34,6 +34,60 @@ from coding_harness.policy.approvals import ApprovalService
 from coding_harness.tools.schema import SCHEMAS, definitions, normalize, validation_feedback
 
 
+def _diagnostic(result: ToolResult) -> str:
+    if result.status != "failed":
+        return ""
+    if result.error:
+        return result.error.code
+    output = result.stderr_preview.strip() or result.stdout_preview.strip()
+    return next(
+        (
+            line.strip()
+            for line in reversed(output.splitlines())
+            if any(ch.isalpha() for ch in line)
+        ),
+        "",
+    )
+
+
+def _repeated_command_feedback(
+    action: ProposedAction, result: ToolResult, attempts: list[ToolAttempt]
+) -> ToolResult:
+    diagnostic = _diagnostic(result)
+    if not diagnostic:
+        return result
+    for attempt in reversed(attempts):
+        previous = attempt.action
+        if previous.tool_name == "edit_file" and attempt.status == "SUCCEEDED":
+            break
+        if previous.tool_name != "run_command" or attempt.result is None:
+            continue
+        if previous.arguments.get("cwd") != action.arguments.get("cwd"):
+            continue
+        if attempt.status == "SUCCEEDED" and previous.arguments == action.arguments:
+            break
+        if (
+            attempt.result.exit_code == result.exit_code
+            and _diagnostic(attempt.result) == diagnostic
+        ):
+            return result.model_copy(
+                update={
+                    "data": {
+                        **result.data,
+                        "repeated_diagnostic": {
+                            "previous_tool_call_id": attempt.tool_call_id,
+                            "diagnostic_excerpt": diagnostic[:240],
+                            "guidance": (
+                                "Retry only after a relevant change or to test a new hypothesis. "
+                                "Otherwise report the changes made and the blocked check."
+                            ),
+                        },
+                    }
+                }
+            )
+    return result
+
+
 class Gateway:
     def __init__(
         self,
@@ -268,6 +322,8 @@ class Gateway:
             raise ExecutionUncertain("Runner failed after execution intent") from exc
         if result.tool_call_id != call.tool_call_id:
             raise ExecutionUncertain("Runner returned a mismatched tool result")
+        if action.tool_name == "run_command" and result.status == "failed":
+            result = _repeated_command_feedback(action, result, self.store.attempts(context.run_id))
         capture = self.result_capture
         captured = (
             capture is not None

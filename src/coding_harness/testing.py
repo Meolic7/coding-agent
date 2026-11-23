@@ -52,12 +52,8 @@ class InMemoryRunner:
             if read.path not in self.files:
                 raise self._error("FILE_NOT_FOUND")
             original = self.files[read.path]
-            raw = "".join(original.splitlines(keepends=True)[read.start_line - 1 :]).encode("utf-8")
-            data.update(
-                content=raw[: read.max_bytes].decode("utf-8", errors="ignore"),
-                content_hash=content_hash(original),
-            )
-            truncated = len(raw) > read.max_bytes
+            content, truncated = read.excerpt(original)
+            data.update(content=content, content_hash=content_hash(original))
         elif name == "edit_file":
             edit = EditFile.model_validate(args)
             old = self.files.get(edit.path)
@@ -96,9 +92,18 @@ class InMemoryRunner:
             for path, content in sorted(self.files.items()):
                 if path != search.path and not path.startswith(prefix):
                     continue
-                for line, value in enumerate(content.splitlines(), 1):
+                lines = content.splitlines()
+                for line, value in enumerate(lines, 1):
                     if search.query in value:
                         matches.append({"path": path, "line": line, "text": value[:200]})
+                        if search.context_lines:
+                            matches[-1]["before"] = [
+                                v[:200]
+                                for v in lines[max(0, line - 1 - search.context_lines) : line - 1]
+                            ]
+                            matches[-1]["after"] = [
+                                v[:200] for v in lines[line : line + search.context_lines]
+                            ]
                         if len(matches) > search.limit:
                             break
                 if len(matches) > search.limit:

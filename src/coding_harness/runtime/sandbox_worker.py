@@ -6,6 +6,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -150,14 +151,8 @@ class WorkspaceTools:
                 decoded = raw.decode("utf-8")
             except UnicodeDecodeError:
                 raise WorkerError("UNSUPPORTED_ENCODING") from None
-            selected = "".join(decoded.splitlines(keepends=True)[params.start_line - 1 :]).encode(
-                "utf-8"
-            )
-            data.update(
-                content=selected[: params.max_bytes].decode("utf-8", errors="ignore"),
-                content_hash=hashlib.sha256(raw).hexdigest(),
-            )
-            truncated = len(selected) > params.max_bytes
+            content, truncated = params.excerpt(decoded)
+            data.update(content=content, content_hash=hashlib.sha256(raw).hexdigest())
         elif name == "list_files":
             listing = ListFiles.model_validate(args)
             prefix = "" if listing.path == "." else listing.path + "/"
@@ -226,6 +221,10 @@ class WorkspaceTools:
                 "--line-number",
                 "--with-filename",
                 "--no-heading",
+                "--null",
+                "--no-context-separator",
+                "--context",
+                str(search.context_lines),
                 "--color",
                 "never",
                 "--sort",
@@ -239,6 +238,8 @@ class WorkspaceTools:
                 search.path,
             ]
             matches: list[dict[str, object]] = []
+            nearby: dict[tuple[str, int], str] = {}
+            last_match: tuple[str, int] | None = None
             with subprocess.Popen(
                 argv, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
             ) as process:
@@ -247,20 +248,30 @@ class WorkspaceTools:
                     while line := process.stdout.readline(4097):
                         if len(line) > 4096:
                             raise WorkerError("SEARCH_OUTPUT_LIMIT")
-                        if len(matches) == search.limit:
-                            truncated = True
-                            break
-                        path, sep, remainder = line.decode("utf-8", errors="replace").partition(":")
-                        number, sep2, text = remainder.partition(":")
-                        if not sep or not sep2 or not number.isdecimal():
+                        path, sep, record = line.decode("utf-8", errors="replace").partition("\0")
+                        fields = re.fullmatch(r"([0-9]+)([:-])(.*)", record.rstrip("\n"))
+                        if not sep or fields is None:
                             raise WorkerError("SEARCH_PROTOCOL_ERROR")
-                        matches.append(
-                            {
-                                "path": relative_path(path),
-                                "line": int(number),
-                                "text": text.rstrip("\n"),
-                            }
-                        )
+                        path = relative_path(path)
+                        number, marker, text = fields.groups()
+                        index = int(number)
+                        if marker == ":":
+                            if len(matches) < search.limit:
+                                matches.append({"path": path, "line": index, "text": text})
+                                last_match = (path, index)
+                            else:
+                                truncated = True
+                        if (
+                            truncated
+                            and last_match
+                            and (
+                                path != last_match[0]
+                                or index > last_match[1] + search.context_lines
+                            )
+                        ):
+                            break
+                        if search.context_lines:
+                            nearby[path, index] = text
                     if not truncated:
                         try:
                             process.wait(timeout=2)
@@ -272,6 +283,15 @@ class WorkspaceTools:
                     process.wait()
                 if process.returncode not in (0, 1) and not truncated:
                     raise WorkerError("SEARCH_FAILED")
+            if search.context_lines:
+                for match in matches:
+                    path = str(match["path"])
+                    index = int(str(match["line"]))
+                    for key, numbers in (
+                        ("before", range(index - search.context_lines, index)),
+                        ("after", range(index + 1, index + search.context_lines + 1)),
+                    ):
+                        match[key] = [nearby[path, n] for n in numbers if (path, n) in nearby]
             data["matches"] = matches
         else:
             raise WorkerError("UNSUPPORTED_WORKER_TOOL")

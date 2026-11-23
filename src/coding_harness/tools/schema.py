@@ -73,12 +73,33 @@ class ReadFile(Contract):
     path: FilePath
     start_line: int = Field(default=1, ge=1)
     max_bytes: int = Field(default=32768, ge=1, le=32768)
+    max_lines: int | None = Field(
+        default=None,
+        ge=1,
+        le=4096,
+        description="Maximum lines starting at start_line. Use a small range around a search hit.",
+    )
+
+    def excerpt(self, text: str) -> tuple[str, bool]:
+        lines = text.splitlines(keepends=True)
+        start = self.start_line - 1
+        stop = start + self.max_lines if self.max_lines is not None else len(lines)
+        raw = "".join(lines[start:stop]).encode("utf-8")
+        return raw[: self.max_bytes].decode("utf-8", errors="ignore"), (
+            stop < len(lines) or len(raw) > self.max_bytes
+        )
 
 
 class Search(Contract):
     query: str = Field(min_length=1, max_length=1024)
     path: DirectoryPath = "."
     limit: int = Field(default=100, ge=1, le=100)
+    context_lines: int = Field(
+        default=0,
+        ge=0,
+        le=20,
+        description="Return up to this many neighboring lines before and after each matching line.",
+    )
 
 
 class Replacement(Contract):
@@ -97,7 +118,7 @@ class EditFile(Contract):
     edits: list[Replacement] | None = Field(default=None, min_length=1, max_length=64)
 
     @model_validator(mode="after")
-    def check_replacements(self) -> "EditFile":
+    def check_replacements(self) -> EditFile:
         if self.operation == "replace":
             if self.edits is None or self.content:
                 raise ValueError(
@@ -152,6 +173,10 @@ def normalize(tool_name: str, arguments: dict[str, JsonValue]) -> ProposedAction
     normalized = params.model_dump(mode="json")
     if tool_name == "edit_file" and normalized.get("edits") is None:
         normalized.pop("edits", None)  # Preserve persisted legacy action hashes.
+    if tool_name == "read_file" and normalized["max_lines"] is None:
+        del normalized["max_lines"]
+    if tool_name == "search" and normalized["context_lines"] == 0:
+        del normalized["context_lines"]
     return ProposedAction(
         tool_name=tool_name, arguments=normalized, arguments_hash=action_hash(tool_name, normalized)
     )
@@ -190,6 +215,15 @@ def validation_feedback(tool_name: str, exc: ValidationError) -> str:
 
 
 def definitions() -> list[ToolDefinition]:
+    descriptions = {
+        "search": "Locate literal text. Set context_lines to see neighboring code in one call.",
+        "read_file": "Start with start_line and max_lines near the hit. Expand as needed.",
+        "run_command": (
+            "Run a project command. If verification repeats the same blocker, retry only after "
+            "a relevant change or to test a new hypothesis. Otherwise report the changes made, "
+            "the blocked check and its cause."
+        ),
+    }
     return [
         ToolDefinition(
             name=name,
@@ -199,7 +233,7 @@ def definitions() -> list[ToolDefinition]:
                 "file. Batch non-overlapping edits to one file. If missing, read the target again; "
                 "if ambiguous, include surrounding lines. Use update only for a complete rewrite."
                 if name == "edit_file"
-                else f"Task workspace tool: {name}"
+                else descriptions.get(name, f"Task workspace tool: {name}")
             ),
             parameters=schema.model_json_schema(),
         )

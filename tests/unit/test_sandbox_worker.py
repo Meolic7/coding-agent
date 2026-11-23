@@ -182,3 +182,20 @@ def test_replace_preserves_unread_bytes_and_checks_hash(tmp_path):
     with pytest.raises(WorkerError, match="FILE_CONFLICT"):
         tools.execute(request("edit_file", args))
     assert target.read_bytes() == expected
+
+
+def test_focused_search_and_line_read(tmp_path):
+    source = tmp_path / "notes.txt"
+    source.write_bytes(b"one\r\nkey A\r\nkey B\r\nfour\r\n")
+    tools = WorkspaceTools(tmp_path)
+    result = tools.execute(request("search", {"query": "key", "context_lines": 2, "limit": 1}))
+    (match,) = result.data["matches"]
+    assert result.truncated and match["line"] == 2
+    assert [s.rstrip("\r") for s in match["before"]] == ["one"]
+    assert [s.rstrip("\r") for s in match["after"]] == ["key B", "four"]
+    result = tools.execute(
+        request("read_file", {"path": "notes.txt", "start_line": 2, "max_lines": 2})
+    )
+    assert result.data["content"] == "key A\r\nkey B\r\n"
+    assert result.truncated
+    assert result.data["content_hash"] == hashlib.sha256(source.read_bytes()).hexdigest()
