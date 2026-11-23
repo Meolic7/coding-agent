@@ -15,6 +15,7 @@ from pathlib import Path
 
 from coding_harness.contracts.types import ExecutionRequest, ToolResult, new_id
 from coding_harness.runtime.fingerprint import fingerprint_workspace
+from coding_harness.tools.replacements import ReplacementError, replace_text
 from coding_harness.tools.schema import (
     EditFile,
     ListFiles,
@@ -175,6 +176,11 @@ class WorkspaceTools:
                 old, mode = self.read_bytes(edit.path)
                 if hashlib.sha256(old).hexdigest() != edit.expected_hash:
                     raise WorkerError("FILE_CONFLICT")
+            content = edit.content.encode("utf-8")
+            if edit.edits is not None:
+                content = replace_text(old, edit.edits)
+                if len(content) > _MAX_FILE:
+                    raise WorkerError("FILE_SIZE_LIMIT")
             with self.parent(edit.path, create=edit.operation == "create") as (parent, target):
                 if edit.operation == "delete":
                     os.unlink(target, dir_fd=parent)
@@ -188,7 +194,7 @@ class WorkspaceTools:
                             dir_fd=parent,
                         )
                         with os.fdopen(descriptor, "wb") as output:
-                            output.write(edit.content.encode("utf-8"))
+                            output.write(content)
                             output.flush()
                             os.fsync(output.fileno())
                         if edit.operation == "create":
@@ -207,9 +213,7 @@ class WorkspaceTools:
                         except FileNotFoundError:
                             pass
             data["content_hash"] = (
-                None
-                if edit.operation == "delete"
-                else hashlib.sha256(edit.content.encode("utf-8")).hexdigest()
+                None if edit.operation == "delete" else hashlib.sha256(content).hexdigest()
             )
         elif name == "search":
             search = Search.model_validate(args)
@@ -322,10 +326,14 @@ def main() -> int:
                     "tool_call_id": request.tool_call_id,
                     "status": "failed",
                     "error": {
-                        "code": str(exc)
+                        "code": exc.code
+                        if isinstance(exc, ReplacementError)
+                        else str(exc)
                         if isinstance(exc, WorkerError)
                         else "FILE_OPERATION_FAILED",
-                        "message": "Sandbox file tool failed",
+                        "message": str(exc)
+                        if isinstance(exc, ReplacementError)
+                        else "Sandbox file tool failed",
                         "layer": "tool",
                     },
                 }

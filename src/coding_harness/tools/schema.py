@@ -11,6 +11,7 @@ from pydantic import (
     ValidationError,
     ValidationInfo,
     field_validator,
+    model_validator,
 )
 
 from coding_harness.contracts.types import Contract, ProposedAction, ToolDefinition, action_hash
@@ -80,21 +81,39 @@ class Search(Contract):
     limit: int = Field(default=100, ge=1, le=100)
 
 
+class Replacement(Contract):
+    old_text: str = Field(min_length=1, max_length=65536)
+    new_text: str = Field(max_length=65536)
+
+
 class EditFile(Contract):
     path: FilePath
-    operation: Literal["create", "update", "delete"]
+    operation: Literal["create", "replace", "update", "delete"]
     expected_hash: str | None = Field(
         default=None, validate_default=True, pattern=r"^[a-f0-9]{64}$"
     )
     content: str = Field(default="", max_length=65536)
 
+    edits: list[Replacement] | None = Field(default=None, min_length=1, max_length=64)
+
+    @model_validator(mode="after")
+    def check_replacements(self) -> "EditFile":
+        if self.operation == "replace":
+            if self.edits is None or self.content:
+                raise ValueError(
+                    "For replace, supply edits with old_text/new_text and omit content"
+                )
+        elif self.edits is not None:
+            raise ValueError("Use edits only with operation=replace")
+        return self
+
     @field_validator("expected_hash")
     @classmethod
     def check_hash(cls, value: str | None, info: ValidationInfo) -> str | None:
         operation = info.data.get("operation")
-        if operation in {"update", "delete"} and value is None:
+        if operation in {"replace", "update", "delete"} and value is None:
             raise ValueError(
-                "For update/delete, supply the current file hash (64 lowercase hex digits)"
+                "For replace/update/delete, supply the current file hash (64 lowercase hex digits)"
             )
         if operation == "create" and value is not None:
             raise ValueError("For create, omit expected_hash or set it to null")
@@ -131,6 +150,8 @@ def normalize(tool_name: str, arguments: dict[str, JsonValue]) -> ProposedAction
         raise LookupError("Unknown tool")
     params = schema.model_validate(arguments)
     normalized = params.model_dump(mode="json")
+    if tool_name == "edit_file" and normalized.get("edits") is None:
+        normalized.pop("edits", None)  # Preserve persisted legacy action hashes.
     return ProposedAction(
         tool_name=tool_name, arguments=normalized, arguments_hash=action_hash(tool_name, normalized)
     )
@@ -172,7 +193,14 @@ def definitions() -> list[ToolDefinition]:
     return [
         ToolDefinition(
             name=name,
-            description=f"Task workspace tool: {name}",
+            description=(
+                "For a targeted change, use replace with expected_hash from read_file and edits "
+                "containing old_text and new_text. Each old_text must uniquely match the current "
+                "file. Batch non-overlapping edits to one file. If missing, read the target again; "
+                "if ambiguous, include surrounding lines. Use update only for a complete rewrite."
+                if name == "edit_file"
+                else f"Task workspace tool: {name}"
+            ),
             parameters=schema.model_json_schema(),
         )
         for name, schema in SCHEMAS.items()

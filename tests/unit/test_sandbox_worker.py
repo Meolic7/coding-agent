@@ -131,3 +131,54 @@ def test_json_escaping_cannot_expand_tool_preview_beyond_model_budget(tmp_path):
     result = WorkspaceTools(tmp_path).execute(request("read_file", {"path": "controls.txt"}))
     assert result.truncated and len(result.model_dump_json().encode()) <= 30000
     assert result.data["content_hash"] == hashlib.sha256(raw).hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("pairs", "error"),
+    [
+        ([("first", "A"), ("missing", "B")], "EDIT_TEXT_NOT_FOUND"),
+        ([("duplicate", "A")], "EDIT_TEXT_AMBIGUOUS"),
+        ([("first", "A"), ("irst", "B")], "EDIT_TEXT_OVERLAP"),
+    ],
+)
+def test_failed_replacements_preserve_original(tmp_path, pairs, error):
+    from coding_harness.tools.replacements import ReplacementError
+
+    original = b"first duplicate duplicate"
+    target = tmp_path / "file"
+    target.write_bytes(original)
+    args = {
+        "operation": "replace",
+        "path": "file",
+        "expected_hash": hashlib.sha256(original).hexdigest(),
+        "edits": [{"old_text": old, "new_text": new} for old, new in pairs],
+    }
+    with pytest.raises(ReplacementError) as exc:
+        WorkspaceTools(tmp_path).execute(request("edit_file", args))
+    assert exc.value.code == error
+    assert target.read_bytes() == original
+
+
+def test_replace_preserves_unread_bytes_and_checks_hash(tmp_path):
+    original = b"\xef\xbb\xbffirst\r\nsecond\r\n" + b"x" * 100000 + b"END"
+    target = tmp_path / "file"
+    target.write_bytes(original)
+    tools = WorkspaceTools(tmp_path)
+    read = tools.execute(request("read_file", {"path": "file", "max_bytes": 18}))
+    assert read.truncated
+    args = {
+        "operation": "replace",
+        "path": "file",
+        "expected_hash": read.data["content_hash"],
+        "edits": [
+            {"old_text": "END", "new_text": ""},
+            {"old_text": "first\nsecond", "new_text": "alpha\nbeta"},
+        ],
+    }
+    expected = original.replace(b"first\r\nsecond", b"alpha\r\nbeta")[:-3]
+    result = tools.execute(request("edit_file", args))
+    assert target.read_bytes() == expected
+    assert result.data["content_hash"] == hashlib.sha256(expected).hexdigest()
+    with pytest.raises(WorkerError, match="FILE_CONFLICT"):
+        tools.execute(request("edit_file", args))
+    assert target.read_bytes() == expected

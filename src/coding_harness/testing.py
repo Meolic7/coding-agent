@@ -11,6 +11,7 @@ from coding_harness.contracts.types import (
     ToolResult,
     content_hash,
 )
+from coding_harness.tools.replacements import ReplacementError, replace_text
 from coding_harness.tools.schema import EditFile, ListFiles, ReadFile, Search
 
 
@@ -65,13 +66,19 @@ class InMemoryRunner:
                     raise self._error("FILE_CONFLICT")
             elif old is None or content_hash(old) != edit.expected_hash:
                 raise self._error("FILE_CONFLICT")
+            content = edit.content
+            if edit.edits is not None and old is not None:
+                try:
+                    content = replace_text(old.encode(), edit.edits).decode()
+                except ReplacementError as exc:
+                    raise HarnessError(
+                        ErrorInfo(code=exc.code, message=str(exc), layer="tool")
+                    ) from exc
             if edit.operation == "delete":
                 del self.files[edit.path]
             else:
-                self.files[edit.path] = edit.content
-            data["content_hash"] = (
-                None if edit.operation == "delete" else content_hash(edit.content)
-            )
+                self.files[edit.path] = content
+            data["content_hash"] = None if edit.operation == "delete" else content_hash(content)
         elif name == "list_files":
             listing = ListFiles.model_validate(args)
             prefix = "" if listing.path == "." else listing.path + "/"
