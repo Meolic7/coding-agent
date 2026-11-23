@@ -8,6 +8,7 @@ from coding_harness.contracts.compaction import StructuredCompactionRecord
 from coding_harness.contracts.errors import ExecutionUncertain, HarnessError
 from coding_harness.contracts.history import history_hash, partition_history
 from coding_harness.contracts.recovery import attempts_hash, observation_hash
+from coding_harness.contracts.tool_failures import ToolFailureStreak
 from coding_harness.contracts.types import (
     Event,
     ExecutionIdentity,
@@ -93,7 +94,7 @@ def _tool_boundary(attempts: list[ToolAttempt], events: list[Event]) -> tuple[in
         and event.payload.get("stage") == "after"
         and isinstance(attempt_id := event.payload.get("parent_attempt_id"), str)
     }
-    failures = 0
+    streak = ToolFailureStreak()
     postcheck = None
     for attempt in attempts:
         result = attempt.result
@@ -111,14 +112,14 @@ def _tool_boundary(attempts: list[ToolAttempt], events: list[Event]) -> tuple[in
             or postcheck is not None
         ):
             raise RecoveredRunRejected("RECOVERY_TOOL_RESULTS_UNSETTLED")
-        failures = 0 if result.status == "succeeded" else failures + 1
+        streak.record(attempt.action, result)
         if (
             attempt.action.tool_name == "run_command"
             and result.status in {"succeeded", "failed"}
             and after.get(attempt.attempt_id, 0) <= done.seq
         ):
             postcheck = attempt.attempt_id
-    return failures, postcheck
+    return streak.count, postcheck
 
 
 def _export_boundary(

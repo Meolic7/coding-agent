@@ -42,3 +42,30 @@ async def test_repeated_command_diagnostic_reaches_next_model_turn(system):
     assert (
         results[1].data["repeated_diagnostic"]["previous_tool_call_id"] == results[0].tool_call_id
     )
+
+
+@pytest.mark.parametrize("repeat", [False, True])
+async def test_command_failure_limit_tracks_repeated_checks(system, repeat):
+    checks = {
+        ("check", "import"): (1, "", "ImportError"),
+        ("check", "installed"): (1, "", ""),
+        ("check", "behavior"): (1, "first case passed", "AssertionError"),
+    }
+    commands = [next(iter(checks))] * 3 if repeat else list(checks)
+    turns = [
+        [
+            ToolCallDelta(
+                index=0, tool_name="run_command", arguments_json=json.dumps({"argv": cmd})
+            ),
+            TurnCompleted(stop_reason=StopReason.TOOLS),
+        ]
+        for cmd in commands
+    ]
+    turns.append([TextDelta(text="Reviewed results"), TurnCompleted(stop_reason=StopReason.END)])
+    app, _, model, run = system(turns, runner=InMemoryRunner({}, checks))
+    result = await app.execute(run.run_id)
+    if repeat:
+        assert result.run.error.code == "REPEATED_TOOL_FAILURES"
+    else:
+        assert result.run.status == "COMPLETED"
+        assert model.requests[-1].messages[-1].tool_result.stderr_preview == "AssertionError"

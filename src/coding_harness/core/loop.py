@@ -20,6 +20,7 @@ from coding_harness.contracts.interfaces import (
     TextSink,
     ToolExecutor,
 )
+from coding_harness.contracts.tool_failures import ToolFailureStreak
 from coding_harness.contracts.types import (
     ErrorInfo,
     ModelRequest,
@@ -62,6 +63,13 @@ class AgentLoop:
         policy = PolicyContext(run_id=run_id, revision=run.policy_revision)
         pending: list[ToolCall] = []
         failures = run.repeated_tool_failures
+        streak = ToolFailureStreak()
+        if failures:
+            for attempt in reversed(self.store.attempts(run_id)):
+                if attempt.result is not None:
+                    streak.record(attempt.action, attempt.result)
+                    break
+            streak.count = failures
         base_elapsed = run.active_seconds_elapsed
         started = time.monotonic()
         waiting_call_id = run.approval_checkpoint.tool_call_id if run.approval_checkpoint else None
@@ -155,7 +163,7 @@ class AgentLoop:
                         active_call = None
                         if self.store.read_run(run_id).cancel_requested:
                             raise CancellationRequested()
-                        failures = failures + 1 if result.status != "succeeded" else 0
+                        failures = streak.record(call, result)
                         if failures >= run.budget.max_repeated_failures:
                             raise HarnessError(
                                 ErrorInfo(
