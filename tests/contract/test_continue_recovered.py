@@ -137,7 +137,8 @@ def interrupted_run(tmp_path, monkeypatch, store, *, pending=True, failed=False,
         with pytest.raises(OSError, match="transaction interruption"):
             asyncio.run(application.execute(run.run_id))
     assert store.finish_attempt == original_finish
-    assert client.volume["marker.txt"] == b"M" and client.status == "exited"
+    # The command has exited but its shared task container survives the controller crash.
+    assert client.volume["marker.txt"] == b"M" and client.status == "running"
     assert store.read_run(run.run_id).status == RunStatus.RUNNING
     monkeypatch.setattr("coding_harness.bootstrap.DockerCLI", lambda: client)
     monkeypatch.setattr(

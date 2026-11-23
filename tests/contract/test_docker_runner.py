@@ -85,6 +85,7 @@ class FakeDocker:
             self.create_check()
             if self.fail_create:
                 raise TimeoutError("create reply lost")
+            self.stop_event.clear()
             self.attempt_id = next(
                 arg.split("=", 1)[1]
                 for arg in arguments
