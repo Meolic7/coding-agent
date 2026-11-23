@@ -26,3 +26,19 @@ each environment using the same images, services, test patch and scoring rules f
 unmodified project, reference repair and candidate repair. Give the model only the original
 project snapshot and public issue. The fixture configuration applies exclusively to grading
 containers and can be omitted for a standard run.
+
+### Historical Requests service fixture
+
+From this directory, use the grader's Python environment to provision the test services:
+
+```powershell
+python fixtures/requests/prepare.py results/requests-services
+python grade.py --fixture-config results/requests-services/fixture.json --dataset_name sample.json --predictions_path predictions.jsonl --run_id trial-02
+docker compose -f fixtures/requests/compose.yaml down
+```
+
+The Docker network is internal. It provides HTTP and HTTPS using upstream httpbin and a
+second independent HTTP server for the historical suite's cross-host redirect. The suite's
+designated connection-timeout address is reserved without a listener. Only the grading
+container trusts the fixture certificate. Re-run preparation into a new output directory
+after recreating the services so the grader trusts the current certificate.

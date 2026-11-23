@@ -1,0 +1,37 @@
+name: harness-swebench-requests
+services:
+  httpbin:
+    image: kennethreitz/httpbin@sha256:599fe5e5073102dbb0ee3dbb65f049dab44fa9fc251f6835c9990f8fb196a72b
+    entrypoint: [sh, -ec]
+    command:
+      - |
+        umask 077
+        printf '%s\n' '[req]' 'distinguished_name=dn' 'x509_extensions=extensions' 'prompt=no' '[dn]' 'CN=httpbin.org' '[extensions]' 'subjectAltName=DNS:httpbin.org' 'basicConstraints=critical,CA:TRUE' > /tmp/server.conf
+        openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout /tmp/server.key -out /tmp/server.crt -config /tmp/server.conf 2>/dev/null
+        gunicorn -w 2 --threads 8 -b 0.0.0.0:443 --certfile /tmp/server.crt --keyfile /tmp/server.key httpbin:app &
+        exec gunicorn -w 2 --threads 8 -b 0.0.0.0:80 httpbin:app
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; [socket.create_connection(('127.0.0.1', p), 2).close() for p in (80, 443)]"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    networks:
+      default:
+        aliases: [httpbin.org]
+  redirect-target:
+    image: python@sha256:a02e9c5406c416c504d6c9a1a306ff4080c3173f1008d192f953bd20382a2d5c
+    command: [python, -m, http.server, "80", --directory, /tmp]
+    read_only: true
+    networks:
+      default:
+        aliases: [www.google.co.uk]
+networks:
+  default:
+    name: harness-swebench-requests-fixture
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.255.255.0/24
+          gateway: 10.255.255.254
+          aux_addresses:
+            connection-timeout-target: 10.255.255.1
