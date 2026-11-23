@@ -464,3 +464,15 @@ async def test_actual_loopback_http_stream_uses_control_plane_protocol_without_e
     finally:
         server.close()
         await server.wait_closed()
+
+
+def test_thinking_tools_receive_client_digest_as_context():
+    req = request()
+    digest = Message(run_id=req.run_id, role="assistant", content="Earlier tool observations")
+    req = req.model_copy(update={"messages": [*req.messages, digest]})
+    active = json.loads(request_body(req, settings(deepseek_thinking="enabled")))
+    record = active["messages"][-1]
+    assert record["role"] == "user" and record["content"].endswith(digest.content)
+    assert "reasoning_content" not in record
+    ordinary = json.loads(request_body(req, settings()))
+    assert ordinary["messages"][-1] == {"role": "assistant", "content": digest.content}
