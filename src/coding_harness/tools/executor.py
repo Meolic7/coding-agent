@@ -324,6 +324,22 @@ class Gateway:
             raise ExecutionUncertain("Runner returned a mismatched tool result")
         if action.tool_name == "run_command" and result.status == "failed":
             result = _repeated_command_feedback(action, result, self.store.attempts(context.run_id))
+        if (
+            action.tool_name == "edit_file"
+            and result.status == "succeeded"
+            and action.arguments.get("operation") in ("replace", "update")
+            and result.data.get("content_hash") == action.arguments["expected_hash"]
+        ):
+            result = result.model_copy(
+                update={
+                    "data": {
+                        **result.data,
+                        "changed": False,
+                        "guidance": "File content is unchanged. If the intended change is already "
+                        "present, verify it. Otherwise supply a different replacement.",
+                    }
+                }
+            )
         capture = self.result_capture
         captured = (
             capture is not None

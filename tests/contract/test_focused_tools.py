@@ -2,7 +2,13 @@ import json
 
 import pytest
 
-from coding_harness.contracts.types import StopReason, TextDelta, ToolCallDelta, TurnCompleted
+from coding_harness.contracts.types import (
+    StopReason,
+    TextDelta,
+    ToolCallDelta,
+    TurnCompleted,
+    content_hash,
+)
 from coding_harness.testing import InMemoryRunner
 from coding_harness.tools.schema import normalize
 
@@ -69,3 +75,24 @@ async def test_command_failure_limit_tracks_repeated_checks(system, repeat):
     else:
         assert result.run.status == "COMPLETED"
         assert model.requests[-1].messages[-1].tool_result.stderr_preview == "AssertionError"
+
+
+async def test_identical_replacement_reports_unchanged_content(system):
+    args = {
+        "path": "sample.txt",
+        "operation": "replace",
+        "expected_hash": content_hash("original"),
+        "edits": [{"old_text": "original", "new_text": "original"}],
+    }
+    turns = [
+        [
+            ToolCallDelta(index=0, tool_name="edit_file", arguments_json=json.dumps(args)),
+            TurnCompleted(stop_reason=StopReason.TOOLS),
+        ],
+        [TextDelta(text="Verified"), TurnCompleted(stop_reason=StopReason.END)],
+    ]
+    app, _, model, run = system(turns, runner=InMemoryRunner({"sample.txt": "original"}, {}))
+    summary = await app.execute(run.run_id)
+    result = model.requests[-1].messages[-1].tool_result
+    assert summary.run.status == "COMPLETED"
+    assert result.data["changed"] is False and result.data["content_hash"] == args["expected_hash"]
