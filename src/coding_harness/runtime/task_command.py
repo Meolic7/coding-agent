@@ -13,6 +13,9 @@ import sys
 
 if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:
     raise RuntimeError("cannot supervise command descendants")
+project_bin = os.environ.get("HARNESS_PROJECT_BIN")
+if project_bin:
+    os.environ["PATH"] = project_bin + os.pathsep + os.environ.get("PATH", os.defpath)
 try:
     code = subprocess.call(sys.argv[1:])
 except FileNotFoundError as exc:

@@ -33,6 +33,13 @@ The bundle is mounted with BuildKit secret proxy_ca only for pip installation. T
 stays enabled; the Dockerfile does not copy the bundle or retain PIP_CERT in runtime environment.
 Build logs go to stderr and the resulting image ID is printed as JSON on stdout.
 
+For projects that require a different language runtime or build tools, derive a trusted
+execution image containing those tools. Set `ENV HARNESS_PROJECT_BIN=/opt/project/bin`
+in the derived image, with the project's executables installed in that directory. During a
+project run, `run_command` prepends it to the child process's PATH, including for commands
+launched by tests and build scripts. The supervisor and file tools use the worker's own
+interpreter. Select the derived image by its immutable image ID when starting the run.
+
 On a capable Docker host, run required preflight using that image ID and then the real Docker suite:
 
 ```sh
