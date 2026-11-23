@@ -7,7 +7,12 @@ from collections.abc import Callable
 from pydantic import JsonValue
 
 from coding_harness.config import ContextConfig
-from coding_harness.contracts.compaction import CompactionRecord, EvidenceGroup, ToolEvidence
+from coding_harness.contracts.compaction import (
+    CompactionRecord,
+    EvidenceGroup,
+    EvidenceRenderer,
+    ToolEvidence,
+)
 from coding_harness.contracts.history import history_hash, message_groups
 from coding_harness.contracts.types import Message, action_hash, content_hash
 
@@ -39,7 +44,9 @@ def output_excerpt(text: str, *, diagnostic: bool) -> str:
     return text.rstrip()[-128:]
 
 
-def evidence_group(group: list[Message], *, diagnostic_excerpts: bool = True) -> EvidenceGroup:
+def evidence_group(
+    group: list[Message], *, renderer_version: EvidenceRenderer = "evidence-view-v3"
+) -> EvidenceGroup:
     first = group[0]
     if first.role != "assistant" or len(group) != len(first.tool_calls) + 1:
         raise CompactionRejected("COMPACTION_GROUP_INVALID")
@@ -65,7 +72,15 @@ def evidence_group(group: list[Message], *, diagnostic_excerpts: bool = True) ->
             clipped = True
         data = json.dumps(result.data, sort_keys=True, ensure_ascii=True, allow_nan=False)
         error = result.error.code if result.error else None
-        diagnostic = diagnostic_excerpts and result.status == "failed"
+        diagnostic = renderer_version != "evidence-view-v1" and result.status == "failed"
+        if renderer_version == "evidence-view-v3" and call.tool_name == "read_file":
+            for key in ("start_line", "max_lines", "max_bytes"):
+                if type(value := call.arguments.get(key)) is int:
+                    metadata[key] = value
+            digest = result.data.get("content_hash")
+            if isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest):
+                if digest not in data[:256]:
+                    data = f"content_hash: {digest}\n{data}"
         tools.append(
             ToolEvidence(
                 tool_call_id=call.tool_call_id,
@@ -144,7 +159,7 @@ def compact_evidence(
     )
     base = dict(
         run_id=original[0].run_id,
-        renderer_version="evidence-view-v2",
+        renderer_version="evidence-view-v3",
         source_hash=history_hash(original),
         envelope_hash=envelope_hash,
         renderer_hash=content_hash(LABEL),
@@ -231,10 +246,7 @@ def verify_compaction(
         if (
             source is None
             or any(m.message_id in retained for m in source)
-            or evidence_group(
-                source, diagnostic_excerpts=record.renderer_version == "evidence-view-v2"
-            )
-            != fact
+            or evidence_group(source, renderer_version=record.renderer_version) != fact
         ):
             raise CompactionRejected("COMPACTION_FACT_MISMATCH")
         covered_positions.append(positions[tuple(fact.message_ids)])
