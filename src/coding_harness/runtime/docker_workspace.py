@@ -183,7 +183,7 @@ class DockerWorkspace:
             self.store.event(
                 self.runner.run_id, "workspace.execution_created", identity.model_dump()
             )
-            measurement = await self.runner.execute(request)
+            measurement = await self.runner.execute(request, workspace_control=True)
             self.cancel_checkpoint()
             if measurement.status != "succeeded":
                 raise WorkspaceError("WORKSPACE_INITIALIZATION_FAILED")
@@ -635,7 +635,7 @@ class DockerWorkspace:
         )
         identity = await self.exporter.prepare_execution(request)
         self.store.event(self.runner.run_id, "workspace.execution_created", identity.model_dump())
-        result = await self.exporter.execute(request)
+        result = await self.exporter.execute(request, workspace_control=True)
         self.cancel_checkpoint()
         try:
 
@@ -719,7 +719,7 @@ class DockerWorkspace:
         )
         identity = await self.runner.prepare_execution(request)
         self.store.event(run_id, "workspace.execution_created", identity.model_dump())
-        result = await self.runner.execute(request)
+        result = await self.runner.execute(request, workspace_control=True)
         self.cancel_checkpoint()
         try:
             measurement = json.loads(result.stdout_preview)

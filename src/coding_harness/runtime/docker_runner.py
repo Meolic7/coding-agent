@@ -309,7 +309,9 @@ class DockerRunner:
                 )
             ) from exc
 
-    async def execute(self, request: ExecutionRequest) -> ToolResult:
+    async def execute(
+        self, request: ExecutionRequest, *, workspace_control: bool = False
+    ) -> ToolResult:
         self.cancel_checkpoint()
         identity = self.identities.get(request.attempt_id)
         if identity is None or request.run_id != self.run_id:
@@ -347,6 +349,8 @@ class DockerRunner:
         arguments = ["start", "--attach", "--interactive", identity.execution_id]
         if self.task_mode:
             arguments = ["exec", "-i"]
+            if workspace_control:
+                arguments.extend(["--env", "HARNESS_PROJECT_BIN="])
             if command:
                 params = RunCommand.model_validate(request.action.arguments)
                 cwd = relative_path(params.cwd, directory=True)
