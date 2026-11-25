@@ -1,0 +1,123 @@
+"""Run the bundled console HTML inside Windows' Edge WebView2 runtime."""
+
+import ctypes
+from pathlib import Path
+
+APP_HOST = "coding-agent.invalid"
+APP_URL = f"https://{APP_HOST}/index.html"
+
+
+def _is_console(url):
+    return str(url).partition("#")[0] == APP_URL
+
+
+class _ConsoleBridge:
+    """Only these two public methods are exported to JavaScript by pywebview."""
+
+    def __init__(self, controller):
+        self._controller = controller
+        self._window = None
+        self._secured = False
+
+    def _require_console(self):
+        if not self._secured or not _is_console(self._window.get_current_url()):
+            raise PermissionError("只允许本地控制台访问桌面操作。")
+
+    def state(self, revision=-1):
+        self._require_console()
+        return self._controller.state(revision)
+
+    def action(self, name, payload=None):
+        self._require_console()
+        return self._controller.action(name, {} if payload is None else payload)
+
+
+def run_webview(controller, page_dir):
+    import webview
+
+    page_dir = Path(page_dir).resolve(strict=True)
+    for asset in ("index.html", "console.css", "desktop.css", "desktop.js"):
+        if not (page_dir / asset).is_file():
+            raise FileNotFoundError(f"桌面界面缺少文件：{asset}")
+    webview.settings["ALLOW_FILE_URLS"] = False
+    webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
+    bridge = _ConsoleBridge(controller)
+    window = webview.create_window(
+        "Coding Agent · 轨迹控制台",
+        # Begin with no URL. WebView2 must install the virtual origin before the first
+        # navigation, otherwise its default handler may send a real DNS request.
+        html="<!doctype html><title>Coding Agent</title>",
+        js_api=bridge,
+        width=1340,
+        height=820,
+        min_size=(490, 440),
+        text_select=True,
+    )
+    bridge._window = window
+
+    def choose_directory(initial_dir=""):
+        selection = window.create_file_dialog(
+            webview.FileDialog.FOLDER, directory=str(initial_dir or "")
+        )
+        return selection[0] if selection else None
+
+    controller.choose_directory = choose_directory
+    booting = True
+
+    def block_navigation(_, args):
+        args.Cancel = not _is_console(args.Uri) and not (booting and args.Uri == "about:blank")
+
+    def block_frame(_, args):
+        args.Cancel = True
+
+    def before_show():
+        from Microsoft.Web.WebView2.Core import CoreWebView2HostResourceAccessKind
+
+        browser = window.native.webview
+        browser.NavigationStarting += block_navigation
+
+        def initialize(sender, args):
+            if not args.IsSuccess:
+                ctypes.windll.user32.MessageBoxW(
+                    None,
+                    "Edge WebView2 无法启动，请修复 WebView2 Runtime 后重试。",
+                    "Coding Agent",
+                    0x10,
+                )
+                window.destroy()
+                return
+            core = sender.CoreWebView2
+            core.FrameNavigationStarting += block_frame
+            core.SetVirtualHostNameToFolderMapping(
+                APP_HOST, str(page_dir), CoreWebView2HostResourceAccessKind.Deny
+            )
+            bridge._secured = True
+
+        browser.CoreWebView2InitializationCompleted += initialize
+
+    def load_console():
+        nonlocal booting
+        if booting and bridge._secured:
+            booting = False
+            window.load_url(APP_URL)
+
+    def closing():
+        if controller.busy:
+            ctypes.windll.user32.MessageBoxW(
+                None, "任务正在运行，结束后即可关闭窗口。", "Coding Agent", 0x40
+            )
+            return False
+        return True
+
+    window.events.initialized += lambda renderer: renderer == "edgechromium"
+    window.events.before_show += before_show
+    window.events.loaded += load_console
+    window.events.closing += closing
+    try:
+        webview.start(gui="edgechromium", private_mode=True)
+        if webview.renderer != "edgechromium":
+            raise RuntimeError(
+                "请安装或修复 Microsoft Edge WebView2 Runtime，再打开 Coding Agent。"
+            )
+    finally:
+        controller.close()

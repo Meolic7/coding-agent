@@ -13,6 +13,7 @@ dependencies = [
   "httpx>=0.28,<1",
   "platformdirs>=4.3,<5",
   "pydantic>=2.10,<3",
+  "pywebview>=6.2.1,<7; sys_platform == 'win32'",
   "rich>=13.9,<15",
   "typer>=0.15,<1",
 ]

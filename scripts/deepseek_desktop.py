@@ -10,16 +10,12 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import tkinter as tk
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
-from itertools import groupby
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
-from tkinter import font as tkfont
-from tkinter.scrolledtext import ScrolledText
+from threading import RLock
 
 from platformdirs import user_data_path
 
@@ -33,11 +29,10 @@ from coding_harness.state.sqlite import SQLiteStore
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE = user_data_path("coding-harness")
-FONT, MONO = "ConsoleBody", "ConsoleCode"
 
 
 def enable_native_dpi():
-    """Choose per-monitor rendering before Tk creates a window or measures a font."""
+    """Choose per-monitor rendering before the desktop host creates its window."""
     if sys.platform == "win32":
         user32 = ctypes.windll.user32
         try:
@@ -49,32 +44,6 @@ def enable_native_dpi():
                 ctypes.windll.shcore.SetProcessDpiAwareness(2)
             except (AttributeError, OSError):
                 user32.SetProcessDPIAware()
-
-
-def window_dpi(root):
-    if sys.platform == "win32":
-        try:
-            dpi = ctypes.windll.user32.GetDpiForWindow(ctypes.c_void_p(root.winfo_id()))
-            if dpi:
-                return dpi
-        except AttributeError:
-            pass
-    return round(root.winfo_fpixels("1i"))
-
-
-def dark_appearance():
-    if sys.platform == "win32":
-        import winreg
-
-        try:
-            with winreg.OpenKey(
-                winreg.HKEY_CURRENT_USER,
-                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
-            ) as key:
-                return winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
-        except OSError:
-            pass
-    return False
 
 
 LABELS = {
@@ -239,16 +208,15 @@ class DesktopPatch:
         ]
         return "，".join(counts) or "没有文件变更"
 
-    def preview(self):
-        lines = [f"原项目　{self.project}", self.summary()]
+    def warning(self):
+        lines = []
         if not self.changes.complete or self.changes.diff_truncated:
             lines.append("补丁导出不完整，仅供查看。" + " ".join(self.changes.reasons))
         if self.status != "COMPLETED":
             lines.append(
                 f"任务状态为「{LABELS.get(self.status, self.status)}」，请核对已完成的部分。"
             )
-        lines.extend(f"{OPS[c.operation]}  {c.path}   ({c.size:,} B)" for c in self.changes.changes)
-        return "\n".join(lines) + "\n\n" + self.diff
+        return "\n".join(lines)
 
 
 def reexport_patch(rid):
@@ -340,36 +308,6 @@ def run_desktop_task(project, task, budget, announce, mode, model_options=None):
     return rid, error, notice
 
 
-def read_box(parent, font=FONT):
-    style = ttk.Style(parent)
-    box = ScrolledText(
-        parent,
-        width=1,
-        height=1,
-        wrap="word",
-        font=font,
-        padx=12,
-        pady=10,
-        bg=style.lookup("TFrame", "background"),
-        fg=style.lookup("TLabel", "foreground"),
-        relief="flat",
-        borderwidth=0,
-        state="disabled",
-    )
-    return box
-
-
-def show(box, value):
-    box.configure(state="normal")
-    box.delete("1.0", "end")
-    box.insert("1.0", value)
-    box.configure(state="disabled")
-
-
-def heading(frame, text):
-    return ttk.Label(frame, text=text, style="Heading.TLabel")
-
-
 def validate_limits(input_cap, output_cap, total, window, reserve):
     try:
         limits = tuple(int(value) for value in (input_cap, output_cap, total))
@@ -396,994 +334,413 @@ def validate_call_limits(turns, calls):
     return turns, calls
 
 
-class Desktop:
-    def __init__(self, root):
-        self.root = root
-        self.pool = ThreadPoolExecutor(max_workers=4)
-        self.notices = queue.Queue()
-        self.job = self.reader = self.patch_job = self.apply_job = None
-        self.reexporting = False
-        self.patch = None
-        self.writeback_notices = {}
-        self.rid = self.trace = self.detail_value = self.patch_rid = None
-        self.sessions = {}
-        self.sid = self.head = None
-        self.open_latest = True
-        self.drafts = {}
-        self.refresh_history = True
-        self.final_read = False
-        root.title("Coding Agent · 轨迹控制台")
-        self.dpi = window_dpi(root)
-        self.dark = dark_appearance()
-        self.ink, self.paper, self.rail, self.muted, self.line, self.active = (
-            ("#edf0ed", "#151617", "#191b1c", "#b2b8b4", "#383d3b", "#303433")
-            if self.dark
-            else ("#181a19", "#ffffff", "#f7f7f6", "#545955", "#d9dbd9", "#ebedeb")
-        )
-        self.success = "#9cdbaf" if self.dark else "#216144"
-        self.error = "#ffb59f" if self.dark else "#90361e"
-        self.fonts = {
-            name: tkfont.Font(root=root, name=name, family=family, weight=weight)
-            for name, family, weight in (
-                (FONT, "Microsoft YaHei UI", "normal"),
-                (MONO, "Consolas", "normal"),
-                ("ConsoleHeading", "Microsoft YaHei UI", "bold"),
-                ("ConsoleSpeaker", "Microsoft YaHei UI", "bold"),
-                ("ConsoleBrand", "Segoe UI", "bold"),
-            )
-        }
-        self.scale_fonts()
-        self.style()
-        root.configure(bg=self.line)
-        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-        root.geometry(f"{min(self.px(1360), sw - 32)}x{min(self.px(820), sh - 80)}")
-        root.minsize(min(self.px(500), sw - 32), min(self.px(470), sh - 80))
+class DesktopController:
+    """Keep the local session and verified patch authoritative across WebView requests."""
 
-        banner = ttk.Frame(root, padding=(14, 6))
-        banner.pack(fill="x", pady=(0, 1))
-        ttk.Label(banner, text="›_  Coding Agent", font="ConsoleBrand").pack(side="left")
+    def __init__(self):
+        self._lock = RLock()
+        self._pool = ThreadPoolExecutor(max_workers=2)
+        self._announced = queue.SimpleQueue()
+        self._job = self._reader = None
+        self._kind = self._pending = ""
+        self.choose_directory = None
+        self.revision = 0
+        self.project = self.notice = ""
+        self.sid = self.rid = self.trace = self.patch = None
+        self.messages = []
+        self.sessions = {}
+        self.choices = dict(
+            model=list(MODELS), effort=list(EFFORTS), strategy=list(STRATEGIES), mode=[MANUAL, AUTO]
+        )
         with (ROOT / "model.deepseek.toml").open("rb") as stream:
-            self.config = tomllib.load(stream)
-        profile = self.config["model"]
+            config = tomllib.load(stream)
+        model, run, context = config["model"], config["run"], config.get("context", {})
+        self.window_limit = model["context_window_tokens"]
+        self.reserve = context.get("reserve_tool_result_tokens", 1024)
         effort = (
-            profile.get("reasoning_effort", "high")
-            if profile.get("deepseek_thinking") == "enabled"
+            model.get("reasoning_effort", "high")
+            if model.get("deepseek_thinking") == "enabled"
             else "off"
         )
-        self.model_name = "Flash"
-        self.effort_name = next(name for name, value in EFFORTS.items() if value == effort)
-        self.window_limit = profile["context_window_tokens"]
-        self.tool_reserve = self.config.get("context", {}).get("reserve_tool_result_tokens", 1024)
-        self.input_limit = profile["max_input_tokens"]
-        self.output_limit = profile["max_output_tokens"]
-        total = self.config["run"]["max_total_tokens"]
-        self.model_turn_limit = self.config["run"]["max_model_turns"]
-        self.tool_call_limit = self.config["run"]["max_tool_calls"]
+        self.settings = dict(
+            model="Flash",
+            effort=next(k for k, v in EFFORTS.items() if v == effort),
+            strategy=next(
+                k for k, v in STRATEGIES.items() if v == context.get("strategy", "evidence_summary")
+            ),
+            mode=MANUAL,
+            input=model["max_input_tokens"],
+            output=model["max_output_tokens"],
+            total=run["max_total_tokens"],
+            max_model_turns=run["max_model_turns"],
+            max_tool_calls=run["max_tool_calls"],
+        )
         self.limits_path = STATE / "desktop-token-limits.json"
         try:
             saved = json.loads(self.limits_path.read_text(encoding="utf-8"))
-            self.input_limit, self.output_limit, total = validate_limits(
-                saved["input"],
-                saved["output"],
-                saved["total"],
-                self.window_limit,
-                self.tool_reserve,
-            )
-            self.model_turn_limit, self.tool_call_limit = validate_call_limits(
-                saved.get("max_model_turns", self.model_turn_limit),
-                saved.get("max_tool_calls", self.tool_call_limit),
-            )
-        except (OSError, KeyError, ValueError, TypeError):
+            self.settings.update(self._limits(self.settings | saved))
+        except (OSError, KeyError, TypeError, ValueError):
             pass
-        self.saved_limits = (
-            self.input_limit,
-            self.output_limit,
-            total,
-            self.model_turn_limit,
-            self.tool_call_limit,
-        )
-        strategy = self.config.get("context", {}).get("strategy", "evidence_summary")
-        self.strategy_name = next(name for name, value in STRATEGIES.items() if value == strategy)
-        self.status = tk.StringVar(value="就绪")
-        ttk.Label(banner, textvariable=self.status, style="Muted.TLabel").pack(side="right")
-        self.path = tk.StringVar()
-        self.browse = ttk.Button(banner, text="选择项目…", command=self.choose_folder)
-        self.browse.pack(side="left", padx=(16, 6))
-        self.path_box = ttk.Entry(banner, textvariable=self.path, state="readonly", width=1)
-        self.path_box.pack(side="left", fill="x", expand=True, padx=(0, 12))
-        self.navigation = ttk.Frame(root)
-        self.section = tk.StringVar(value="工作区")
-        for name in ("会话", "工作区", "执行轨迹"):
-            ttk.Radiobutton(
-                self.navigation,
-                text=name,
-                value=name,
-                variable=self.section,
-                command=self.arrange,
-                style="Toolbutton",
-            ).pack(side="left", padx=3)
-        self.body = body = tk.Frame(root, bg=self.line)
-        body.pack(fill="both", expand=True)
-        body.rowconfigure(0, weight=1)
-        self.sidebar = left = ttk.Frame(body, padding=12, style="Rail.TFrame")
-        left.columnconfigure(0, weight=1)
-        left.rowconfigure(1, weight=1)
-        self.workspace = right = ttk.Frame(body, padding=12)
-        right.columnconfigure(0, weight=1)
-        right.rowconfigure(4, weight=1)
-        self.inspector = inspector = ttk.Frame(body, padding=12)
-        inspector.columnconfigure(0, weight=1)
-        inspector.rowconfigure(2, weight=1)
-        sidebar = ttk.Frame(left, style="Rail.TFrame")
-        sidebar.grid(row=0, sticky="ew", pady=(0, 8))
-        heading(sidebar, "会话记录").pack(side="left")
-        self.new_button = ttk.Button(sidebar, text="＋ 新对话", command=self.new_chat)
-        self.new_button.pack(side="right")
-        listing = ttk.Frame(left)
-        listing.grid(row=1, sticky="nsew")
-        self.history = ttk.Treeview(
-            listing, show="tree", selectmode="browse", style="Rail.Treeview"
-        )
-        self.history.column("#0", width=160, minwidth=60)
-        scroll = ttk.Scrollbar(listing, command=self.history.yview)
-        self.history.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right", fill="y")
-        self.history.pack(fill="both", expand=True)
-        self.history.bind("<<TreeviewSelect>>", self.select_history)
-        self.delete_button = ttk.Button(left, text="删除会话…", command=self.delete_chat)
-        self.delete_button.grid(row=2, sticky="w", pady=(8, 12))
-        ttk.Label(left, text="任务预算（tokens）").grid(row=3, sticky="w")
-        self.budget = ttk.Combobox(left, values=("262144", "1000000", "2000000"))
-        self.budget.set(str(total))
-        self.budget.grid(row=4, sticky="ew")
-        ttk.Label(left, text="原项目写回").grid(row=5, sticky="w", pady=(8, 0))
-        self.mode = ttk.Combobox(left, values=(MANUAL, AUTO), state="readonly")
-        self.mode.set(MANUAL)
-        self.mode.grid(row=6, sticky="ew")
-        self.mode_help = tk.StringVar()
-        self.mode.bind("<<ComboboxSelected>>", self.describe_mode)
-        self.describe_mode()
-        ttk.Label(left, textvariable=self.mode_help, wraplength=220, style="Muted.TLabel").grid(
-            row=7, sticky="w", pady=(4, 0)
-        )
-        self.model_button = ttk.Button(left, command=self.model_settings)
-        self.update_model_label()
-        self.model_button.grid(row=8, sticky="ew", pady=(8, 0))
-        top = ttk.Frame(right)
-        top.grid(row=0, sticky="ew")
-        self.chat_title = tk.StringVar(value="新对话")
-        ttk.Label(top, textvariable=self.chat_title, style="Heading.TLabel", width=1).pack(
-            side="left", fill="x", expand=True
-        )
-        self.turn_picker = ttk.Combobox(top, state="readonly", width=15)
-        self.turn_picker.pack(side="right")
-        self.turn_picker.bind("<<ComboboxSelected>>", self.inspect_turn)
-        self.hint = tk.StringVar()
-        composer = ttk.Frame(right)
-        composer.grid(row=5, sticky="ew", pady=(8, 0))
-        composer.columnconfigure(0, weight=1)
-        self.task = ScrolledText(
-            composer,
-            height=3,
-            width=25,
-            font=FONT,
-            wrap="word",
-            bg=self.paper,
-            fg=self.ink,
-            insertbackground=self.ink,
-            undo=True,
-            padx=8,
-            pady=6,
-            relief="solid",
-            borderwidth=1,
-        )
-        self.task.grid(row=0, column=0, sticky="ew")
-        self.task.bind("<Return>", self.send_shortcut)
-        self.task.bind("<Control-Return>", self.send_shortcut)
-        self.task.bind("<Shift-Return>", self.insert_newline)
-        self.submit = ttk.Button(composer, text="发送", style="Go.TButton", command=self.start)
-        self.submit.grid(row=0, column=1, padx=(8, 0))
-        ttk.Label(composer, text="Shift+Enter 换行", style="Muted.TLabel").grid(row=1, column=1)
-        ttk.Label(composer, textvariable=self.hint, wraplength=480, style="Muted.TLabel").grid(
-            row=1, sticky="w"
-        )
-        self.meter_text = tk.StringVar(value="选择项目后即可发送第一条消息")
-        heading(inspector, "执行轨迹").grid(row=0, sticky="w")
-        self.usage = ttk.Label(inspector, textvariable=self.meter_text, style="Muted.TLabel")
-        self.usage.grid(row=1, sticky="ew", pady=6)
-        inspector.bind("<Configure>", self.fit_usage)
-        self.meter = ttk.Progressbar(inspector, maximum=100)
-        self.meter.grid(row=3, sticky="ew", pady=(6, 0))
-        self.tabs = ttk.Notebook(right)
-        self.tabs.grid(row=4, sticky="nsew", pady=(8, 0))
-        self.chat_box = self.text_tab("对话")
-        self.chat_box.tag_configure("speaker", font="ConsoleSpeaker", spacing1=8)
-        self.review_link = ttk.Button(
-            self.chat_box.frame.master,
-            text="查看补丁 →",
-            command=lambda: self.tabs.select(self.patch_tab),
-        )
-        pane = ttk.Panedwindow(inspector, orient="vertical")
-        pane.grid(row=2, sticky="nsew")
-        outline = ttk.Frame(pane)
-        self.tree = ttk.Treeview(
-            outline, columns=("status",), selectmode="browse", show="tree headings"
-        )
-        self.tree.heading("#0", text="模型轮次 / 工具")
-        self.tree.heading("status", text="状态")
-        self.tree.column("#0", width=148, minwidth=75)
-        self.tree.column("status", width=self.px(82), minwidth=48, anchor="center", stretch=False)
-        bar = ttk.Scrollbar(outline, command=self.tree.yview)
-        self.tree.configure(yscrollcommand=bar.set)
-        bar.pack(side="right", fill="y")
-        self.tree.pack(fill="both", expand=True)
-        pane.add(outline, weight=1)
-        detail = ttk.Frame(pane)
-        self.detail = read_box(detail)
-        self.detail.pack(fill="both", expand=True)
-        pane.add(detail, weight=1)
-        self.tree.tag_configure("tool", foreground=self.ink)
-        self.tree.tag_configure("error", foreground=self.error)
-        self.tree.bind("<<TreeviewSelect>>", self.select_step)
-        self.patch_tab = patch_tab = ttk.Frame(self.tabs)
-        self.tabs.add(patch_tab, text="变更补丁")
-        actions = ttk.Frame(patch_tab, padding=(4, 7))
-        actions.pack(fill="x")
-        self.apply_button = ttk.Button(
-            actions,
-            text="应用到原项目",
-            style="Go.TButton",
-            command=self.confirm_apply,
-            state="disabled",
-        )
-        self.apply_button.pack(side="right")
-        self.reexport_button = ttk.Button(
-            actions, text="重新导出补丁", command=self.reexport, state="disabled"
-        )
-        self.reexport_button.pack(side="right", padx=4)
-        self.apply_status = tk.StringVar()
-        ttk.Label(
-            actions, textvariable=self.apply_status, style="Muted.TLabel", wraplength=300
-        ).pack(side="left", fill="x", expand=True)
-        self.patch_box = read_box(patch_tab, MONO)
-        self.patch_box.tag_configure("added", foreground=self.success)
-        self.patch_box.tag_configure("removed", foreground=self.error)
-        self.patch_box.pack(fill="both", expand=True)
-        self.result_box = self.text_tab("执行结果")
-        self.tabs.select(0)
-        self.chat_key = None
-        self.tabs.bind("<<NotebookTabChanged>>", self.want_patch)
-        self.compact = None
-        self.arrange()
-        root.bind("<Configure>", self.resize)
-        self.root.protocol("WM_DELETE_WINDOW", self.close)
-        self.timer = root.after(60, self.tick)
-
-    def px(self, logical):
-        return round(logical * self.dpi / 96)
-
-    def scale_fonts(self):
-        self.root.tk.call("tk", "scaling", self.dpi / 72)
-        for name, points in (
-            (FONT, 11),
-            (MONO, 11),
-            ("ConsoleSpeaker", 11),
-            ("ConsoleHeading", 14),
-            ("ConsoleBrand", 14),
-        ):
-            self.fonts[name].configure(size=-round(points * self.dpi / 72))
-        ttk.Style(self.root).configure(
-            "Treeview", rowheight=self.fonts[FONT].metrics("linespace") + self.px(8)
-        )
-
-    def resize(self, event):
-        if event.widget is not self.root:
-            return
-        dpi = window_dpi(self.root)
-        changed = dpi != self.dpi
-        if changed:
-            self.dpi = dpi
-            self.scale_fonts()
-            self.tree.column("status", width=self.px(82))
-            self.root.minsize(
-                min(self.px(500), self.root.winfo_screenwidth() - 32),
-                min(self.px(470), self.root.winfo_screenheight() - 80),
-            )
-        compact = event.width < self.px(1010)
-        if changed or compact != self.compact:
-            self.arrange(compact=compact)
-
-    def arrange(self, *, compact=None):
-        if compact is not None:
-            self.compact = compact
-        panels = (self.sidebar, self.workspace, self.inspector)
-        for column, panel in enumerate(panels):
-            panel.grid_remove()
-            self.body.columnconfigure(column, minsize=0, weight=0)
-        if self.compact:
-            self.navigation.pack(before=self.body, fill="x")
-            self.body.columnconfigure(0, weight=1)
-            panel = dict(zip(("会话", "工作区", "执行轨迹"), panels, strict=True))[
-                self.section.get()
-            ]
-            panel.grid(row=0, column=0, sticky="nsew")
-        else:
-            self.navigation.pack_forget()
-            for column, (panel, width, weight) in enumerate(
-                zip(panels, (198, 420, 300), (0, 3, 1), strict=True)
-            ):
-                self.body.columnconfigure(column, minsize=self.px(width), weight=weight)
-                panel.grid(row=0, column=column, sticky="nsew", padx=(0, int(column < 2)))
-
-    def fit_usage(self, event):
-        self.usage.configure(wraplength=max(self.px(150), event.width - 30))
-
-    def go_to(self, section):
-        self.section.set(section)
-        if self.compact:
-            self.arrange()
-
-    def style(self):
-        s = ttk.Style(self.root)
-        s.theme_use("clam")
-        s.configure(
-            ".",
-            font=FONT,
-            foreground=self.ink,
-            background=self.paper,
-            fieldbackground=self.paper,
-            bordercolor=self.line,
-            lightcolor=self.paper,
-            darkcolor=self.line,
-            arrowcolor=self.ink,
-        )
-        s.configure("Rail.TFrame", background=self.rail)
-        s.configure("Rail.Treeview", background=self.rail, fieldbackground=self.rail)
-        s.map("Toolbutton", background=[("selected", self.active), ("active", self.rail)])
-        s.configure("Heading.TLabel", font="ConsoleHeading")
-        s.configure("Muted.TLabel", foreground=self.muted)
-        s.configure("TButton", padding=(8, 4), background=self.rail, borderwidth=1)
-        s.map(
-            "TButton", background=[("active", self.active)], foreground=[("disabled", self.muted)]
-        )
-        s.configure("Go.TButton", background=self.ink, foreground=self.paper)
-        s.map(
-            "Go.TButton",
-            background=[("disabled", self.active), ("active", self.muted)],
-            foreground=[("disabled", self.muted), ("!disabled", self.paper)],
-        )
-        s.configure("TNotebook", borderwidth=0)
-        s.configure("TNotebook.Tab", padding=(10, 5), background=self.rail)
-        s.map(
-            "TNotebook.Tab",
-            background=[("selected", self.active)],
-            foreground=[("selected", self.ink)],
-        )
-        s.configure(
-            "Treeview",
-            rowheight=self.fonts[FONT].metrics("linespace") + self.px(8),
-            borderwidth=0,
-            fieldbackground=self.paper,
-        )
-        s.configure("Treeview.Heading", font=FONT, background=self.rail)
-        s.map(
-            "Treeview", background=[("selected", self.active)], foreground=[("selected", self.ink)]
-        )
-        s.map(
-            "TCombobox",
-            fieldbackground=[("readonly", self.rail)],
-            foreground=[("readonly", self.ink)],
-        )
-        s.map("TEntry", fieldbackground=[("readonly", self.rail)])
-        s.configure(
-            "Horizontal.TProgressbar",
-            background=self.ink,
-            troughcolor=self.active,
-            thickness=self.px(4),
-        )
-        self.root.option_add("*TCombobox*Listbox.font", FONT)
-        self.root.option_add("*TCombobox*Listbox.background", self.paper)
-        self.root.option_add("*TCombobox*Listbox.foreground", self.ink)
-
-    def text_tab(self, title, font=FONT):
-        frame = ttk.Frame(self.tabs)
-        self.tabs.add(frame, text=title)
-        box = read_box(frame, font)
-        box.pack(fill="both", expand=True, pady=6)
-        return box
-
-    def update_model_label(self):
-        self.model_button.configure(text=f"模型设置 · {self.model_name} · {self.effort_name}")
-
-    def save_limits(self, limits):
-        if limits != self.saved_limits:
-            self.limits_path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=self.limits_path.parent, delete=False
-            ) as file:
-                temp = Path(file.name)
-            try:
-                temp.write_text(
-                    json.dumps(
-                        dict(
-                            zip(
-                                ("input", "output", "total", "max_model_turns", "max_tool_calls"),
-                                limits,
-                                strict=True,
-                            )
-                        )
-                    ),
-                    encoding="utf-8",
-                )
-                temp.replace(self.limits_path)
-            finally:
-                temp.unlink(missing_ok=True)
-            self.saved_limits = limits
-        self.input_limit, self.output_limit, total, self.model_turn_limit, self.tool_call_limit = (
-            limits
-        )
-        self.budget.set(str(total))
-
-    def model_settings(self):
-        window = tk.Toplevel(self.root)
-        window.title("DeepSeek 模型设置")
-        window.transient(self.root)
-        frame = ttk.Frame(window, padding=18)
-        frame.pack(fill="both", expand=True)
-        fields = (
-            ("模型", tuple(MODELS), self.model_name),
-            ("思考强度", tuple(EFFORTS), self.effort_name),
-            ("上下文策略", tuple(STRATEGIES), self.strategy_name),
-            (
-                "单轮输入上限（tokens，本地）",
-                sorted({32768, 65536, 250000, 500000, self.input_limit}),
-                self.input_limit,
-            ),
-            (
-                "单轮输出上限（含思考 tokens）",
-                sorted({8192, 16384, 96000, 192000, 384000, self.output_limit}),
-                self.output_limit,
-            ),
-            ("任务总预算（tokens）", (262144, 1000000, 2000000), self.budget.get()),
-            ("每次提交最多模型轮数", (12, 30, 60, 100), self.model_turn_limit),
-            ("每次提交最多工具调用次数", (16, 60, 120, 200), self.tool_call_limit),
-        )
-        controls = []
-        for row, (label, values, current) in enumerate(fields):
-            ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12))
-            combo = ttk.Combobox(
-                frame, values=values, state="readonly" if len(controls) < 3 else "normal", width=30
-            )
-            combo.set(str(current))
-            combo.grid(row=row, column=1, sticky="ew", pady=5)
-            controls.append(combo)
-
-        def save():
-            model, effort, strategy, input_cap, output_cap, total, turns, calls = (
-                combo.get() for combo in controls
-            )
-            try:
-                self.save_limits(
-                    validate_limits(
-                        input_cap, output_cap, total, self.window_limit, self.tool_reserve
-                    )
-                    + validate_call_limits(turns, calls)
-                )
-            except (ValueError, OSError) as exc:
-                messagebox.showinfo("模型设置", str(exc), parent=window)
-                return
-            self.model_name, self.effort_name = model, effort
-            self.strategy_name = strategy
-            self.update_model_label()
-            window.destroy()
-
-        ttk.Button(frame, text="确定", style="Go.TButton", command=save).grid(
-            row=len(fields), column=1, sticky="e", pady=(8, 0)
-        )
-        window.bind("<Escape>", lambda _: window.destroy())
-        window.grab_set()
-
-    def choose_folder(self):
-        folder = filedialog.askdirectory(
-            parent=self.root,
-            title="选择项目目录",
-            initialdir=self.path.get() or str(ROOT.parent),
-            mustexist=True,
-        )
-        if folder:
-            self.path.set(os.path.normpath(folder))
-            self.task.focus_set()
-
-    def load_history(self, opened=None):
         try:
             self.sessions = session_history(STATE)
-        except (OSError, ValueError, sqlite3.Error):
-            self.hint.set("暂时无法读取本地会话。")
-            return
-        for sid in self.history.get_children():
-            if sid not in self.sessions:
-                self.history.delete(sid)
-        for index, (sid, turns) in enumerate(self.sessions.items()):
-            title = turns[-1][1] or "新对话"
-            if self.history.exists(sid):
-                self.history.item(sid, text=title)
-                self.history.move(sid, "", index)
-            else:
-                self.history.insert("", index, iid=sid, text=title)
-        target = self.sid
-        if opened:
-            target = next(
-                (sid for sid, turns in self.sessions.items() if turns[0][0] == opened), None
-            )
-        elif self.open_latest:
-            target = next(iter(self.sessions), None)
-        self.open_latest = False
-        if target in self.sessions:
-            self.open_chat(target)
-        elif not self.job:
-            self.new_chat()
+            if self.sessions:
+                self._open(next(iter(self.sessions)))
+        except (KeyError, ValueError, sqlite3.Error, OSError) as exc:
+            self.notice = f"读取会话失败：{exc}"
 
-    def select_history(self, _event=None):
-        selection = self.history.selection()
-        if selection and selection[0] != self.sid and not self.job and not self.apply_job:
-            self.open_chat(selection[0])
+    @property
+    def busy(self):
+        with self._lock:
+            return self._job is not None and not self._job.done()
 
-    def open_chat(self, sid):
-        turns = self.sessions[sid]
-        if sid != self.sid and not self.job:
-            self.drafts[self.sid] = self.task.get("1.0", "end-1c")
-            self.task.delete("1.0", "end")
-            self.task.insert("1.0", self.drafts.get(sid, ""))
-        changed = sid != self.sid or self.head != turns[0][0]
-        self.sid, self.head = sid, turns[0][0]
-        self.history.selection_set(sid)
-        self.history.see(sid)
-        self.chat_title.set(turns[-1][1])
-        self.turn_picker.configure(
-            values=[f"第 {len(turns) - i} 次提交　{task}" for i, (_, task) in enumerate(turns)]
+    def _limits(self, data):
+        inputs, outputs, total = validate_limits(
+            data["input"], data["output"], data["total"], self.window_limit, self.reserve
         )
-        if changed or not self.rid:
-            self.turn_picker.current(0)
-            self.activate(self.head)
-            self.tabs.select(0)
-            with closing(SQLiteStore.read_only(STATE / "state.sqlite3")) as store:
-                row = store.db.execute(
-                    "SELECT json_extract(data,'$.payload.source_root_ref') FROM events "
-                    "WHERE run_id=? AND json_extract(data,'$.kind')='workspace.prepare_intent' "
-                    "LIMIT 1",
-                    (turns[-1][0],),
-                ).fetchone()
-            if row or not self.job:
-                self.path.set(row[0] if row and row[0] else "")
-            self.hint.set("")
-        self.browse.state(["disabled"])
-        self.delete_button.state(["disabled" if self.job or self.apply_job else "!disabled"])
-        self.go_to("工作区")
-        self.task.focus_set()
-
-    def inspect_turn(self, _event=None):
-        if self.job or self.apply_job or not self.sid:
-            return
-        index = self.turn_picker.current()
-        if index >= 0:
-            self.activate(self.sessions[self.sid][index][0])
-            self.go_to("执行轨迹")
-
-    def new_chat(self):
-        if self.job or self.apply_job:
-            return
-        if self.sid:
-            self.drafts[self.sid] = self.task.get("1.0", "end-1c")
-        self.sid = self.head = None
-        self.open_latest = False
-        self.history.selection_remove(*self.history.selection())
-        self.turn_picker.configure(values=())
-        self.turn_picker.set("")
-        self.task.delete("1.0", "end")
-        self.task.insert("1.0", self.drafts.get(None, ""))
-        self.chat_title.set("新对话")
-        self.activate(None)
-        self.tabs.select(0)
-        self.meter_text.set("选择项目后即可发送第一条消息")
-        self.status.set("就绪")
-        self.hint.set("")
-        self.browse.state(["!disabled"])
-        self.delete_button.state(["disabled"])
-        self.go_to("工作区")
-        self.task.focus_set()
-
-    def delete_chat(self):
-        sid = self.sid
-        if not sid or self.job or self.apply_job:
-            return
-        prompt = (
-            f"从历史列表删除「{self.chat_title.get()}」及其全部提交？\n\n"
-            "本地运行记录与补丁会保留，已写回的项目文件不受影响。"
+        turns, calls = validate_call_limits(data["max_model_turns"], data["max_tool_calls"])
+        return dict(
+            input=inputs, output=outputs, total=total, max_model_turns=turns, max_tool_calls=calls
         )
-        if not messagebox.askyesno("删除会话", prompt, parent=self.root, default=messagebox.NO):
-            return
+
+    def _settings(self, data):
+        labels = {key: data[key] for key in self.choices}
+        if any(value not in self.choices[key] for key, value in labels.items()):
+            raise ValueError("请选择列表中的设置值。")
+        limits = self._limits(data)
+        self.limits_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=self.limits_path.parent, delete=False
+        ) as stream:
+            temp = Path(stream.name)
         try:
-            with closing(SQLiteStore(STATE / "state.sqlite3")) as store:
-                store.delete_session(sid)
-        except (OSError, ValueError, KeyError, sqlite3.Error) as exc:
-            self.hint.set(f"删除失败：{exc}")
-            return
-        self.new_chat()
-        self.drafts.pop(sid, None)
-        self.open_latest = True
-        self.load_history()
-
-    def insert_newline(self, _event):
-        if not self.job and not self.apply_job:
-            self.task.insert("insert", "\n")
-        return "break"
-
-    def send_shortcut(self, _event):
-        self.start()
-        return "break"
-
-    def activate(self, rid):
-        self.rid = rid
-        self.patch = None
-        self.apply_button.state(["disabled"])
-        self.reexport_button.state(["disabled"])
-        self.apply_status.set(self.writeback_notices.get(rid, "").partition("\n")[0])
-        self.trace = self.patch_rid = self.detail_value = None
-        self.review_link.pack_forget()
-        self.review_link.configure(text="查看补丁 →")
-        self.tree.delete(*self.tree.get_children())
-        show(self.detail, "选择一轮模型请求查看上下文，选择工具查看参数与结果。")
-        show(self.result_box, "")
-        show(self.patch_box, "")
-        show(self.chat_box, "")
-        self.chat_key = None
-        self.meter.configure(value=0)
-        self.meter_text.set("正在读取运行记录…" if rid else "准备中")
-        self.status.set("读取中" if rid else "准备中")
-
-    def describe_mode(self, _event=None):
-        self.mode_help.set(
-            "新任务成功后自动写回所选目录。"
-            if self.mode.get() == AUTO
-            else "先查看补丁，确认后写回。"
-        )
-
-    def lock_controls(self, busy):
-        for control in (
-            self.browse,
-            self.submit,
-            self.new_button,
-            self.delete_button,
-            self.turn_picker,
-            self.budget,
-            self.history,
-            self.mode,
-            self.model_button,
-        ):
-            control.state(["disabled" if busy else "!disabled"])
-        if self.sid:
-            self.browse.state(["disabled"])
-        else:
-            self.delete_button.state(["disabled"])
-        self.task.configure(state="disabled" if busy else "normal")
-        self.update_apply_button()
-
-    def update_apply_button(self):
-        ready = self.patch and self.patch.rid == self.rid and self.patch.available
-        self.apply_button.state(
-            ["!disabled" if ready and not self.job and not self.apply_job else "disabled"]
-        )
-
-        recoverable = self.trace and self.trace.can_reexport and not self.job and not self.apply_job
-        self.reexport_button.state(["!disabled" if recoverable else "disabled"])
-
-    def reexport(self):
-        if self.job or self.apply_job or not self.trace or not self.trace.can_reexport:
-            return
-        self.apply_status.set("正在核对保留卷并重新导出…")
-        self.reexporting = True
-        self.apply_job = self.pool.submit(reexport_patch, self.rid)
-        self.lock_controls(True)
-
-    def confirm_apply(self):
-        patch = self.patch
-        if self.job or self.apply_job or not patch or patch.rid != self.rid or not patch.available:
-            return
-        prompt = f"将以下变更写入原项目？\n\n{patch.project}\n\n{patch.summary()}"
-        if patch.status != "COMPLETED":
-            status = LABELS.get(patch.status, patch.status)
-            prompt += f"\n\n任务状态为「{status}」，本次只应用已导出的变更。"
-        if not messagebox.askyesno("确认应用补丁", prompt, parent=self.root, default=messagebox.NO):
-            return
-        self.apply_status.set("正在核对原文件并应用补丁…")
-        self.apply_job = self.pool.submit(apply_to_project, patch)
-        self.lock_controls(True)
-
-    def start(self):
-        if self.job or self.apply_job:
-            return
-        parent = self.head
-        project = self.path.get()
-        task = self.task.get("1.0", "end-1c").strip()
-        if (not parent and (not project or not Path(project).is_dir())) or not task:
-            self.hint.set("请选择项目目录并输入任务。")
-            return
-        try:
-            limits = validate_limits(
-                self.input_limit,
-                self.output_limit,
-                self.budget.get(),
-                self.window_limit,
-                self.tool_reserve,
-            )
-            self.save_limits(limits + (self.model_turn_limit, self.tool_call_limit))
-            budget = limits[2]
-        except (ValueError, OSError) as exc:
-            self.hint.set(str(exc))
-            return
-        self.open_latest = False
-        self.hint.set("正在检查 Docker 并创建运行…")
-        self.tabs.select(0)
-        self.sent_text = task
-        self.task.delete("1.0", "end")
-        self.drafts.pop(self.sid, None)
-        prior = self.chat_box.get("1.0", "end-1c").rstrip()
-        show(self.chat_box, (prior + "\n\n" if prior else "") + f"你\n{task}\n\n助手 · 正在准备…")
-        self.chat_box.see("end")
-        self.job = self.pool.submit(
-            run_desktop_task,
-            project,
-            task,
-            budget,
-            self.notices.put,
-            self.mode.get(),
-            {
-                "continue_from": parent,
-                "context_strategy": STRATEGIES[self.strategy_name],
-                "model": MODELS[self.model_name],
-                "effort": EFFORTS[self.effort_name],
-                "input_limit": self.input_limit,
-                "output_limit": self.output_limit,
-                "max_model_turns": self.model_turn_limit,
-                "max_tool_calls": self.tool_call_limit,
-            },
-        )
-        self.lock_controls(True)
-
-    def select_step(self, _event=None):
-        if not self.trace or not self.tree.selection():
-            return
-        key = self.tree.selection()[0]
-        detail = next((s.detail for s in self.trace.steps if s.key == key), "")
-        if detail != self.detail_value:
-            self.detail_value = detail
-            show(self.detail, detail)
-
-    def display(self, trace):
-        self.trace = trace
-        run = trace.run
-        key = (run.run_id, run.status, run.final_output)
-        if key != self.chat_key:
-            with closing(SQLiteStore.read_only(STATE / "state.sqlite3")) as store:
-                turns = conversation_turns(store, store.read_run(self.head) if self.head else run)
-            self.chat_box.configure(state="normal")
-            self.chat_box.delete("1.0", "end")
-            for turn in turns:
-                self.chat_box.insert("end", "你\n", "speaker")
-                self.chat_box.insert("end", turn.task_text + "\n\n")
-                self.chat_box.insert(
-                    "end", f"Coding Agent · {LABELS.get(turn.status, turn.status)}\n", "speaker"
-                )
-                answer = turn.final_output or (turn.error.message if turn.error else "…")
-                self.chat_box.insert("end", answer + "\n\n")
-            self.chat_box.configure(state="disabled")
-            self.chat_box.see("end")
-            self.chat_key = key
-        self.status.set(LABELS.get(run.status, run.status))
-        cap = run.budget.max_total_tokens
-        self.meter_text.set(
-            f"{self.status.get()}    ·    模型 {run.model_turns}/{run.budget.max_model_turns} 轮"
-            f"    ·    工具 {run.tool_calls}/{run.budget.max_tool_calls} 次"
-            + (f"    ·    预算占用 {trace.accounted:,} / {cap:,}" if cap else "")
-        )
-        self.meter.configure(value=min(100, trace.accounted * 100 / cap) if cap else 0)
-        for s in trace.steps:
-            tag = (
-                "error"
-                if s.status in {"FAILED", "BUDGET_EXCEEDED"}
-                else ("tool" if s.parent else "")
-            )
-            opts = dict(text=s.title, values=(LABELS.get(s.status, s.status),), tags=(tag,))
-            if self.tree.exists(s.key):
-                self.tree.item(s.key, **opts)
-            else:
-                self.tree.insert(s.parent, "end", iid=s.key, open=True, **opts)
-        if trace.steps and not self.tree.selection():
-            key = trace.steps[-1].key
-            self.tree.selection_set(key)
-            self.tree.see(key)
-        self.select_step()
-        self.render_result()
-        if trace.exported:
-            self.review_link.pack(anchor="w", padx=6, pady=4)
-        else:
-            self.review_link.pack_forget()
-            show(self.patch_box, "尚无已导出的变更。")
-        self.update_apply_button()
-        self.want_patch()
-
-    def render_result(self, patch_error=""):
-        trace = self.trace
-        run = trace.run
-        error = run.error
-        reason = ERRORS.get(error.code, error.message) if error else ""
-        report = run.final_output or reason or self.status.get()
-        if error:
-            if self.patch:
-                progress = self.patch.summary()
-                if not self.patch.changes.complete:
-                    progress += "（部分导出）"
-            else:
-                progress = patch_error or (
-                    "正在核对已导出的文件…" if trace.exported else "尚无导出记录"
-                )
-            report = f"任务未完成。{reason}\n\n文件变更　{progress}"
-            feedback = next(
-                (
-                    step
-                    for step in reversed(trace.steps)
-                    if step.title in {"异常恢复反馈", "JSON 参数校验反馈"}
-                ),
-                None,
-            )
-            if feedback:
-                report += f"\n最近一次恢复反馈　{feedback.detail.splitlines()[0]}"
-            if self.patch and self.patch.changes.changes:
-                report += "\n可在「变更补丁」查看已导出的文件。"
-        show(
-            self.result_box,
-            f"{report}\n\n{trace.budget}\n\n{run.run_id}" + (f"\n{error.code}" if error else ""),
-        )
-
-    def want_patch(self, _event=None):
-        if (
-            self.trace
-            and self.trace.exported
-            and (self.tabs.select() == str(self.patch_tab) or self.trace.run.error)
-            and self.patch_rid != self.rid
-            and self.patch_job is None
-        ):
-            self.patch_rid = self.rid
-            show(self.patch_box, "正在核对并读取补丁…")
-            self.patch_job = (self.rid, self.pool.submit(verified_patch, self.rid))
-
-    def tick(self):
-        try:
-            self.poll()
+            temp.write_text(json.dumps(limits), encoding="utf-8")
+            temp.replace(self.limits_path)
         finally:
-            self.timer = self.root.after(400, self.tick)
+            temp.unlink(missing_ok=True)
+        self.settings = labels | limits
 
-    def poll(self):
-        if self.refresh_history:
-            self.refresh_history = False
-            self.load_history()
-        while not self.notices.empty():
-            self.load_history(opened=self.notices.get_nowait())
-            self.hint.set("正在执行，可点击右侧各轮查看详情。")
-        if self.job and self.job.done():
+    def _chat_messages(self, store, head):
+        messages = []
+        for turn in conversation_turns(store, store.read_run(head)):
+            status = LABELS.get(turn.status, turn.status)
+            messages.append(dict(role="user", text=turn.task_text, status=""))
+            messages.append(
+                dict(
+                    role="assistant",
+                    status=status,
+                    text=turn.final_output or (turn.error.message if turn.error else "…"),
+                )
+            )
+        return messages
+
+    def _open(self, sid, rid=None):
+        turns = self.sessions[sid]
+        rid = rid or turns[0][0]
+        if rid not in {item[0] for item in turns}:
+            raise ValueError("此提交不属于当前会话。")
+        with closing(SQLiteStore.read_only(STATE / "state.sqlite3")) as store:
+            messages = self._chat_messages(store, turns[0][0])
+            row = store.db.execute(
+                "SELECT json_extract(data,'$.payload.source_root_ref') FROM events "
+                "WHERE run_id=? AND json_extract(data,'$.kind')='workspace.prepare_intent' LIMIT 1",
+                (turns[-1][0],),
+            ).fetchone()
+        self.project = row[0] if row and row[0] else (self.project if self._pending else "")
+        self.sid, self.rid, self.messages = sid, rid, messages
+        self.trace = self.patch = None
+        self.notice = ""
+        self.revision += 1
+
+    def _new(self):
+        self.sid = self.rid = self.trace = self.patch = None
+        self.messages = []
+        self.notice = ""
+
+    def _follow(self, rid):
+        self.sessions = session_history(STATE)
+        sid = next((sid for sid, turns in self.sessions.items() if turns[0][0] == rid), None)
+        if sid:
+            self._open(sid, rid)
+            self._pending = ""
+
+    def _poll(self):
+        while not self._announced.empty():
+            self._follow(self._announced.get())
+        if self._job and self._job.done():
+            future, self._job = self._job, None
             try:
-                rid, error, notice = self.job.result()
-                if rid:
-                    self.task.configure(state="normal")
-                    self.task.delete("1.0", "end")
-            except Exception as exc:
-                rid, error, notice = None, str(exc), ""
-            self.job = None
-            self.lock_controls(False)
-            self.hint.set(error or "")
-            if rid:
-                if self.rid != rid:
-                    self.activate(rid)
-                self.load_history(opened=rid)
-                self.final_read = True
-                if notice:
-                    self.writeback_notices[rid] = notice
-                    self.hint.set(notice.splitlines()[0])
-                    self.apply_status.set(notice.splitlines()[0])
-                    self.render_patch()
-                    self.want_patch()
-            else:
-                self.task.insert("1.0", self.sent_text)
-                self.chat_key = None
-                if self.trace:
-                    self.display(self.trace)
+                if self._kind == "send":
+                    rid, error, notice = future.result()
+                    if rid:
+                        self._follow(rid)
+                    self.notice = error or notice
                 else:
-                    show(self.chat_box, "")
-                self.status.set("启动失败")
-                show(self.result_box, error)
-                self.task.focus_set()
-        if self.apply_job and self.apply_job.done():
-            try:
-                notice = self.apply_job.result()
+                    self.notice = future.result()
+                    if self._kind == "reexport":
+                        self.patch = self.trace = None
             except Exception as exc:
-                notice = f"重新导出失败。{exc}" if self.reexporting else f"写回未完成。{exc}"
-            if self.reexporting:
-                self.final_read = True
-                self.patch_rid = None
-                self.reexporting = False
-            self.apply_job = None
-            self.lock_controls(False)
-            self.writeback_notices[self.rid] = notice
-            self.apply_status.set(notice.splitlines()[0])
-            self.render_patch()
-        if self.reader and self.reader[1].done():
-            rid, future = self.reader
-            self.reader = None
-            if rid == self.rid:
+                self.notice = f"操作未完成：{exc}"
+            if self._pending and self._kind == "send":
+                self.messages.extend(
+                    [
+                        dict(role="user", text=self._pending, status=""),
+                        dict(
+                            role="assistant", text=self.notice or "未创建运行。", status="启动失败"
+                        ),
+                    ]
+                )
+            self._pending = self._kind = ""
+            self.revision += 1
+        if self._reader and self._reader[1].done():
+            rid, future = self._reader
+            self._reader = None
+            if self.rid == rid:
                 try:
                     trace = future.result()
                     if trace:
-                        self.display(trace)
-                except (KeyError, ValueError, OSError, sqlite3.Error) as exc:
-                    self.status.set("读取失败")
-                    self.hint.set(f"无法读取该运行记录：{exc}")
-        if self.patch_job and self.patch_job[1].done():
-            rid, future = self.patch_job
-            self.patch_job = None
-            if rid == self.rid:
-                try:
-                    self.patch = future.result()
-                    self.render_patch()
-                    self.render_result()
-                    self.update_apply_button()
-                except Exception as exc:
-                    show(self.patch_box, f"读取补丁失败：{exc}")
-                    if self.trace:
-                        self.render_result(f"补丁读取失败：{exc}")
-            else:
-                self.want_patch()
+                        self.trace = trace
+                        with closing(SQLiteStore.read_only(STATE / "state.sqlite3")) as store:
+                            self.messages = self._chat_messages(
+                                store, self.sessions[self.sid][0][0]
+                            )
+                        self.revision += 1
+                except (OSError, ValueError, KeyError, sqlite3.Error) as exc:
+                    error = f"读取执行轨迹失败：{exc}"
+                    if self.notice != error:
+                        self.notice = error
+                        self.revision += 1
         if (
             self.rid
-            and not self.reader
-            and (
-                self.job
-                or self.final_read
-                or not self.trace
-                or self.trace.run.status in {"CREATED", "RUNNING"}
-            )
+            and not self._reader
+            and (not self.trace or self.trace.run.status in {"CREATED", "RUNNING"})
         ):
             seq = self.trace.seq if self.trace else -1
-            self.final_read = False
-            self.reader = (self.rid, self.pool.submit(read_trace, STATE, self.rid, seq))
+            self._reader = self.rid, self._pool.submit(read_trace, STATE, self.rid, seq)
 
-    def render_patch(self):
-        if self.patch:
-            notice = self.writeback_notices.get(self.rid, "")
-            preview = (notice + "\n\n" if notice else "") + self.patch.preview()
-            show(self.patch_box, preview)
-            self.review_link.configure(text=f"{self.patch.summary()}　·　查看补丁 →")
-            if self.patch.diff:
-                first = preview[: -len(self.patch.diff)].count("\n") + 1
-                for prefix, lines in groupby(
-                    self.patch.diff.splitlines(), key=lambda line: line[:1]
-                ):
-                    end = first + sum(1 for _ in lines)
-                    if prefix in {"+", "-"}:
-                        tag = "added" if prefix == "+" else "removed"
-                        self.patch_box.tag_add(tag, f"{first}.0", f"{end}.0")
-                    first = end
+    def state(self, revision=-1):
+        with self._lock:
+            self._poll()
+            if revision == self.revision:
+                return dict(revision=revision, unchanged=True)
+            turns = self.sessions.get(self.sid, [])
+            trace, patch = self.trace, self.patch
+            run = trace.run if trace else None
+            status = (
+                LABELS.get(run.status, run.status) if run else ("读取中" if self.rid else "就绪")
+            )
+            result = ""
+            if run:
+                result = run.final_output or status
+                if run.error:
+                    reason = ERRORS.get(run.error.code, run.error.message)
+                    result = f"任务未完成。{reason}\n{run.error.code}"
+                    feedback = next(
+                        (
+                            s
+                            for s in reversed(trace.steps)
+                            if s.title in {"异常恢复反馈", "JSON 参数校验反馈"}
+                        ),
+                        None,
+                    )
+                    if feedback:
+                        result += "\n" + feedback.detail
+                result += f"\n\n{trace.budget}\n\n{self.rid}"
+            messages = self.messages
+            if self._pending:
+                messages = messages + [
+                    dict(role="user", text=self._pending, status=""),
+                    dict(role="assistant", text="正在创建运行…", status="准备中"),
+                ]
+            return dict(
+                revision=self.revision,
+                sessionId=self.sid,
+                runId=self.rid,
+                title=turns[-1][1] if turns else "新对话",
+                project=self.project,
+                sessions=[
+                    dict(id=sid, title=items[-1][1] or "新对话")
+                    for sid, items in self.sessions.items()
+                ],
+                turns=[dict(id=rid, title=title) for rid, title in turns],
+                messages=messages,
+                steps=[
+                    dict(
+                        key=s.key,
+                        parent=s.parent,
+                        title=s.title,
+                        status=LABELS.get(s.status, s.status),
+                    )
+                    for s in trace.steps
+                ]
+                if trace
+                else [],
+                usage=dict(
+                    turns=run.model_turns if run else 0,
+                    calls=run.tool_calls if run else 0,
+                    accounted=trace.accounted if trace else 0,
+                    limit=run.budget.max_total_tokens if run else self.settings["total"],
+                    maxTurns=run.budget.max_model_turns
+                    if run
+                    else self.settings["max_model_turns"],
+                    maxCalls=run.budget.max_tool_calls if run else self.settings["max_tool_calls"],
+                    strategy=STRATEGIES[self.settings["strategy"]],
+                ),
+                exported=bool(trace and trace.exported),
+                canReexport=bool(trace and trace.can_reexport),
+                patch=None
+                if not patch
+                else dict(
+                    summary=patch.summary(),
+                    files=[
+                        dict(path=c.path, operation=c.operation, size=c.size)
+                        for c in patch.changes.changes
+                    ],
+                    available=patch.available,
+                    hash=patch.changes.changeset_hash,
+                    project=str(patch.project),
+                    status=patch.status,
+                    warning=patch.warning(),
+                ),
+                busy=self._job is not None,
+                notice=self.notice,
+                result=result,
+                status=status,
+                choices=self.choices,
+                settings=self.settings,
+            )
+
+    def action(self, name, payload=None):
+        data = payload or {}
+        try:
+            if not isinstance(data, dict):
+                raise ValueError("参数格式不正确。")
+            if name == "load_patch":
+                return self._load_patch(data.get("id"))
+            with self._lock:
+                self._poll()
+                if name == "detail":
+                    self._require_run(data)
+                    step = (
+                        next((s for s in self.trace.steps if s.key == data.get("key")), None)
+                        if self.trace
+                        else None
+                    )
+                    if not step:
+                        raise ValueError("此轨迹步骤已失效。")
+                    return dict(ok=True, text=step.detail)
+                if self._job:
+                    raise ValueError("请等待当前操作完成。")
+                self._change(name, data)
+                self.revision += 1
+                return dict(ok=True)
+        except Exception as exc:
+            return dict(ok=False, error=str(exc))
+
+    def _require_run(self, data):
+        if not self.rid or data.get("id") != self.rid:
+            raise ValueError("当前查看的提交已改变。")
+
+    def _load_patch(self, rid):
+        with self._lock:
+            self._require_run({"id": rid})
+            if not self.trace or not self.trace.exported:
+                raise ValueError("尚无已导出的补丁。")
+            patch = self.patch
+        if patch is None:
+            patch = verified_patch(rid)
+        with self._lock:
+            self._require_run({"id": rid})
+            if self.patch is not patch:
+                self.patch = patch
+                if not self.project:
+                    self.project = str(patch.project)
+                self.revision += 1
+            return dict(ok=True, diff=patch.diff, hash=patch.changes.changeset_hash)
+
+    def _change(self, name, data):
+        if name == "new":
+            self._new()
+        elif name == "open":
+            self._open(data["id"])
+        elif name == "turn":
+            self._open(self.sid, data["id"])
+        elif name == "delete":
+            if not self.sid or data.get("id") != self.sid:
+                raise ValueError("当前会话已改变。")
+            with closing(SQLiteStore(STATE / "state.sqlite3")) as store:
+                store.delete_session(self.sid)
+            self._new()
+            self.sessions = session_history(STATE)
+            if self.sessions:
+                self._open(next(iter(self.sessions)))
+        elif name == "choose_project":
+            if self.sid:
+                raise ValueError("请在新对话中选择项目。")
+            folder = self.choose_directory(self.project or str(ROOT.parent))
+            if folder:
+                self.project = str(Path(folder).resolve(strict=True))
+        elif name == "settings":
+            self._settings(data)
+        elif name == "send":
+            task = data["text"].strip()
+            if not task or (not self.sid and (not self.project or not Path(self.project).is_dir())):
+                raise ValueError("请选择项目目录并输入任务。")
+            s = self.settings
+            options = dict(
+                continue_from=self.sessions[self.sid][0][0] if self.sid else None,
+                context_strategy=STRATEGIES[s["strategy"]],
+                model=MODELS[s["model"]],
+                effort=EFFORTS[s["effort"]],
+                input_limit=s["input"],
+                output_limit=s["output"],
+                max_model_turns=s["max_model_turns"],
+                max_tool_calls=s["max_tool_calls"],
+            )
+            self.notice = "正在检查 Docker 并创建运行…"
+            self._pending = task
+            self._kind = "send"
+            self._job = self._pool.submit(
+                run_desktop_task,
+                self.project,
+                task,
+                s["total"],
+                self._announced.put,
+                s["mode"],
+                options,
+            )
+        elif name == "apply":
+            self._require_run(data)
+            patch = self.patch
+            if not patch or not patch.available or patch.changes.changeset_hash != data.get("hash"):
+                raise ValueError("请重新查看补丁并确认。")
+            self._kind = "apply"
+            self.notice = "正在核对并写回原项目…"
+            self._job = self._pool.submit(apply_to_project, patch)
+        elif name == "reexport":
+            self._require_run(data)
+            if not self.trace or not self.trace.can_reexport:
+                raise ValueError("当前运行无法重新导出。")
+            self._kind = "reexport"
+            self.notice = "正在重新导出…"
+            self._job = self._pool.submit(reexport_patch, self.rid)
+        else:
+            raise ValueError("未知桌面操作。")
 
     def close(self):
-        if self.job or self.apply_job:
-            messagebox.showinfo("任务运行中", "任务结束后即可关闭窗口。", parent=self.root)
-            return
-        self.root.after_cancel(self.timer)
-        self.pool.shutdown(wait=False, cancel_futures=True)
-        self.root.destroy()
+        self._pool.shutdown(wait=True, cancel_futures=True)
 
 
 if __name__ == "__main__":
+    # pythonw -I omits the script directory from sys.path.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from desktop_webview import run_webview
+
     enable_native_dpi()
-    window = tk.Tk()
-    Desktop(window)
-    window.mainloop()
+    try:
+        run_webview(DesktopController(), ROOT / "scripts" / "desktop_web")
+    except Exception as exc:
+        detail = str(exc)
+        if isinstance(exc, ModuleNotFoundError) and exc.name == "webview":
+            detail = f"请在项目目录运行 uv sync --locked 安装桌面依赖。\n{ROOT}"
+        ctypes.windll.user32.MessageBoxW(None, detail, "Coding Agent · 桌面启动失败", 0x10)
+        raise

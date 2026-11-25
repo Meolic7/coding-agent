@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-src 'none'">
+  <title>Coding Agent · 轨迹控制台</title>
+  <link rel="stylesheet" href="console.css"><link rel="stylesheet" href="desktop.css">
+  <script defer src="desktop.js"></script>
+</head>
+<body>
+<a class="skip" href="#conversation">跳到对话</a>
+<header class="bar">
+  <div class="brand"><b class="mark" aria-hidden="true">›_</b> Coding Agent</div>
+  <div class="crumb"><i aria-hidden="true">/</i><b id="folder">未选择项目</b></div>
+  <button type="button" id="project" class="quiet">选择项目…</button>
+</header>
+<nav class="mobile" aria-label="工作区视图">
+  <button data-pane="side">会话</button><button data-pane="center" aria-pressed="true">工作区</button><button data-pane="trace">执行轨迹</button>
+</nav>
+<main class="app-frame" data-pane="center">
+  <aside class="sidebar">
+    <button class="new" id="new"><span aria-hidden="true">＋</span> 新对话</button>
+    <h2 class="section-label">会话记录</h2><div id="sessions"></div>
+    <div class="side-bottom"><h2 class="section-label">工作区设置</h2>
+      <button class="setting" id="settings-open"><span>模型设置</span><strong id="model-name">DeepSeek</strong></button>
+      <button class="setting" id="mode-open"><span>写回审批</span><strong id="mode-name">手动审批</strong></button>
+    </div>
+  </aside>
+  <section class="center" id="conversation" tabindex="-1">
+    <header class="title"><h1 id="title">新对话</h1>
+      <nav class="tabs" aria-label="会话内容"><button data-tab="chat" aria-pressed="true">对话</button><button data-tab="patch">变更补丁 <span id="count"></span></button><button data-tab="result">执行结果</button></nav>
+    </header>
+    <div class="scroll" id="view"><p class="empty">正在读取本地工作区…</p></div>
+    <form class="compose" id="form"><div class="row"><label for="message">继续对话</label><small id="status" role="status"></small></div>
+      <textarea rows="2" id="message" placeholder="输入下一步要求…"></textarea>
+      <div class="row"><small>Shift + Enter 换行</small><button id="send" class="send" disabled>发送 ↑</button></div>
+      <p id="notice" role="status" hidden></p><p id="problem" role="alert" hidden></p>
+    </form>
+  </section>
+  <aside class="inspector" aria-label="执行轨迹"><div class="row"><h2>执行轨迹</h2><span class="light" id="traceStatus"></span></div>
+    <label id="turn-selector" hidden>查看提交 <select id="turn"></select></label>
+    <div id="traceBody"></div>
+  </aside>
+</main>
+<dialog id="approval" aria-labelledby="confirmation-title">
+  <h2 id="confirmation-title"></h2><p id="confirmation-body"></p>
+  <form method="dialog"><button autofocus value="cancel">取消</button><button id="confirm" class="send" value="confirm">确认</button></form>
+</dialog>
+<dialog id="settings" aria-labelledby="settings-title">
+  <h2 id="settings-title">模型设置</h2>
+  <form id="settings-form"><div id="fields"></div><p id="settings-error" role="alert" hidden></p>
+    <div class="dialog-actions"><button type="button" id="settings-cancel">取消</button><button class="send">保存设置</button></div>
+  </form>
+</dialog>
+</body></html>

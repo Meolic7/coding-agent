@@ -1,0 +1,506 @@
+'use strict';
+
+const $ = selector => document.querySelector(selector);
+const format = new Intl.NumberFormat('zh-CN');
+const drafts = new Map();
+const signatures = new Map();
+let state = null;
+let tab = 'chat';
+let followChat = true;
+let patchRead = null;
+let confirmation = null;
+let working = false;
+let attached = false;
+
+function el(tag, cls = '', text = '') {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== '') node.textContent = text;
+  return node;
+}
+
+function button(label, cls, click) {
+  const node = el('button', cls, label);
+  node.type = 'button';
+  node.addEventListener('click', click);
+  return node;
+}
+
+function message(node, text) {
+  node.textContent = text || '';
+  node.hidden = !text;
+}
+
+function changed(key, value) {
+  const stamp = JSON.stringify(value);
+  if (signatures.get(key) === stamp) return false;
+  signatures.set(key, stamp);
+  return true;
+}
+
+// Interpret a small set of text formatting tokens. No HTML, URLs or executable markup.
+function inline(node, source) {
+  let end = 0;
+  for (const match of source.matchAll(/(\x60[^\x60\n]{1,2048}\x60|\*\*[^*\n]{1,2048}\*\*)/g)) {
+    node.append(source.slice(end,match.index));
+    const bold = match[0].startsWith('**');
+    const n = bold ? 2 : 1;
+    node.append(el(bold ? 'strong' : 'code','',match[0].slice(n,-n)));
+    end = match.index + match[0].length;
+  }
+  node.append(source.slice(end));
+}
+
+function markdown(source) {
+  const fragment = document.createDocumentFragment();
+  let paragraph = [], code = null, list = null;
+  function flush() {
+    if (paragraph.length) {
+      const p = el('p'); inline(p,paragraph.join('\n')); fragment.append(p);
+      paragraph = [];
+    }
+  }
+  for (const line of source.split(/\r?\n/)) {
+    if (/^\s{0,3}\x60{3,}/.test(line)) {
+      flush(); list = null;
+      if (code === null) code = [];
+      else { fragment.append(el('pre','',code.join('\n'))); code = null; }
+      continue;
+    }
+    if (code !== null) { code.push(line); continue; }
+    const heading = line.match(/^(#{1,6})\s+(.+)/);
+    const item = line.match(/^\s*(?:(\d+)[.)]|[-*])\s+(.+)/);
+    if (heading) {
+      flush(); list = null;
+      const h = el('h' + Math.min(heading[1].length + 2,6)); inline(h,heading[2]); fragment.append(h);
+    } else if (item) {
+      flush();
+      const tag = item[1] ? 'ol' : 'ul';
+      if (!list || list.localName !== tag) {
+        list = el(tag);
+        if (tag === 'ol') list.start = Number(item[1]);
+        fragment.append(list);
+      }
+      const li = el('li'); inline(li,item[2]); list.append(li);
+    } else if (!line.trim()) { flush(); list = null; }
+    else { list = null; paragraph.push(line); }
+  }
+  flush();
+  if (code !== null) fragment.append(el('pre','',code.join('\n')));
+  return fragment;
+}
+
+function pane(name) {
+  $('.app-frame').dataset.pane = name;
+  document.querySelectorAll('button[data-pane]').forEach(b => b.setAttribute('aria-pressed', b.dataset.pane === name));
+}
+
+async function request(name, payload = {}) {
+  const result = await window.pywebview.api.action(name, payload);
+  if (!result?.ok) throw Error(result?.error || '操作未完成，请重试。');
+  return result;
+}
+
+async function refresh() {
+  const next = await window.pywebview.api.state(state?.revision ?? -1);
+  if (!next || next.unchanged || (state && next.revision < state.revision)) return;
+  const previous = state;
+  state = next;
+  if (!previous || previous.sessionId !== state.sessionId) {
+    tab = 'chat';
+    followChat = true;
+    $('#message').value = drafts.get(state.sessionId ?? '') || '';
+    $('#view').scrollTop = 0;
+    signatures.clear();
+  }
+  if (previous?.runId !== state.runId ||
+      (patchRead?.hash && state.patch?.hash && state.patch.hash !== patchRead.hash)) patchRead = null;
+  render();
+}
+
+async function mutate(name, payload = {}, after) {
+  if (working) return false;
+  working = true;
+  message($('#problem'),'');
+  controls();
+  try {
+    await request(name,payload);
+    await refresh();
+    if (after) after();
+    return true;
+  } catch (error) { message($('#problem'),String(error.message || error)); return false; }
+  finally { working = false; controls(); }
+}
+
+function controls() {
+  const busy = !state || state.busy || working;
+  $('#send').disabled = busy || !$('#message').value.trim();
+  $('#project').disabled = busy || !!state?.sessionId;
+  $('#project').title = state?.sessionId ? '新建对话后可选择其他项目' : '选择本地项目目录';
+  $('#new').disabled = busy;
+  $('#turn').disabled = busy;
+  $('#settings-open').disabled = busy;
+  $('#mode-open').disabled = busy;
+  document.querySelectorAll('.session,#delete,#reexport,#apply').forEach(b => { b.disabled = busy; });
+}
+
+function selectTab(name) {
+  tab = name;
+  if (name === 'chat') followChat = true;
+  document.querySelectorAll('button[data-tab]').forEach(b => b.setAttribute('aria-pressed',b.dataset.tab === name));
+  signatures.delete('view');
+  renderView(true);
+  pane('center');
+}
+
+function fileRows(patch) {
+  const fragment = document.createDocumentFragment();
+  for (const file of patch.files) {
+    const row = el('div','file');
+    const operation = {create:'新增',update:'修改',delete:'删除'}[file.operation] || file.operation;
+    row.append(el('span','op',operation), el('code','',file.path), el('small','',format.format(file.size)+' B'));
+    fragment.append(row);
+  }
+  return fragment;
+}
+
+function chat() {
+  const content = document.createDocumentFragment();
+  for (const msg of state.messages) {
+    const user = msg.role === 'user';
+    const entry = el('article',user ? 'user-message' : 'answer');
+    const head = el('div',user ? 'row' : 'by');
+    if (!user) {
+      const mark = el('b','mark small-mark','›_'); mark.setAttribute('aria-hidden','true'); head.append(mark);
+    }
+    head.append(el('strong','',user ? '你' : 'Coding Agent'));
+    if (!user && msg.status) head.append(el('small','',msg.status));
+    entry.append(head,user ? el('p','',msg.text) : markdown(msg.text || '…'));
+    content.append(entry);
+  }
+  if (!state.messages.length) {
+    content.append(el('p','empty',state.project ? '输入任务，开始这段对话。' : '选择项目目录，然后输入第一条任务。'));
+  }
+  if (state.exported) {
+    const card = el('article','patch-card');
+    const title = el('div','row');
+    title.append(el('strong','','变更摘要'));
+    if (state.patch) title.append(el('small','',state.patch.summary));
+    card.append(title);
+    if (state.patch) card.append(fileRows(state.patch));
+    const review = button('查看补丁 →','review',() => selectTab('patch')); review.id='review';
+    card.append(review); content.append(card);
+  }
+  return content;
+}
+
+function diffText(text) {
+  const pre = el('pre');
+  // Group adjacent additions/deletions. Large exports stay selectable without a DOM node per line.
+  let kind = null, lines = [];
+  function flush() {
+    if (lines.length) pre.append(kind ? el('span',kind,lines.join('')) : document.createTextNode(lines.join('')));
+    lines = [];
+  }
+  for (const line of text.match(/[^\n]*\n|[^\n]+$/g) || []) {
+    const next = line.startsWith('+') ? 'plus' : line.startsWith('-') ? 'minus' : '';
+    if (next !== kind) { flush(); kind = next; }
+    lines.push(line);
+  }
+  flush();
+  return pre;
+}
+
+async function loadPatch() {
+  const id = state.runId;
+  if (!id || !state.exported || patchRead?.id === id) return;
+  const pending = {id, text:null, hash:null, error:''};
+  patchRead = pending;
+  try {
+    const result = await request('load_patch',{id});
+    pending.text = result.diff;
+    pending.hash = result.hash;
+    await refresh();
+  } catch (error) { pending.error = error.message || String(error); }
+  if (patchRead === pending && tab === 'patch') { signatures.delete('view'); renderView(); }
+}
+
+function patches() {
+  const content = document.createDocumentFragment();
+  content.append(el('h2','','文件变更'));
+  const patch = state.patch;
+  if (!state.exported) content.append(el('p','empty','当前提交尚无已导出的补丁。'));
+  else {
+    if (patch) {
+      content.append(el('p','muted',patch.summary),fileRows(patch));
+      if (patch.warning) content.append(el('p','patch-warning',patch.warning));
+    }
+    if (patchRead?.error) {
+      content.append(el('p','empty',patchRead.error), button('重新读取','',() => { patchRead=null; renderView(true); }));
+    } else if (typeof patchRead?.text === 'string') {
+      if (patchRead.text) {
+        const details = el('details','diff');
+        details.open = true;
+        details.append(el('summary','','统一差异'),diffText(patchRead.text)); content.append(details);
+      }
+    } else content.append(el('p','empty','正在核验补丁…'));
+  }
+  const actions = el('div','patch-actions');
+  if (state.canReexport) {
+    const reexport = button('重新导出补丁','',() => mutate('reexport',{id:state.runId},() => {
+      patchRead=null; renderView(true);
+    })); reexport.id='reexport'; actions.append(reexport);
+  }
+  if (patch?.available && typeof patchRead?.text === 'string' && patchRead.hash === patch.hash) {
+    const apply = button('应用到原项目','send',() => {
+      const id = state.runId, hash = patchRead.hash;
+      const note = patch.status === 'COMPLETED' ? '' : '\n此次任务未完成，请核对部分变更。';
+      confirmAction('应用到原项目？',patch.project+'\n'+patch.summary+note,'确认应用',() => mutate('apply',{id,hash}));
+    }); apply.id='apply'; actions.append(apply);
+  }
+  content.append(actions);
+  if (state.exported && !patchRead) queueMicrotask(loadPatch);
+  return content;
+}
+
+function renderView(force = false) {
+  if (!state) return;
+  const data = tab === 'chat' ? [state.messages,state.project,state.exported,state.patch] :
+    tab === 'patch' ? [state.exported,state.canReexport,state.patch,patchRead?.error,typeof patchRead?.text] : state.result;
+  if (!changed('view',[state.sessionId,state.runId,tab,data]) && !force) return;
+  const view = $('#view');
+  const atEnd = view.scrollHeight - view.scrollTop - view.clientHeight < 12;
+  const oldTop = view.scrollTop;
+  if (tab === 'chat') view.replaceChildren(chat());
+  else if (tab === 'patch') view.replaceChildren(patches());
+  else view.replaceChildren(el('h2','','执行结果'),el('pre','result-text',state.result || '当前提交还没有执行结果。'));
+  view.scrollTop = tab === 'chat' && (atEnd || followChat) ? view.scrollHeight : force ? 0 : oldTop;
+  if (tab === 'chat') followChat = false;
+  controls();
+}
+
+function renderHistory() {
+  if (!changed('history',[state.sessions,state.sessionId])) return;
+  const list = $('#sessions');
+  const nodes = document.createDocumentFragment();
+  for (const session of state.sessions) {
+    const choose = button(session.title,'session',() => mutate('open',{id:session.id},() => pane('center')));
+    choose.title = session.title;
+    choose.setAttribute('aria-current',state.sessionId === session.id);
+    nodes.append(choose);
+  }
+  list.replaceChildren(nodes);
+  $('#delete')?.remove();
+  if (state.sessionId) {
+    const remove = button('删除当前会话…','',() => {
+      const id = state.sessionId;
+      confirmAction('删除这个会话？','将从会话记录中移除「'+state.title+'」及其全部提交。','删除会话',() => mutate('delete',{id}));
+    });
+    remove.id = 'delete'; list.after(remove);
+  }
+}
+
+let traceRun = null;
+let timeline = null;
+let usagePanel = null;
+const traceRows = new Map();
+
+function traceDetail(step, isChild, hasChildren) {
+  const group = el('details',isChild ? 'tool trace-leaf' : 'step');
+  group.dataset.key = step.key;
+  const header = el('summary'), title = el('span'), status = el('small','status');
+  header.append(title,status); group.append(header);
+  // A model turn can contain a very long context. Keep tools directly accessible beneath it.
+  const disclosure = hasChildren ? el('details','tool') : group;
+  if (hasChildren) {
+    disclosure.append(el('summary','','模型上下文')); group.append(disclosure);
+  }
+  const text = el('pre','trace-text'); disclosure.append(text);
+  const row = {group,title,status,disclosure,text,loaded:false,generation:0};
+  const id = state.runId;
+  row.load = async () => {
+    if (!disclosure.open || row.loaded || state.runId !== id) return;
+    row.loaded = true;
+    const generation = ++row.generation;
+    text.textContent = '正在读取…';
+    try {
+      const result = await request('detail',{id,key:step.key});
+      if (row.generation === generation) text.textContent = result.text || '没有附加详情。';
+    } catch (error) {
+      if (row.generation === generation) { text.textContent = error.message || String(error); row.loaded = false; }
+    }
+  };
+  disclosure.addEventListener('toggle',row.load);
+  row.hasChildren = hasChildren;
+  return row;
+}
+
+function renderTrace() {
+  const body = $('#traceBody');
+  if (!changed('trace',[state.runId,state.steps,state.usage])) return;
+  const newRun = traceRun !== state.runId || !timeline;
+  if (newRun) {
+    traceRun = state.runId;
+    traceRows.clear();
+    timeline = el('div','timeline'); usagePanel = el('div','context');
+    const summary = el('p','run-meta'); summary.id = 'run-meta';
+    body.replaceChildren(summary,el('h3','','调用明细'),timeline,usagePanel);
+  }
+  if (!state.runId) {
+    body.replaceChildren(el('p','empty','提交任务后将在这里显示执行轨迹。'));
+    timeline = null; return;
+  }
+  const usage = state.usage || {};
+  $('#run-meta').textContent = (usage.turns ?? 0)+' 轮 · '+(usage.calls ?? 0)+' 次工具调用';
+  const parentIds = new Set(state.steps.map(s => s.parent).filter(Boolean));
+  const keys = new Set(state.steps.map(s => s.key));
+  const lastParent = state.steps.findLast(s => parentIds.has(s.key));
+  const firstDisplay = newRun || traceRows.size === 0;
+  for (const [key,row] of traceRows) {
+    if (!keys.has(key)) { row.group.remove(); traceRows.delete(key); }
+  }
+  for (const step of state.steps) {
+    const hasChildren = parentIds.has(step.key);
+    let row = traceRows.get(step.key);
+    if (!row || hasChildren !== row.hasChildren) {
+      const old = row;
+      row = traceDetail(step,!!step.parent,hasChildren);
+      traceRows.set(step.key,row);
+      if (old) old.group.replaceWith(row.group);
+      else (traceRows.get(step.parent)?.group || timeline).append(row.group);
+      row.group.open = old?.group.open ?? (firstDisplay && step === lastParent);
+    }
+    if (row.title.textContent !== step.title) row.title.textContent = step.title;
+    if (row.status.textContent !== step.status) {
+      row.status.textContent = step.status;
+      row.group.classList.toggle('failed', /失败|拒绝|超限|异常|未完成/.test(step.status));
+      row.loaded = false; row.load();
+    }
+  }
+  if (newRun || changed('usage',usage)) {
+    usagePanel.replaceChildren(el('h3','','上下文与预算'));
+    function setting(label,value) {
+      const row = el('div','setting'); row.append(el('span','',label),el('code','',value)); usagePanel.append(row);
+    }
+    if (usage.limit > 0) {
+      setting('累计 token',format.format(usage.accounted)+' / '+format.format(usage.limit));
+      const meter = el('meter'); meter.min = 0; meter.max = usage.limit; meter.value = usage.accounted;
+      meter.setAttribute('aria-label','累计预算使用量'); usagePanel.append(meter);
+    }
+    if (usage.maxTurns) setting('模型轮数',usage.turns+' / '+usage.maxTurns);
+    if (usage.maxCalls) setting('工具调用',usage.calls+' / '+usage.maxCalls);
+    if (usage.strategy) setting('当前策略设置',usage.strategy);
+  }
+}
+
+function render() {
+  $('#title').textContent = state.title || '新对话'; $('#title').title = state.title;
+  $('#folder').textContent = state.project?.split(/[\\/]/).filter(Boolean).pop() || state.project || '未选择项目';
+  $('#folder').title = state.project || '';
+  $('#traceStatus').textContent = state.status;
+  $('#status').textContent = state.busy ? state.status : '';
+  $('#count').textContent = state.patch ? state.patch.files.length : '';
+  $('#model-name').textContent = state.settings.model;
+  $('#mode-name').textContent = state.settings.mode;
+  message($('#notice'),state.notice);
+  document.querySelectorAll('button[data-tab]').forEach(b => b.setAttribute('aria-pressed',b.dataset.tab === tab));
+  if (changed('turns',state.turns)) {
+    $('#turn').replaceChildren(...state.turns.map((row,i)=>new Option('第 '+(state.turns.length-i)+' 次 · '+row.title,row.id)));
+  }
+  $('#turn-selector').hidden = state.turns.length < 2;
+  $('#turn').value = state.runId || '';
+  renderHistory(); renderView(); renderTrace(); controls();
+}
+
+function confirmAction(title,body,confirm,callback) {
+  confirmation = callback;
+  $('#confirmation-title').textContent = title; $('#confirmation-body').textContent = body; $('#confirm').textContent = confirm;
+  $('#approval').returnValue = 'cancel'; $('#approval').showModal();
+}
+
+const fields = {
+  model:'模型', effort:'思考强度', strategy:'上下文策略', mode:'写回审批',
+  total:'任务总预算（tokens）', input:'单轮输入上限', output:'单轮输出上限',
+  max_model_turns:'最多模型轮数', max_tool_calls:'最多工具调用次数'
+};
+function settings(focusMode = false) {
+  const nodes = document.createDocumentFragment();
+  for (const [name,label] of Object.entries(fields)) {
+    const row = el('label','',label);
+    const options = state.choices[name];
+    const field = el(options ? 'select' : 'input');
+    if (options) field.append(...options.map(v=>new Option(v,v)));
+    else { field.type='number'; field.min='1'; field.step='1'; field.required=true; }
+    field.name=name; field.value=state.settings[name]; row.append(field); nodes.append(row);
+  }
+  $('#fields').replaceChildren(nodes);
+  message($('#settings-error'),''); $('#settings').showModal();
+  if (focusMode) $('#fields [name=mode]').focus();
+}
+$('#settings-open').addEventListener('click',()=>settings());
+$('#mode-open').addEventListener('click',()=>settings(true));
+$('#settings-cancel').addEventListener('click',()=>$('#settings').close());
+$('#settings-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const submit = event.submitter;
+  if (submit.disabled) return;
+  const values = Object.fromEntries(new FormData(event.currentTarget));
+  for (const key of Object.keys(fields)) if (!state.choices[key]) values[key] = Number(values[key]);
+  submit.disabled=true;
+  try { await request('settings',values); await refresh(); $('#settings').close(); }
+  catch (error) { message($('#settings-error'),error.message || String(error)); }
+  finally { submit.disabled=false; }
+});
+$('#approval form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const callback = confirmation;
+  confirmation = null;
+  $('#approval').close();
+  if (event.submitter?.value === 'confirm' && callback) callback();
+});
+$('#approval').addEventListener('cancel',()=>{ confirmation = null; });
+document.querySelectorAll('button[data-tab]').forEach(b=>b.addEventListener('click',()=>selectTab(b.dataset.tab)));
+document.querySelectorAll('button[data-pane]').forEach(b=>b.addEventListener('click',()=>pane(b.dataset.pane)));
+$('#turn').addEventListener('change',event=>mutate('turn',{id:event.target.value}));
+$('#new').addEventListener('click',()=>mutate('new',{},()=>{selectTab('chat'); $('#message').focus();}));
+$('#project').addEventListener('click',()=>mutate('choose_project',{},()=>$('#message').focus()));
+$('#message').addEventListener('input',event=>{drafts.set(state?.sessionId ?? '',event.target.value); controls();});
+$('#message').addEventListener('keydown',event=>{
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+    event.preventDefault();
+    if (!$('#send').disabled) $('#form').requestSubmit();
+  }
+});
+$('#form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const text = $('#message').value.trim(), key = state?.sessionId ?? '';
+  if (!text || !state || state.busy || working) return;
+  await mutate('send',{text},()=>{
+    drafts.delete(key);
+    $('#message').value=''; selectTab('chat'); $('#message').focus();
+  });
+});
+
+async function connect() {
+  if (attached || !window.pywebview?.api) return;
+  attached = true;
+  let connectionError = '';
+  async function poll() {
+    try {
+      await refresh();
+      if (connectionError && $('#problem').textContent === connectionError) message($('#problem'),'');
+      connectionError = '';
+    } catch (error) {
+      connectionError = '读取桌面状态失败。'+(error.message || error);
+      message($('#problem'),connectionError);
+    }
+    window.setTimeout(poll,700);
+  }
+  poll();
+}
+window.addEventListener('pywebviewready',connect);
+controls();
+connect();
+window.setTimeout(()=>{
+  if (!attached) $('#view').replaceChildren(el('p','empty','未连接到桌面运行环境。请从 Coding Agent 桌面入口打开。'));
+},10000);

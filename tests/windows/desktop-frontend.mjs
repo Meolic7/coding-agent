@@ -1,0 +1,199 @@
+// Run with Node 22+ and installed Edge. Pass a directory to save both screenshots.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const pageURL = new URL('../../scripts/desktop_web/index.html', import.meta.url).href;
+const screenshotDirectory = process.argv[2];
+
+// Installed onto this test target before navigation, never shipped in the desktop application.
+function installFixture() {
+  const project = 'D:\\Projects\\ledger-tools';
+  const runId = 'local-render-test';
+  const title = '修复 CSV 空行导入';
+  const settings = {
+    model: 'Flash', effort: '高', strategy: '工具证据摘要', mode: '手动审批',
+    input: 200000, output: 100000, total: 1000000, max_model_turns: 60, max_tool_calls: 120,
+  };
+  const state = {
+    revision: 1, sessions: [{ id: 'session-1', title }], sessionId: 'session-1', runId,
+    title, project, busy: false, notice: '', status: '已完成', turns: [{ id: runId, title }],
+    messages: [
+      { role: 'user', text: '导入 CSV 时跳过空行，再补一个回归测试。其他记录的处理方式保持原样。' },
+      { role: 'assistant', text: '已过滤空白行，保留有效记录的原始顺序。**回归测试通过**。', status: '已完成' },
+    ],
+    steps: [
+      { key: 'm1', parent: '', title: '第 1 轮模型请求', status: '已结算' },
+      { key: 'r1', parent: 'm1', title: 'read_file', status: '成功' },
+      { key: 'm2', parent: '', title: '第 2 轮模型请求', status: '已结算' },
+      { key: 'e2', parent: 'm2', title: 'edit_file', status: '失败' },
+      { key: 'm3', parent: '', title: '第 3 轮模型请求', status: '已结算' },
+      { key: 'e3', parent: 'm3', title: 'edit_file', status: '成功' },
+    ],
+    usage: { turns: 3, calls: 3, accounted: 8412, limit: 1000000, maxTurns: 60, maxCalls: 120, strategy: 'evidence_summary' },
+    result: '6 项测试通过。', exported: true, canReexport: false,
+    patch: { summary: '修改 1 个文件', files: [{ path: 'ledger/importer.py', operation: 'update', size: 483 }], available: true, hash: 'test-hash', project, status: 'COMPLETED' },
+    settings, choices: { model: ['Flash'], effort: ['关闭', '高'], strategy: ['工具证据摘要'], mode: ['手动审批', '自动审批'] },
+  };
+  window.recordedActions = [];
+  window.pywebview = { api: {
+    async state(revision = -1) {
+      return revision === state.revision ? { revision, unchanged: true } : structuredClone(state);
+    },
+    async action(name, payload) {
+      window.recordedActions.push({ name, payload });
+      if (name === 'load_patch') return { ok: true, hash: 'test-hash', diff: '--- a/ledger/importer.py\n+++ b/ledger/importer.py\n+    if not row: continue\n' };
+      if (name === 'detail') return { ok: true, text: payload.key === 'e2' ? '替换片段不匹配。' : 'ledger/importer.py' };
+      if (name === 'apply') state.notice = '已写入 1 个文件。';
+      state.revision++;
+      return { ok: true };
+    },
+  } };
+  window.addEventListener('DOMContentLoaded', () => window.dispatchEvent(new Event('pywebviewready')));
+}
+
+async function eventually(check, label) {
+  const deadline = Date.now() + 12000;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await sleep(80);
+  }
+  throw new Error('Timed out waiting for ' + label);
+}
+
+async function connect(url) {
+  const ws = new WebSocket(url);
+  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+  const pending = new Map();
+  let id = 0;
+  ws.onmessage = ({ data }) => {
+    const message = JSON.parse(data);
+    if (pending.has(message.id)) {
+      pending.get(message.id)(message);
+      pending.delete(message.id);
+    }
+  };
+  return async function send(method, params = {}) {
+    const requestId = ++id;
+    let timeout;
+    try {
+      const reply = new Promise((resolve, reject) => {
+        pending.set(requestId, resolve);
+        timeout = setTimeout(() => reject(Error('Timed out: ' + method)), 12000);
+      });
+      ws.send(JSON.stringify({ id: requestId, method, params }));
+      const { result, error } = await reply;
+      if (error) throw Error(error.message);
+      return result;
+    } finally {
+      clearTimeout(timeout);
+      pending.delete(requestId);
+    }
+  };
+}
+
+// Walk painted ancestors, since individual text nodes normally have transparent backgrounds.
+function contrastOf(element) {
+  function luminance(rgb) {
+    const [r, g, b] = rgb.match(/[\d.]+/g).slice(0, 3).map(channel => {
+      const value = Number(channel) / 255;
+      return value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
+    });
+    return .2126 * r + .7152 * g + .0722 * b;
+  }
+  let painted = element;
+  while (painted && getComputedStyle(painted).backgroundColor === 'rgba(0, 0, 0, 0)') painted = painted.parentElement;
+  if (!painted) throw Error('No painted backdrop for ' + element.textContent);
+  const foreground = luminance(getComputedStyle(element).color);
+  const background = luminance(getComputedStyle(painted).backgroundColor);
+  return { ratio: (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05), background };
+}
+
+const executable = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.LOCALAPPDATA]
+  .filter(Boolean).map(dir => path.join(dir, 'Microsoft/Edge/Application/msedge.exe')).find(existsSync);
+assert.ok(executable, 'Microsoft Edge is required');
+const profile = await mkdtemp(path.join(os.tmpdir(), 'coding-agent-render-'));
+let browser;
+try {
+  spawn(executable, ['--headless=new', '--no-first-run', '--disable-background-networking', '--disable-extensions',
+    '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { windowsHide: true, stdio: 'ignore' }).unref();
+  const activePort = path.join(profile, 'DevToolsActivePort');
+  await eventually(() => existsSync(activePort), 'Edge');
+  const [port, browserPath] = (await readFile(activePort, 'utf8')).trim().split(/\s+/);
+  const host = '127.0.0.1:' + port;
+  browser = await connect('ws://' + host + browserPath);
+  const pages = await (await fetch('http://' + host + '/json/list')).json();
+  const send = await connect(pages.find(p => p.type === 'page').webSocketDebuggerUrl);
+  async function evaluate(expression) {
+    const { result, exceptionDetails } = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (exceptionDetails) throw Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    return result.value;
+  }
+  const visible = selector => evaluate(`!!document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect().height`);
+  const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const resize = (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  await resize(1440, 900);
+  await send('Page.enable');
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + installFixture + ')()' });
+  await send('Page.navigate', { url: pageURL });
+  try {
+    await eventually(() => evaluate("document.querySelector('#view')?.textContent.includes('已过滤空白行')"), 'live transcript');
+  } catch (error) {
+    console.error(await evaluate("({bridge:!!window.pywebview, location:location.href, problem:document.querySelector('#problem')?.textContent, view:document.querySelector('#view')?.textContent})"));
+    throw error;
+  }
+  assert.ok(await evaluate("[...document.querySelectorAll('.answer strong')].some(el => el.textContent==='回归测试通过')"), 'assistant markdown renders as styled text');
+  await click('#traceBody [data-key="m2"]>summary');
+  await click('#traceBody [data-key="e2"]>summary');
+  await eventually(() => evaluate("document.querySelector('[data-key=e2] pre').textContent.includes('替换片段不匹配')"), 'failed tool details');
+  assert.ok(await evaluate("[...document.styleSheets].some(sheet => sheet.href?.endsWith('/console.css')) && getComputedStyle(document.querySelector('.app-frame')).display==='grid'"), 'Swiss console stylesheet is loaded');
+  for (const scheme of ['dark', 'light']) {
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await evaluate('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))');
+    const values = await evaluate(`[...document.querySelectorAll('.inspector summary,.inspector summary span,.inspector summary small')].filter(el => el.getBoundingClientRect().height && el.checkVisibility()).map(${contrastOf})`);
+    assert.ok(values.length >= 2, 'trace rows are visible');
+    for (const { ratio, background } of values) {
+      assert.ok(ratio >= 4.5, `${scheme} trace contrast ${ratio.toFixed(2)}`);
+      assert.equal(background < .5, scheme === 'dark', scheme + ' trace backdrop');
+    }
+    if (screenshotDirectory) {
+      const { data } = await send('Page.captureScreenshot', { format: 'png' });
+      await writeFile(path.join(screenshotDirectory, 'desktop-web-' + scheme + '.png'), Buffer.from(data, 'base64'));
+    }
+    console.log(scheme, 'trace contrast', Math.min(...values.map(v => v.ratio)).toFixed(2));
+  }
+  await click('[data-tab="patch"]');
+  await eventually(() => evaluate("document.querySelector('#view').textContent.includes('if not row')"), 'patch contents');
+  await click('#apply');
+  await eventually(() => visible('#approval[open]'), 'approval dialog');
+  await click('#approval button[value="cancel"]');
+  await eventually(() => evaluate("!document.querySelector('#approval').open"), 'cancelled writeback');
+  assert.ok(await evaluate("!recordedActions.some(a => a.name==='apply')"), 'cancel sends no writeback');
+  await click('#apply');
+  await eventually(() => visible('#approval[open]'), 'second approval dialog');
+  await click('#confirm');
+  try {
+    await eventually(() => evaluate("recordedActions.some(a => a.name==='apply' && a.payload.id==='local-render-test' && a.payload.hash==='test-hash')"), 'approved patch on the bridge');
+  } catch (error) {
+    console.error(await evaluate("({actions:recordedActions, modal:document.querySelector('#approval').returnValue, problem:document.querySelector('#problem')?.textContent})"));
+    throw error;
+  }
+  await resize(375, 812);
+  await click('button[data-pane="trace"]');
+  assert.ok(await visible('.inspector'), 'narrow-screen trace');
+  assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth'), 'no horizontal overflow');
+  await click('button[data-pane="center"]');
+  await click('[data-tab="chat"]');
+  assert.ok(await visible('#message'), 'return to conversation');
+  console.log('Approval and navigation passed.');
+} finally {
+  if (browser) {
+    await browser('Browser.close');
+    assert.equal(path.dirname(path.resolve(profile)), path.resolve(os.tmpdir()));
+    await rm(profile, { recursive: true, force: true, maxRetries: 12, retryDelay: 150 });
+  }
+}
