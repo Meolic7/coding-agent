@@ -1,6 +1,7 @@
 """Chinese Windows workbench for DeepSeek runs and their local execution history."""
 
 import asyncio
+import ctypes
 import json
 import os
 import queue
@@ -14,8 +15,10 @@ import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+from tkinter import font as tkfont
 from tkinter.scrolledtext import ScrolledText
 
 from platformdirs import user_data_path
@@ -30,9 +33,50 @@ from coding_harness.state.sqlite import SQLiteStore
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE = user_data_path("coding-harness")
-FONT = ("Microsoft YaHei UI", 10)
-MONO = ("Consolas", 10)
-INK, MUTED, ACCENT, BG = "#162d39", "#49616b", "#086c61", "#ecf2f2"
+FONT, MONO = "ConsoleBody", "ConsoleCode"
+
+
+def enable_native_dpi():
+    """Choose per-monitor rendering before Tk creates a window or measures a font."""
+    if sys.platform == "win32":
+        user32 = ctypes.windll.user32
+        try:
+            if not user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+                # A launcher or manifest may have set a different process default.
+                user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+        except AttributeError:
+            try:
+                ctypes.windll.shcore.SetProcessDpiAwareness(2)
+            except (AttributeError, OSError):
+                user32.SetProcessDPIAware()
+
+
+def window_dpi(root):
+    if sys.platform == "win32":
+        try:
+            dpi = ctypes.windll.user32.GetDpiForWindow(ctypes.c_void_p(root.winfo_id()))
+            if dpi:
+                return dpi
+        except AttributeError:
+            pass
+    return round(root.winfo_fpixels("1i"))
+
+
+def dark_appearance():
+    if sys.platform == "win32":
+        import winreg
+
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            ) as key:
+                return winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
+        except OSError:
+            pass
+    return False
+
+
 LABELS = {
     "CREATED": "已创建",
     "RUNNING": "执行中",
@@ -297,14 +341,17 @@ def run_desktop_task(project, task, budget, announce, mode, model_options=None):
 
 
 def read_box(parent, font=FONT):
+    style = ttk.Style(parent)
     box = ScrolledText(
         parent,
+        width=1,
+        height=1,
         wrap="word",
         font=font,
         padx=12,
         pady=10,
-        bg="white",
-        fg=INK,
+        bg=style.lookup("TFrame", "background"),
+        fg=style.lookup("TLabel", "foreground"),
         relief="flat",
         borderwidth=0,
         state="disabled",
@@ -365,19 +412,36 @@ class Desktop:
         self.drafts = {}
         self.refresh_history = True
         self.final_read = False
-        root.title("Coding Agent · DeepSeek")
-        root.geometry(
-            f"{min(1180, root.winfo_screenwidth() - 50)}x{min(760, root.winfo_screenheight() - 95)}"
+        root.title("Coding Agent · 轨迹控制台")
+        self.dpi = window_dpi(root)
+        self.dark = dark_appearance()
+        self.ink, self.paper, self.rail, self.muted, self.line, self.active = (
+            ("#edf0ed", "#151617", "#191b1c", "#b2b8b4", "#383d3b", "#303433")
+            if self.dark
+            else ("#181a19", "#ffffff", "#f7f7f6", "#545955", "#d9dbd9", "#ebedeb")
         )
-        root.minsize(800, 520)
-        root.configure(bg=BG)
+        self.success = "#9cdbaf" if self.dark else "#216144"
+        self.error = "#ffb59f" if self.dark else "#90361e"
+        self.fonts = {
+            name: tkfont.Font(root=root, name=name, family=family, weight=weight)
+            for name, family, weight in (
+                (FONT, "Microsoft YaHei UI", "normal"),
+                (MONO, "Consolas", "normal"),
+                ("ConsoleHeading", "Microsoft YaHei UI", "bold"),
+                ("ConsoleSpeaker", "Microsoft YaHei UI", "bold"),
+                ("ConsoleBrand", "Segoe UI", "bold"),
+            )
+        }
+        self.scale_fonts()
         self.style()
+        root.configure(bg=self.line)
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        root.geometry(f"{min(self.px(1360), sw - 32)}x{min(self.px(820), sh - 80)}")
+        root.minsize(min(self.px(500), sw - 32), min(self.px(470), sh - 80))
 
-        banner = tk.Frame(root, bg=INK, padx=22, pady=12)
-        banner.pack(fill="x")
-        tk.Label(
-            banner, text="Coding Agent", font=("Segoe UI Semibold", 21), fg="white", bg=INK
-        ).pack(side="left")
+        banner = ttk.Frame(root, padding=(14, 6))
+        banner.pack(fill="x", pady=(0, 1))
+        ttk.Label(banner, text="›_  Coding Agent", font="ConsoleBrand").pack(side="left")
         with (ROOT / "model.deepseek.toml").open("rb") as stream:
             self.config = tomllib.load(stream)
         profile = self.config["model"]
@@ -420,33 +484,46 @@ class Desktop:
         )
         strategy = self.config.get("context", {}).get("strategy", "evidence_summary")
         self.strategy_name = next(name for name, value in STRATEGIES.items() if value == strategy)
-        self.model_button = ttk.Button(banner, command=self.model_settings)
-        self.update_model_label()
-        self.model_button.pack(side="left", padx=16)
         self.status = tk.StringVar(value="就绪")
-        tk.Label(banner, textvariable=self.status, font=FONT, fg="white", bg=INK).pack(side="right")
-        body = ttk.Frame(root, style="Page.TFrame", padding=12)
+        ttk.Label(banner, textvariable=self.status, style="Muted.TLabel").pack(side="right")
+        self.path = tk.StringVar()
+        self.browse = ttk.Button(banner, text="选择项目…", command=self.choose_folder)
+        self.browse.pack(side="left", padx=(16, 6))
+        self.path_box = ttk.Entry(banner, textvariable=self.path, state="readonly", width=1)
+        self.path_box.pack(side="left", fill="x", expand=True, padx=(0, 12))
+        self.navigation = ttk.Frame(root)
+        self.section = tk.StringVar(value="工作区")
+        for name in ("会话", "工作区", "执行轨迹"):
+            ttk.Radiobutton(
+                self.navigation,
+                text=name,
+                value=name,
+                variable=self.section,
+                command=self.arrange,
+                style="Toolbutton",
+            ).pack(side="left", padx=3)
+        self.body = body = tk.Frame(root, bg=self.line)
         body.pack(fill="both", expand=True)
         body.rowconfigure(0, weight=1)
-        body.columnconfigure(1, weight=1)
-        left = ttk.Frame(body, padding=15, width=270)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
-        left.grid_propagate(False)
+        self.sidebar = left = ttk.Frame(body, padding=12, style="Rail.TFrame")
         left.columnconfigure(0, weight=1)
         left.rowconfigure(1, weight=1)
-        right = ttk.Frame(body, padding=12)
-        right.grid(row=0, column=1, sticky="nsew")
+        self.workspace = right = ttk.Frame(body, padding=12)
         right.columnconfigure(0, weight=1)
         right.rowconfigure(4, weight=1)
-
-        sidebar = ttk.Frame(left)
+        self.inspector = inspector = ttk.Frame(body, padding=12)
+        inspector.columnconfigure(0, weight=1)
+        inspector.rowconfigure(2, weight=1)
+        sidebar = ttk.Frame(left, style="Rail.TFrame")
         sidebar.grid(row=0, sticky="ew", pady=(0, 8))
-        heading(sidebar, "会话").pack(side="left")
+        heading(sidebar, "会话记录").pack(side="left")
         self.new_button = ttk.Button(sidebar, text="＋ 新对话", command=self.new_chat)
         self.new_button.pack(side="right")
         listing = ttk.Frame(left)
         listing.grid(row=1, sticky="nsew")
-        self.history = ttk.Treeview(listing, show="tree", selectmode="browse")
+        self.history = ttk.Treeview(
+            listing, show="tree", selectmode="browse", style="Rail.Treeview"
+        )
         self.history.column("#0", width=160, minwidth=60)
         scroll = ttk.Scrollbar(listing, command=self.history.yview)
         self.history.configure(yscrollcommand=scroll.set)
@@ -469,22 +546,18 @@ class Desktop:
         ttk.Label(left, textvariable=self.mode_help, wraplength=220, style="Muted.TLabel").grid(
             row=7, sticky="w", pady=(4, 0)
         )
+        self.model_button = ttk.Button(left, command=self.model_settings)
+        self.update_model_label()
+        self.model_button.grid(row=8, sticky="ew", pady=(8, 0))
         top = ttk.Frame(right)
         top.grid(row=0, sticky="ew")
         self.chat_title = tk.StringVar(value="新对话")
-        ttk.Label(top, textvariable=self.chat_title, style="Heading.TLabel", width=20).pack(
+        ttk.Label(top, textvariable=self.chat_title, style="Heading.TLabel", width=1).pack(
             side="left", fill="x", expand=True
         )
-        self.turn_picker = ttk.Combobox(top, state="readonly", width=22)
+        self.turn_picker = ttk.Combobox(top, state="readonly", width=15)
         self.turn_picker.pack(side="right")
         self.turn_picker.bind("<<ComboboxSelected>>", self.inspect_turn)
-        project_bar = ttk.Frame(right)
-        project_bar.grid(row=1, sticky="ew", pady=5)
-        self.path = tk.StringVar()
-        self.browse = ttk.Button(project_bar, text="选择项目…", command=self.choose_folder)
-        self.browse.pack(side="left")
-        self.path_box = ttk.Entry(project_bar, textvariable=self.path, state="readonly")
-        self.path_box.pack(side="left", fill="x", expand=True, padx=(6, 0))
         self.hint = tk.StringVar()
         composer = ttk.Frame(right)
         composer.grid(row=5, sticky="ew", pady=(8, 0))
@@ -495,6 +568,9 @@ class Desktop:
             width=25,
             font=FONT,
             wrap="word",
+            bg=self.paper,
+            fg=self.ink,
+            insertbackground=self.ink,
             undo=True,
             padx=8,
             pady=6,
@@ -512,24 +588,31 @@ class Desktop:
             row=1, sticky="w"
         )
         self.meter_text = tk.StringVar(value="选择项目后即可发送第一条消息")
-        ttk.Label(right, textvariable=self.meter_text, style="Muted.TLabel").grid(row=2, sticky="w")
-        self.meter = ttk.Progressbar(right, maximum=100)
-        self.meter.grid(row=3, sticky="ew", pady=(5, 12))
+        heading(inspector, "执行轨迹").grid(row=0, sticky="w")
+        self.usage = ttk.Label(inspector, textvariable=self.meter_text, style="Muted.TLabel")
+        self.usage.grid(row=1, sticky="ew", pady=6)
+        inspector.bind("<Configure>", self.fit_usage)
+        self.meter = ttk.Progressbar(inspector, maximum=100)
+        self.meter.grid(row=3, sticky="ew", pady=(6, 0))
         self.tabs = ttk.Notebook(right)
-        self.tabs.grid(row=4, sticky="nsew")
-        self.chat_box = self.text_tab("聊天")
-        trace_tab = ttk.Frame(self.tabs)
-        self.tabs.add(trace_tab, text="执行轨迹")
-        pane = ttk.Panedwindow(trace_tab, orient="horizontal")
-        pane.pack(fill="both", expand=True, pady=7)
-        outline = ttk.Frame(pane, width=270)
+        self.tabs.grid(row=4, sticky="nsew", pady=(8, 0))
+        self.chat_box = self.text_tab("对话")
+        self.chat_box.tag_configure("speaker", font="ConsoleSpeaker", spacing1=8)
+        self.review_link = ttk.Button(
+            self.chat_box.frame.master,
+            text="查看补丁 →",
+            command=lambda: self.tabs.select(self.patch_tab),
+        )
+        pane = ttk.Panedwindow(inspector, orient="vertical")
+        pane.grid(row=2, sticky="nsew")
+        outline = ttk.Frame(pane)
         self.tree = ttk.Treeview(
             outline, columns=("status",), selectmode="browse", show="tree headings"
         )
         self.tree.heading("#0", text="模型轮次 / 工具")
         self.tree.heading("status", text="状态")
         self.tree.column("#0", width=148, minwidth=75)
-        self.tree.column("status", width=84, minwidth=54, anchor="center")
+        self.tree.column("status", width=self.px(82), minwidth=48, anchor="center", stretch=False)
         bar = ttk.Scrollbar(outline, command=self.tree.yview)
         self.tree.configure(yscrollcommand=bar.set)
         bar.pack(side="right", fill="y")
@@ -538,18 +621,11 @@ class Desktop:
         detail = ttk.Frame(pane)
         self.detail = read_box(detail)
         self.detail.pack(fill="both", expand=True)
-        pane.add(detail, weight=3)
-        pane.bind(
-            "<Map>",
-            lambda _: pane.after_idle(
-                lambda: pane.sashpos(0, min(266, max(170, pane.winfo_width() // 3)))
-            ),
-        )
-        self.tree.tag_configure("tool", foreground=ACCENT)
-        self.tree.tag_configure("error", foreground="#a14321")
+        pane.add(detail, weight=1)
+        self.tree.tag_configure("tool", foreground=self.ink)
+        self.tree.tag_configure("error", foreground=self.error)
         self.tree.bind("<<TreeviewSelect>>", self.select_step)
-        self.result_box = self.text_tab("执行结果")
-        patch_tab = ttk.Frame(self.tabs)
+        self.patch_tab = patch_tab = ttk.Frame(self.tabs)
         self.tabs.add(patch_tab, text="变更补丁")
         actions = ttk.Frame(patch_tab, padding=(4, 7))
         actions.pack(fill="x")
@@ -562,7 +638,7 @@ class Desktop:
         )
         self.apply_button.pack(side="right")
         self.reexport_button = ttk.Button(
-            actions, text="从保留的工作区重新导出", command=self.reexport, state="disabled"
+            actions, text="重新导出补丁", command=self.reexport, state="disabled"
         )
         self.reexport_button.pack(side="right", padx=4)
         self.apply_status = tk.StringVar()
@@ -570,37 +646,144 @@ class Desktop:
             actions, textvariable=self.apply_status, style="Muted.TLabel", wraplength=300
         ).pack(side="left", fill="x", expand=True)
         self.patch_box = read_box(patch_tab, MONO)
+        self.patch_box.tag_configure("added", foreground=self.success)
+        self.patch_box.tag_configure("removed", foreground=self.error)
         self.patch_box.pack(fill="both", expand=True)
+        self.result_box = self.text_tab("执行结果")
         self.tabs.select(0)
         self.chat_key = None
         self.tabs.bind("<<NotebookTabChanged>>", self.want_patch)
+        self.compact = None
+        self.arrange()
+        root.bind("<Configure>", self.resize)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.timer = root.after(60, self.tick)
+
+    def px(self, logical):
+        return round(logical * self.dpi / 96)
+
+    def scale_fonts(self):
+        self.root.tk.call("tk", "scaling", self.dpi / 72)
+        for name, points in (
+            (FONT, 11),
+            (MONO, 11),
+            ("ConsoleSpeaker", 11),
+            ("ConsoleHeading", 14),
+            ("ConsoleBrand", 14),
+        ):
+            self.fonts[name].configure(size=-round(points * self.dpi / 72))
+        ttk.Style(self.root).configure(
+            "Treeview", rowheight=self.fonts[FONT].metrics("linespace") + self.px(8)
+        )
+
+    def resize(self, event):
+        if event.widget is not self.root:
+            return
+        dpi = window_dpi(self.root)
+        changed = dpi != self.dpi
+        if changed:
+            self.dpi = dpi
+            self.scale_fonts()
+            self.tree.column("status", width=self.px(82))
+            self.root.minsize(
+                min(self.px(500), self.root.winfo_screenwidth() - 32),
+                min(self.px(470), self.root.winfo_screenheight() - 80),
+            )
+        compact = event.width < self.px(1010)
+        if changed or compact != self.compact:
+            self.arrange(compact=compact)
+
+    def arrange(self, *, compact=None):
+        if compact is not None:
+            self.compact = compact
+        panels = (self.sidebar, self.workspace, self.inspector)
+        for column, panel in enumerate(panels):
+            panel.grid_remove()
+            self.body.columnconfigure(column, minsize=0, weight=0)
+        if self.compact:
+            self.navigation.pack(before=self.body, fill="x")
+            self.body.columnconfigure(0, weight=1)
+            panel = dict(zip(("会话", "工作区", "执行轨迹"), panels, strict=True))[
+                self.section.get()
+            ]
+            panel.grid(row=0, column=0, sticky="nsew")
+        else:
+            self.navigation.pack_forget()
+            for column, (panel, width, weight) in enumerate(
+                zip(panels, (198, 420, 300), (0, 3, 1), strict=True)
+            ):
+                self.body.columnconfigure(column, minsize=self.px(width), weight=weight)
+                panel.grid(row=0, column=column, sticky="nsew", padx=(0, int(column < 2)))
+
+    def fit_usage(self, event):
+        self.usage.configure(wraplength=max(self.px(150), event.width - 30))
+
+    def go_to(self, section):
+        self.section.set(section)
+        if self.compact:
+            self.arrange()
 
     def style(self):
         s = ttk.Style(self.root)
         s.theme_use("clam")
-        s.configure(".", font=FONT, foreground=INK, background="white")
-        s.configure("Page.TFrame", background=BG)
-        s.configure("Heading.TLabel", font=("Microsoft YaHei UI", 14, "bold"))
-        s.configure("Muted.TLabel", foreground=MUTED)
-        s.configure("TButton", padding=(9, 5), background="#e6efed", borderwidth=0)
-        s.map("TButton", background=[("active", "#d4e7e4")])
-        s.configure("Go.TButton", background=ACCENT, foreground="white", padding=8)
-        s.map("Go.TButton", background=[("disabled", "#798d90"), ("active", "#07594f")])
+        s.configure(
+            ".",
+            font=FONT,
+            foreground=self.ink,
+            background=self.paper,
+            fieldbackground=self.paper,
+            bordercolor=self.line,
+            lightcolor=self.paper,
+            darkcolor=self.line,
+            arrowcolor=self.ink,
+        )
+        s.configure("Rail.TFrame", background=self.rail)
+        s.configure("Rail.Treeview", background=self.rail, fieldbackground=self.rail)
+        s.map("Toolbutton", background=[("selected", self.active), ("active", self.rail)])
+        s.configure("Heading.TLabel", font="ConsoleHeading")
+        s.configure("Muted.TLabel", foreground=self.muted)
+        s.configure("TButton", padding=(8, 4), background=self.rail, borderwidth=1)
+        s.map(
+            "TButton", background=[("active", self.active)], foreground=[("disabled", self.muted)]
+        )
+        s.configure("Go.TButton", background=self.ink, foreground=self.paper)
+        s.map(
+            "Go.TButton",
+            background=[("disabled", self.active), ("active", self.muted)],
+            foreground=[("disabled", self.muted), ("!disabled", self.paper)],
+        )
         s.configure("TNotebook", borderwidth=0)
-        s.configure("TNotebook.Tab", padding=(12, 6), background="#eaf0f0")
+        s.configure("TNotebook.Tab", padding=(10, 5), background=self.rail)
         s.map(
             "TNotebook.Tab",
-            background=[("selected", "#ccede6")],
-            foreground=[("selected", "#104e46")],
+            background=[("selected", self.active)],
+            foreground=[("selected", self.ink)],
         )
-        s.configure("Treeview", rowheight=27, borderwidth=0, fieldbackground="white")
-        s.configure("Treeview.Heading", font=("Microsoft YaHei UI", 9), background="#eef4f3")
-        s.map("Treeview", background=[("selected", "#d7ece8")], foreground=[("selected", INK)])
         s.configure(
-            "Horizontal.TProgressbar", background=ACCENT, troughcolor="#e5eeed", thickness=6
+            "Treeview",
+            rowheight=self.fonts[FONT].metrics("linespace") + self.px(8),
+            borderwidth=0,
+            fieldbackground=self.paper,
         )
+        s.configure("Treeview.Heading", font=FONT, background=self.rail)
+        s.map(
+            "Treeview", background=[("selected", self.active)], foreground=[("selected", self.ink)]
+        )
+        s.map(
+            "TCombobox",
+            fieldbackground=[("readonly", self.rail)],
+            foreground=[("readonly", self.ink)],
+        )
+        s.map("TEntry", fieldbackground=[("readonly", self.rail)])
+        s.configure(
+            "Horizontal.TProgressbar",
+            background=self.ink,
+            troughcolor=self.active,
+            thickness=self.px(4),
+        )
+        self.root.option_add("*TCombobox*Listbox.font", FONT)
+        self.root.option_add("*TCombobox*Listbox.background", self.paper)
+        self.root.option_add("*TCombobox*Listbox.foreground", self.ink)
 
     def text_tab(self, title, font=FONT):
         frame = ttk.Frame(self.tabs)
@@ -610,9 +793,7 @@ class Desktop:
         return box
 
     def update_model_label(self):
-        self.model_button.configure(
-            text=f"模型设置　·　{self.model_name}　·　思考{self.effort_name}"
-        )
+        self.model_button.configure(text=f"模型设置 · {self.model_name} · {self.effort_name}")
 
     def save_limits(self, limits):
         if limits != self.saved_limits:
@@ -777,6 +958,7 @@ class Desktop:
             self.hint.set("")
         self.browse.state(["disabled"])
         self.delete_button.state(["disabled" if self.job or self.apply_job else "!disabled"])
+        self.go_to("工作区")
         self.task.focus_set()
 
     def inspect_turn(self, _event=None):
@@ -785,7 +967,7 @@ class Desktop:
         index = self.turn_picker.current()
         if index >= 0:
             self.activate(self.sessions[self.sid][index][0])
-            self.tabs.select(1)
+            self.go_to("执行轨迹")
 
     def new_chat(self):
         if self.job or self.apply_job:
@@ -807,6 +989,7 @@ class Desktop:
         self.hint.set("")
         self.browse.state(["!disabled"])
         self.delete_button.state(["disabled"])
+        self.go_to("工作区")
         self.task.focus_set()
 
     def delete_chat(self):
@@ -846,6 +1029,8 @@ class Desktop:
         self.reexport_button.state(["disabled"])
         self.apply_status.set(self.writeback_notices.get(rid, "").partition("\n")[0])
         self.trace = self.patch_rid = self.detail_value = None
+        self.review_link.pack_forget()
+        self.review_link.configure(text="查看补丁 →")
         self.tree.delete(*self.tree.get_children())
         show(self.detail, "选择一轮模型请求查看上下文，选择工具查看参数与结果。")
         show(self.result_box, "")
@@ -981,14 +1166,17 @@ class Desktop:
         if key != self.chat_key:
             with closing(SQLiteStore.read_only(STATE / "state.sqlite3")) as store:
                 turns = conversation_turns(store, store.read_run(self.head) if self.head else run)
-            show(
-                self.chat_box,
-                "\n\n".join(
-                    f"你\n{t.task_text}\n\n助手 · {LABELS.get(t.status, t.status)}\n"
-                    f"{t.final_output or (t.error.message if t.error else '…')}"
-                    for t in turns
-                ),
-            )
+            self.chat_box.configure(state="normal")
+            self.chat_box.delete("1.0", "end")
+            for turn in turns:
+                self.chat_box.insert("end", "你\n", "speaker")
+                self.chat_box.insert("end", turn.task_text + "\n\n")
+                self.chat_box.insert(
+                    "end", f"Coding Agent · {LABELS.get(turn.status, turn.status)}\n", "speaker"
+                )
+                answer = turn.final_output or (turn.error.message if turn.error else "…")
+                self.chat_box.insert("end", answer + "\n\n")
+            self.chat_box.configure(state="disabled")
             self.chat_box.see("end")
             self.chat_key = key
         self.status.set(LABELS.get(run.status, run.status))
@@ -1010,13 +1198,16 @@ class Desktop:
                 self.tree.item(s.key, **opts)
             else:
                 self.tree.insert(s.parent, "end", iid=s.key, open=True, **opts)
-        if not self.tree.selection():
+        if trace.steps and not self.tree.selection():
             key = trace.steps[-1].key
             self.tree.selection_set(key)
             self.tree.see(key)
         self.select_step()
         self.render_result()
-        if not trace.exported:
+        if trace.exported:
+            self.review_link.pack(anchor="w", padx=6, pady=4)
+        else:
+            self.review_link.pack_forget()
             show(self.patch_box, "尚无已导出的变更。")
         self.update_apply_button()
         self.want_patch()
@@ -1058,7 +1249,7 @@ class Desktop:
         if (
             self.trace
             and self.trace.exported
-            and (self.tabs.index("current") == 3 or self.trace.run.error)
+            and (self.tabs.select() == str(self.patch_tab) or self.trace.run.error)
             and self.patch_rid != self.rid
             and self.patch_job is None
         ):
@@ -1168,7 +1359,19 @@ class Desktop:
     def render_patch(self):
         if self.patch:
             notice = self.writeback_notices.get(self.rid, "")
-            show(self.patch_box, (notice + "\n\n" if notice else "") + self.patch.preview())
+            preview = (notice + "\n\n" if notice else "") + self.patch.preview()
+            show(self.patch_box, preview)
+            self.review_link.configure(text=f"{self.patch.summary()}　·　查看补丁 →")
+            if self.patch.diff:
+                first = preview[: -len(self.patch.diff)].count("\n") + 1
+                for prefix, lines in groupby(
+                    self.patch.diff.splitlines(), key=lambda line: line[:1]
+                ):
+                    end = first + sum(1 for _ in lines)
+                    if prefix in {"+", "-"}:
+                        tag = "added" if prefix == "+" else "removed"
+                        self.patch_box.tag_add(tag, f"{first}.0", f"{end}.0")
+                    first = end
 
     def close(self):
         if self.job or self.apply_job:
@@ -1180,6 +1383,7 @@ class Desktop:
 
 
 if __name__ == "__main__":
+    enable_native_dpi()
     window = tk.Tk()
     Desktop(window)
     window.mainloop()

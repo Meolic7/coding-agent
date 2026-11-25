@@ -77,6 +77,7 @@ def source(tmp_path, *, original=None, proposed=None, mode=False, status=RunStat
         "workspace.exported",
         {
             "complete": changes.complete,
+            "reasons": changes.reasons,
             "changeset_hash": changes.changeset_hash,
         },
     )
