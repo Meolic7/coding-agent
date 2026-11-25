@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="page-type" content="software"><meta name="site-kind" content="software">
-  <meta name="theme-color" content="#141a1c">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#151617">
   <meta name="description" content="Coding Agent 桌面轨迹控制台交互设计稿。查看工具调用、测试输出与待写回补丁。">
   <meta property="og:title" content="Coding Agent · 轨迹控制台"><meta property="og:description" content="会话、补丁与执行轨迹的桌面工作区。">
   <title>轨迹控制台 · Coding Agent 设计预览</title>
@@ -12,18 +13,17 @@
 <body>
 <a class="skip" href="#conversation">跳到对话</a>
 <header class="bar"><div class="brand"><b class="mark" aria-hidden="true">›_</b> Coding Agent</div>
-  <div class="crumb"><span>工作区</span><i>/</i><b>ledger-tools</b></div><span class="preview">设计预览</span>
+  <div class="crumb"><i aria-hidden="true">/</i><b>ledger-tools</b></div><span class="preview">设计预览</span>
 </header>
 <nav class="mobile" aria-label="工作区视图"><button data-pane="side">会话</button><button data-pane="center" aria-pressed="true">工作区</button><button data-pane="trace">执行轨迹</button></nav>
 <main class="app-frame" data-enter data-pane="center">
   <aside class="sidebar">
-    <div class="project"><span class="project-icon" aria-hidden="true">./</span><div><strong>ledger-tools</strong><small>当前项目</small></div></div>
     <button class="new" id="new"><span aria-hidden="true">＋</span> 新对话</button>
     <h2 class="section-label">会话记录</h2><div id="sessions"></div>
     <div class="side-bottom"><h2 class="section-label">工作区设置</h2><div class="setting"><span>模型</span><strong>DeepSeek</strong></div><div class="setting"><span>写回审批</span><strong>手动确认</strong></div></div>
   </aside>
   <section class="center" id="conversation" tabindex="-1">
-    <header class="title"><div class="eyebrow"><span class="tinyline"></span>当前会话</div><h1 id="title">修复 CSV 空行导入</h1>
+    <header class="title"><h1 id="title">修复 CSV 空行导入</h1>
       <nav class="tabs" aria-label="会话内容"><button data-tab="chat" aria-pressed="true">对话</button><button data-tab="patch">变更补丁 <span id="count">2</span></button><button data-tab="result">执行结果</button></nav>
     </header>
     <div class="scroll" id="view" aria-live="polite"></div>
@@ -33,7 +33,7 @@
     <div id="traceBody"></div>
   </aside>
 </main>
-<dialog id="approval"><h2>确认写回这 2 个文件？</h2><p>目标项目 <code>ledger-tools</code></p><p>此操作仅演示审批流程。</p><form method="dialog"><button value="cancel">取消</button><button value="apply" class="send">确认应用</button></form></dialog>
+<dialog id="approval" aria-labelledby="approval-title"><h2 id="approval-title">确认写回这 2 个文件？</h2><p>目标项目 <code>ledger-tools</code></p><p>此操作仅演示审批流程。</p><form method="dialog"><button value="cancel" autofocus>取消</button><button value="apply" class="send">确认应用</button></form></dialog>
 <template id="chat">
   <article class="user-message"><div class="row"><b>你</b><time>10:24</time></div><p>导入 CSV 时跳过空行，再补一个回归测试。其他记录的处理方式保持原样。</p></article>
   <article class="answer"><div class="by"><b class="mark small-mark" aria-hidden="true">›_</b><strong>Coding Agent</strong><time>10:25</time></div>
@@ -51,9 +51,7 @@
 <ins>+     assert len(rows) == 2</ins></pre></details>
   <button class="send" id="apply">应用到原项目</button></template>
 <template id="result"><h2>执行结果</h2><div class="terminal"><p>$ python -m pytest -q</p><pre>......  [100%]</pre><strong>6 passed in 0.42s</strong></div><p class="muted">退出码 0 · 工作区内验证完成</p></template>
-<template id="trace"><div class="runtime"><span class="duration">24<span>.8 s</span></span><small>执行用时</small></div>
-  <div class="timing"><b title="第 1 轮 · 6.2 秒"></b><b title="第 2 轮 · 12.4 秒"></b><b title="第 3 轮 · 6.2 秒"></b></div>
-  <div class="scale"><span>0 s</span><span>3 轮 · 4 次工具调用</span><span>24.8 s</span></div>
+<template id="trace"><p class="run-meta">3 轮 · 4 次工具调用 · 24.8 s</p>
   <h3>调用明细</h3>
   <div class="timeline">
     <details class="step"><summary><span>定位导入逻辑</span><small>6.2 s</small></summary><p>第 1 轮 · 工具调用</p><details class="tool"><summary>read_file</summary><code>ledger/importer.py</code><p>已读取第 1–36 行。</p></details></details>
@@ -68,8 +66,7 @@
     <p class="muted">第一次读取的参数格式有误，第二次已成功。</p></article>
 </template>
 <template id="retryTrace">
-  <div class="runtime"><span class="duration">9<span>.6 s</span></span><small>执行用时</small></div>
-  <div class="timing retry-timing"><b></b><b></b></div><div class="scale"><span>0 s</span><span>2 轮 · 1 次重试</span><span>9.6 s</span></div>
+  <p class="run-meta">2 轮 · 1 次重试 · 9.6 s</p>
   <h3>调用明细</h3><div class="timeline">
     <details class="step failed" open><summary><span>参数解析失败</span><small>第 1 轮</small></summary>
       <details class="tool" open><summary>read_file</summary><code>INVALID_TOOL_JSON</code><p>path 值后缺少逗号，工具未执行。已将错误位置返回给模型。</p></details></details>
