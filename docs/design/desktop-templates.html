@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Coding Agent · 桌面界面样稿</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; background:#e8e9e6; color:#242a28; font:14px/1.65 Inter,"Microsoft YaHei UI",sans-serif }
+button,select,textarea { font:inherit; color:inherit }
+button,select { cursor:pointer }
+button:focus-visible,select:focus-visible,textarea:focus-visible { outline:3px solid #659bec; outline-offset:2px }
+.gallery { max-width:1530px; margin:auto; padding:22px clamp(12px,3vw,48px) 28px }
+.selector,.switch,.brand,.top,.tabs,.compose-foot,.file,.msg-head,.run-info { display:flex; align-items:center; gap:10px }
+.selector { justify-content:space-between; margin-bottom:16px; flex-wrap:wrap }
+.selector strong { font-size:18px; letter-spacing:.02em }
+.selector small { color:#54605a; margin-left:10px }
+.switch { gap:2px; padding:3px; background:#d9dcd7; border-radius:10px }
+.switch button { border:0; border-radius:8px; padding:6px 13px; background:transparent }
+.switch [aria-pressed=true] { background:white; box-shadow:0 1px 4px #18251e22 }
+#app { --paper:#fffefa; --side:#f0efe8; --surface:#f7f6ef; --ink:#282e27; --muted:#646b60; --line:#d8dbce; --accent:#355b44; --tint:#e3ebde; --plus:#e1eedc; --plus-text:#31563c; background:var(--paper); color:var(--ink); display:grid; grid-template-columns:210px minmax(0,1fr); min-height:660px; border:1px solid var(--line); border-radius:17px; overflow:hidden; box-shadow:0 10px 36px #25352613 }
+#app[data-style=trace] { --paper:#181d25; --side:#13171e; --surface:#202732; --ink:#e0e6ed; --muted:#a2aebc; --line:#38414d; --accent:#95d9ca; --tint:#263e3d; --plus:#203a31; --plus-text:#ace3be; border-color:#141a21; border-radius:10px }
+#app[data-style=review] { --paper:#fff; --side:#edf1fa; --surface:#f5f7fc; --ink:#222e46; --muted:#59677f; --line:#d6deed; --accent:#384fad; --tint:#dce4fb; --plus:#e4f1ea; --plus-text:#205b3e }
+.side { background:var(--side); border-right:1px solid var(--line); padding:23px 16px; display:flex; flex-direction:column }
+.brand { font-size:18px; font-weight:700; letter-spacing:-.035em }
+.mark { display:grid; place-items:center; width:30px; height:30px; font:700 14px Consolas,monospace; color:var(--paper); background:var(--accent); border-radius:9px }
+.new,.project { margin:26px 0 18px; padding:8px 12px; border-radius:7px; border:1px solid var(--line); background:var(--paper) }
+.label,.time,small { color:var(--muted); font-size:12px }
+.history { margin:8px -4px 0; padding:8px 10px; color:var(--accent); background:var(--tint); font-weight:600; border-radius:7px }
+.other { padding:8px 6px; color:var(--muted) }
+.side-foot { margin-top:auto; padding-top:32px }
+.side-foot section { padding:12px 0; border-top:1px solid var(--line) }
+.side-foot section span { display:block }
+.side-foot b,.tag { font-size:12px; font-weight:600 }
+.stage { min-width:0; display:flex; flex-direction:column }
+.top { padding:14px 22px; min-height:59px; border-bottom:1px solid var(--line); justify-content:space-between; flex-wrap:wrap }
+.path { font:13px Consolas,monospace; color:var(--muted) }
+.top-right { font-size:12px; color:var(--muted) }
+.workspace { flex:1; display:grid; grid-template-columns:minmax(0,1fr) }
+[data-style=trace] .workspace { grid-template-columns:minmax(0,1.25fr) minmax(270px,.85fr) }
+[data-style=review] .workspace { grid-template-columns:minmax(0,1.6fr) minmax(245px,.8fr) }
+.main { min-width:0; display:flex; flex-direction:column }
+.heading,.content,.compose { width:min(100%,790px); margin-inline:auto; padding-inline:clamp(14px,3vw,45px) }
+.heading { padding-top:24px }
+h1,h2,h3,p { margin:0 }
+h1 { font-size:27px; line-height:1.4; letter-spacing:-.035em }
+[data-style=chat] h1 { font-family:"Microsoft YaHei UI",sans-serif; font-size:30px }
+.tabs { gap:18px; margin-top:12px; border-bottom:1px solid var(--line); flex-wrap:wrap }
+.tabs button { padding:7px 0; background:none; border:0; color:var(--muted); border-bottom:2px solid transparent }
+.tabs [aria-pressed=true] { border-color:var(--accent); color:var(--accent); font-weight:700 }
+.content { padding-top:22px; padding-bottom:18px; flex:1 }
+.inspector { background:var(--surface); padding:25px 18px; border-left:1px solid var(--line); min-width:0 }
+.inspector:empty { display:none }
+.inspector h2 { font-size:16px; margin-bottom:18px }
+.bubble { margin-left:auto; width:fit-content; max-width:92%; padding:11px 15px; background:var(--tint); border-radius:14px 14px 3px 14px }
+.msg-head { margin:22px 0 8px; font-weight:650 }
+.msg-head .mark { width:22px; height:22px; border-radius:6px; font-size:11px }
+.card { padding:13px 14px; border:1px solid var(--line); border-radius:9px; margin-top:14px }
+.metrics,.run-info { color:var(--muted); font-size:12px }
+.run-info { flex-wrap:wrap; gap:6px 14px; margin-bottom:12px }
+.tag { color:var(--accent) }
+.action { margin-top:12px; border:0; background:var(--accent); color:var(--paper); border-radius:6px; padding:6px 12px; font-weight:600 }
+.compose { padding-bottom:22px }
+.composer { background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:10px 13px }
+textarea { width:100%; resize:vertical; min-height:45px; border:0; background:transparent }
+textarea::placeholder { color:var(--muted) }
+.compose-foot,.file { justify-content:space-between; flex-wrap:wrap }
+.compose-foot .action { margin:0 }
+.file { font:13px/1.6 Consolas,monospace; background:var(--surface); padding:8px 10px; border:1px solid var(--line); border-radius:6px 6px 0 0; gap:4px }
+.diff { overflow:auto; margin:0 0 12px; padding:8px 10px; border:1px solid var(--line); border-top:0; border-radius:0 0 6px 6px; font:12px/1.8 Consolas,monospace }
+.add { display:block; background:var(--plus); color:var(--plus-text) }
+.step { padding:9px 0 9px 12px; border-left:2px solid var(--line); margin-left:3px }
+.step b,.step code { display:block }
+.step code { overflow-wrap:anywhere; color:var(--muted) }
+.sample { margin:9px 0 0; color:#535c56; font-size:12px }
+@media(max-width:1050px){ #app { grid-template-columns:165px minmax(0,1fr) } .heading,.content,.compose { padding-inline:18px } }
+@media(max-width:800px){ #app { grid-template-columns:1fr } .side { display:none } }
+@media(max-width:640px){ [data-style] .workspace { grid-template-columns:1fr } .inspector { border:0; border-top:1px solid var(--line) } .gallery { padding:10px } }
+</style>
+<div class="gallery">
+  <header class="selector"><div><strong>桌面界面样稿</strong><small>Coding Agent</small></div>
+    <nav class="switch" aria-label="选择界面模板"><button data-theme="chat">对话手记</button><button data-theme="trace">轨迹控制台</button><button data-theme="review">补丁审阅台</button></nav>
+  </header>
+  <main id="app" data-style="chat">
+    <aside class="side"><div class="brand"><span class="mark">&gt;_</span>Coding Agent</div>
+      <div class="new">＋ 新对话</div><span class="label">最近会话</span>
+      <div class="history">修复空行导入</div><div class="other">整理退款明细</div><div class="other">导出月度汇总</div>
+      <div class="side-foot"><section><span class="label">模型设置</span><b>DeepSeek</b></section><section><span class="label">原项目写回</span><b>手动审批</b></section></div>
+    </aside>
+    <div class="stage"><header class="top"><div><b>项目</b>　<span class="path">ledger-tools</span></div><span class="top-right">会话第 1 次任务</span></header>
+      <div class="workspace"><section class="main"><div class="heading"><h1>修复空行导入</h1><nav class="tabs" aria-label="任务视图"></nav></div>
+        <div class="content" id="content"></div>
+        <div class="compose"><div class="composer"><textarea aria-label="试写后续任务" placeholder="继续这段对话…"></textarea><div class="compose-foot"><small>DeepSeek · 手动审批</small><span class="tag">发送 ↑</span></div></div></div>
+      </section><aside class="inspector" id="inspector"></aside></div>
+    </div>
+  </main><p class="sample">交互样稿 · 可切换模板、任务视图和轨迹详情。任务、用量和补丁均为示例数据。</p>
+</div>
+<template id="chat"><div class="bubble">导入 CSV 时跳过空行，顺便补一个回归测试。</div>
+  <div class="msg-head"><span class="mark">&gt;_</span>Coding Agent</div>
+  <p>已让导入器跳过空白行。新增的测试在两条有效记录之间插入一个空行，验证前后两条记录都能正常导入。</p>
+  <div class="card"><b>补丁待审阅</b><p class="metrics">2 个文件变更 · 6 项测试通过</p><button class="action" data-open="patch">查看补丁 →</button></div>
+</template>
+<template id="trace"><div class="run-info"><span>3 个模型轮次</span><span>总预算已用 8,420 / 1M</span></div>
+  <details class="step"><summary>第 1 轮 · 定位导入逻辑</summary><code>read_file · ledger/importer.py</code></details>
+  <details class="step" open><summary>第 2 轮 · 编辑文件</summary><code>edit_file · ledger/importer.py</code><code>edit_file · tests/test_importer.py</code></details>
+  <details class="step"><summary>第 3 轮 · 验证结果</summary><code>python -m pytest -q</code><b>6 passed</b></details>
+  <div class="card"><b>上下文</b><p class="metrics">evidence_summary · 本次未触发压缩</p></div>
+</template>
+<template id="patch"><div class="run-info"><strong class="tag">待写回</strong><span>2 个文件 · +5 行</span></div>
+  <div class="file"><b>ledger/importer.py</b><span>+2</span></div><pre class="diff"> for row in reader:
+<span class="add">+    if not any(cell.strip() for cell in row):</span><span class="add">+        continue</span>     yield parse(row)</pre>
+  <div class="file"><b>tests/test_importer.py</b><span>+3</span></div><pre class="diff"><span class="add">+def test_skips_blank_rows():</span><span class="add">+    rows = load("A,1\n\nB,2")</span><span class="add">+    assert len(rows) == 2</span></pre>
+  <button type="button" class="action" data-confirm>应用到原项目</button><p class="metrics" role="status"></p>
+</template>
+<template id="result"><p class="tag">执行完成</p><h2>6 项测试全部通过</h2><div class="card"><code>python -m pytest -q</code><p class="metrics">6 passed · 退出码 0</p></div><button class="action" data-open="patch">查看 2 个变更文件 →</button></template>
+<script>
+const labels = {chat:'聊天', trace:'执行轨迹', result:'执行结果', patch:'变更补丁'};
+const configurations = {
+  chat: {first:'chat'},
+  trace: {first:'chat', side:'trace'},
+  review: {first:'patch', side:'chat'}
+};
+const app = document.querySelector('#app');
+const tabs = document.querySelector('.tabs');
+const inspector = document.querySelector('#inspector');
+function showView(view) {
+  document.querySelector('#content').replaceChildren(document.getElementById(view).content.cloneNode(true));
+  for (const button of tabs.children) button.setAttribute('aria-pressed', button.dataset.open === view);
+}
+function showTheme(name) {
+  if (!Object.hasOwn(configurations,name)) name = 'chat';
+  const {first, side} = configurations[name];
+  app.dataset.style = name;
+  for (const button of document.querySelectorAll('[data-theme]')) button.setAttribute('aria-pressed',button.dataset.theme === name);
+  tabs.replaceChildren();
+  for (const [key,label] of Object.entries(labels)) {
+    if (key === side) continue;
+    const button = document.createElement('button');
+    button.textContent = label;
+    button.dataset.open = key;
+    tabs.append(button);
+  }
+  inspector.replaceChildren();
+  if (side) {
+    const title = document.createElement('h2');
+    title.textContent = labels[side];
+    inspector.append(title,document.getElementById(side).content.cloneNode(true));
+  }
+  showView(first);
+}
+document.addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  if (button.dataset.theme) location.hash = button.dataset.theme;
+  if (button.dataset.open) showView(button.dataset.open);
+  if (button.hasAttribute('data-confirm')) button.nextElementSibling.textContent = '正式版会在此确认写回。本页仅供预览。';
+});
+window.addEventListener('hashchange', () => showTheme(location.hash.slice(1)));
+showTheme(location.hash.slice(1));
+</script>
+</html>
