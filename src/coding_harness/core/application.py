@@ -179,6 +179,13 @@ class Application:
                             "detail": f"{type(exc).__name__}: {exc}"[:500],
                         },
                     )
+            if self.stop_handler is not None and stopped.status in {
+                RunStatus.COMPLETED,
+                RunStatus.FAILED,
+                RunStatus.BUDGET_EXCEEDED,
+                RunStatus.CANCELLED,
+            }:
+                await self.stop_handler.cleanup_stopped_containers(run_id)
         return self.summary(run_id)
 
     async def _execute_steps(self, run_id: str, *, continuation: Continuation) -> None:

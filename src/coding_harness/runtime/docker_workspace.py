@@ -23,6 +23,7 @@ from coding_harness.contracts.types import (
     new_id,
 )
 from coding_harness.contracts.workspace import EXPORT_ATTEMPT_LAYOUT, WorkspaceFingerprint
+from coding_harness.runtime.docker_cleanup import cleanup_stopped_containers
 from coding_harness.runtime.docker_plan import create_plan
 from coding_harness.runtime.docker_recovery import (
     VOLUME_ATTEMPT_LABEL,
@@ -761,6 +762,11 @@ class DockerWorkspace:
             },
         )
         await self.runner.result_committed(identity)
+
+    async def cleanup_stopped_containers(self, run_id: str) -> None:
+        if run_id != self.runner.run_id:
+            raise ExecutionUncertain("Cleanup run binding mismatch")
+        await cleanup_stopped_containers(self.store, self.runner.client, run_id)
 
     async def cleanup(self) -> None:
         # Explicit cleanup only; artifacts and database records remain available.

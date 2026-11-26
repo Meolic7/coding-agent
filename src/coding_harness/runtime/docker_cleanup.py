@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
+from coding_harness.contracts.interfaces import StateStore
 from coding_harness.contracts.types import (
     Contract,
     Event,
@@ -135,6 +136,70 @@ async def _observe(
     if set(mounted) - {identity.execution_id for identity in executions}:
         raise CleanupBlocked("CLEANUP_FOREIGN_MOUNT")
     return ObservedResources(content_hash(json.dumps(volume, sort_keys=True)), executions)
+
+
+async def cleanup_stopped_containers(
+    store: StateStore, client: DockerTransport, run_id: str
+) -> None:
+    """Called under the run lock. Retire only stopped containers; keep the task volume."""
+    if not re.fullmatch(r"run_[a-f0-9]{32}", run_id):
+        raise ValueError("Invalid run ID")
+    observer = DockerReconciler(client)
+    try:
+        listed = await client.call(
+            [
+                "ps",
+                "--all",
+                "--no-trunc",
+                "--filter",
+                "label=com.coding-harness.managed=true",
+                "--filter",
+                f"label=com.coding-harness.run={run_id}",
+                "--filter",
+                "status=created",
+                "--filter",
+                "status=exited",
+                "--format",
+                "{{.ID}} {{.Names}}",
+            ],
+            limit=65536,
+        )
+        if listed.returncode or listed.truncated:
+            raise CleanupBlocked("容器清单不完整")
+        for row in listed.stdout.decode("ascii").splitlines():
+            match = re.fullmatch(r"([a-f0-9]{64}) (harness-(attempt_[a-f0-9]{32}))", row)
+            if not match:
+                store.event(run_id, "container.cleanup_skipped", {"reason": "容器标识不匹配"})
+                continue
+            cid, name, attempt = match.groups()
+            identity = ExecutionIdentity(
+                backend="docker",
+                execution_id=cid,
+                run_id=run_id,
+                container_name=name,
+                attempt_id=attempt,
+            )
+            try:
+                if not await observer.confirm_stopped(identity):
+                    continue
+                result = await client.call(["rm", cid], limit=4096)
+                if result.returncode or result.truncated:
+                    raise CleanupBlocked("Docker 未确认删除")
+                store.event(run_id, "container.removed", {"execution_id": cid})
+            except (
+                ObservationUnavailable,
+                DockerRPCError,
+                TimeoutError,
+                OSError,
+                CleanupBlocked,
+            ) as exc:
+                store.event(
+                    run_id,
+                    "container.cleanup_skipped",
+                    {"execution_id": cid, "reason": str(exc) or type(exc).__name__},
+                )
+    except (DockerRPCError, TimeoutError, OSError, UnicodeError, CleanupBlocked) as exc:
+        store.event(run_id, "container.cleanup_skipped", {"reason": str(exc) or type(exc).__name__})
 
 
 async def cleanup_docker_run(

@@ -8,6 +8,7 @@ from pathlib import Path
 from coding_harness.config import SandboxConfig
 from coding_harness.contracts.errors import ExecutionUncertain
 from coding_harness.runtime.diff import read_run_diff
+from coding_harness.runtime.docker_cleanup import cleanup_stopped_containers
 from coding_harness.runtime.docker_client import DockerCLI
 from coding_harness.runtime.docker_recovery import VOLUME_ATTEMPT_LABEL, DockerReconciler
 from coding_harness.runtime.docker_runner import _INSPECT, DockerRunner
@@ -54,7 +55,10 @@ async def recover_retained_export(state_dir: Path, rid: str):
         run = store.read_run(rid)
         events = store.events(rid)
         if any(e.kind == "workspace.exported" for e in events):
-            return await read_run_diff(state_dir, rid)
+            diff = await read_run_diff(state_dir, rid)
+            if run.status in {"COMPLETED", "FAILED", "BUDGET_EXCEEDED", "CANCELLED"}:
+                await cleanup_stopped_containers(store, DockerCLI(), rid)
+            return diff
         stage = "核对运行和工作区快照"
         try:
             if run.status not in {"FAILED", "BUDGET_EXCEEDED"} or run.execution_mode != "docker":
@@ -91,7 +95,9 @@ async def recover_retained_export(state_dir: Path, rid: str):
             stage = "重新导出补丁"
             await workspace.export(verify_copy=verify_copy)
             stage = "核验导出的补丁"
-            return await read_run_diff(state_dir, rid)
+            diff = await read_run_diff(state_dir, rid)
+            await workspace.cleanup_stopped_containers(rid)
+            return diff
         except Exception as exc:
             store.event(
                 rid,

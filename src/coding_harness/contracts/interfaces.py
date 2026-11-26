@@ -78,6 +78,8 @@ class RunPreparer(Protocol):
 
 
 class RunStopHandler(Protocol):
+    async def cleanup_stopped_containers(self, run_id: str) -> None: ...
+
     async def stopped(self, run_id: str, status: RunStatus, error: ErrorInfo | None) -> None: ...
 
 
