@@ -60,6 +60,10 @@ def missing_dependency(action: ProposedAction, result: ToolResult) -> str | None
         missing.extend(re.findall(pattern, diagnostic, re.MULTILINE))
     if missing:
         return ", ".join(dict.fromkeys(missing))
+    if re.fullmatch(r"python(?:[23](?:\.\d+)?)?", PurePosixPath(executable).name):
+        match = re.search(r": No module named ([\w.]+)$", diagnostic.strip())
+        if match:
+            return match[1]
     if result.exit_code == 127 and ("No such file or directory: " + repr(executable) in diagnostic):
         return executable
     if (

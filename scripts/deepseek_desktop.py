@@ -23,6 +23,7 @@ from coding_harness.context.history import conversation_turns
 from coding_harness.contracts.types import content_hash
 from coding_harness.contracts.workspace import ChangeSet, WorkspaceSnapshot
 from coding_harness.evaluation.files import EvaluationDirectory
+from coding_harness.runtime.dependency_approval import decide
 from coding_harness.runtime.desktop_trace import read_trace, session_history, verification_notes
 from coding_harness.runtime.retained_export import recover_retained_export
 from coding_harness.state.sqlite import SQLiteStore
@@ -104,7 +105,11 @@ def launch_task(project, task, budget, announce, *, model_options=None):
             stdout=subprocess.PIPE,
             stderr=errors,
             creationflags=subprocess.CREATE_NO_WINDOW,
-            env={**os.environ, "PSModulePath": str(powershell.parent / "Modules")},
+            env={
+                **os.environ,
+                "HARNESS_DESKTOP_VERIFICATION": "1",
+                "PSModulePath": str(powershell.parent / "Modules"),
+            },
         ) as proc,
     ):
         proc.stdin.write(json.dumps(request).encode("ascii"))
@@ -529,6 +534,8 @@ class DesktopController:
             status = (
                 LABELS.get(run.status, run.status) if run else ("读取中" if self.rid else "就绪")
             )
+            if trace and trace.dependency_request:
+                status = "等待依赖审批"
             result = ""
             if run:
                 result = run.final_output or status
@@ -587,6 +594,7 @@ class DesktopController:
                     maxCalls=run.budget.max_tool_calls if run else self.settings["max_tool_calls"],
                     strategy=STRATEGIES[self.settings["strategy"]],
                 ),
+                dependency=trace.dependency_request if trace else None,
                 exported=bool(trace and trace.exported),
                 canReexport=bool(trace and trace.can_reexport),
                 patch=None
@@ -630,6 +638,12 @@ class DesktopController:
                     if not step:
                         raise ValueError("此轨迹步骤已失效。")
                     return dict(ok=True, text=step.detail)
+                if name == "dependency":
+                    self._require_run(data)
+                    with closing(SQLiteStore(STATE / "state.sqlite3")) as store:
+                        decide(store, self.rid, data.get("request"), data.get("choice"))
+                    self.revision += 1
+                    return dict(ok=True)
                 if self._job:
                     raise ValueError("请等待当前操作完成。")
                 self._change(name, data)

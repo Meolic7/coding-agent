@@ -24,6 +24,7 @@ from coding_harness.evaluation.files import (
 )
 from coding_harness.models.openai_compatible import SYSTEM_PROMPT
 from coding_harness.models.scripts import ScriptDefinition
+from coding_harness.runtime.dependency_images import desktop_enabled
 from coding_harness.runtime.workspaces import PathInventory, excluded
 from coding_harness.tools.schema import definitions, relative_path
 
@@ -32,9 +33,12 @@ class SetupRejected(ValueError):
     """Fixed codes only; never return file contents or exception strings."""
 
 
-def tool_schema_hash() -> str:
+def tool_schema_hash(*, desktop_checks: bool = False) -> str:
     return content_hash(
-        json.dumps([tool.model_dump(mode="json") for tool in definitions()], sort_keys=True)
+        json.dumps(
+            [tool.model_dump(mode="json") for tool in definitions(desktop_checks=desktop_checks)],
+            sort_keys=True,
+        )
     )
 
 
@@ -93,7 +97,9 @@ def save_setup(
         image_id=image_id,
         policy_revision=run.policy_revision,
         system_prompt_hash=content_hash(SYSTEM_PROMPT),
-        tool_schema_hash=tool_schema_hash(),
+        tool_schema_hash=tool_schema_hash(
+            desktop_checks=desktop_enabled() and provider == "openai_compatible"
+        ),
         package_version=__version__,
     )
     raw = setup.model_dump_json().encode()
@@ -138,7 +144,8 @@ def load_setup(store: StateStore, state_dir: Path, run_id: str) -> RunSetup:
             or setup.config.policy_revision != run.policy_revision
             or setup.package_version != __version__
             or setup.system_prompt_hash != content_hash(SYSTEM_PROMPT)
-            or setup.tool_schema_hash != tool_schema_hash()
+            or setup.tool_schema_hash
+            not in {tool_schema_hash(), tool_schema_hash(desktop_checks=True)}
             or len(saved) != 1
             or saved[0].payload.get("setup_hash") != hashlib.sha256(raw).hexdigest()
             or saved[0].payload.get("config_revision") != setup.config.revision

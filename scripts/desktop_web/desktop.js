@@ -115,6 +115,7 @@ async function refresh() {
   }
   if (previous?.runId !== state.runId ||
       (patchRead?.hash && state.patch?.hash && state.patch.hash !== patchRead.hash)) patchRead = null;
+  if (next.dependency && previous?.dependency?.request !== next.dependency.request) selectTab('chat');
   render();
 }
 
@@ -180,6 +181,17 @@ function chat() {
   }
   if (!state.messages.length) {
     content.append(el('p','empty',state.project ? '输入任务，开始这段对话。' : '选择项目目录，然后输入第一条任务。'));
+  }
+  if (state.dependency) {
+    const {name, check, request} = state.dependency;
+    const id = state.runId;
+    const card = el('article','patch-card');
+    card.append(el('strong','','验证需要安装依赖'),el('p','',check),el('p','muted','安装 '+name+' 后将保留当前工作区并继续。之后的任务可复用此镜像。'));
+    const actions = el('div','patch-actions');
+    for (const [label,choice] of [['跳过','skip'],['安装并继续','install']]) {
+      actions.append(button(label,choice === 'install' ? 'send' : '',() => mutate('dependency',{id,request,choice})));
+    }
+    card.append(actions); content.append(card);
   }
   if (state.exported) {
     const card = el('article','patch-card');
@@ -265,7 +277,7 @@ function patches() {
 
 function renderView(force = false) {
   if (!state) return;
-  const data = tab === 'chat' ? [state.messages,state.project,state.exported,state.patch] :
+  const data = tab === 'chat' ? [state.messages,state.project,state.exported,state.patch,state.dependency] :
     tab === 'patch' ? [state.exported,state.canReexport,state.patch,patchRead?.error,typeof patchRead?.text] : state.result;
   if (!changed('view',[state.sessionId,state.runId,tab,data]) && !force) return;
   const view = $('#view');

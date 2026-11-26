@@ -1,3 +1,5 @@
+from typing import TYPE_CHECKING
+
 from pydantic import JsonValue, ValidationError
 
 from coding_harness.contracts.errors import (
@@ -40,6 +42,9 @@ from coding_harness.tools.verification import (
     limit_reason,
     missing_dependency,
 )
+
+if TYPE_CHECKING:
+    from coding_harness.runtime.dependency_approval import DependencyApproval
 
 
 def _diagnostic(result: ToolResult) -> str:
@@ -134,6 +139,7 @@ class Gateway:
         approval_binder: ToolApprovalBinder | None = None,
         approval_service: ApprovalService | None = None,
         result_capture: ResultCapture | None = None,
+        dependency_approval: "DependencyApproval | None" = None,
     ) -> None:
         if runner.workspace_guard_required and guard is None:
             raise ValueError("Docker execution requires a workspace guard")
@@ -143,12 +149,13 @@ class Gateway:
         self.guard = guard
         self.approval_binder = approval_binder
         self.result_capture = result_capture
+        self.dependency_approval = dependency_approval
         self.approvals = approval_service or ApprovalService(store)
         if self.approvals.store is not store:
             raise ValueError("Approval state must use the gateway store")
 
     def definitions(self) -> list[ToolDefinition]:
-        return definitions()
+        return definitions(desktop_checks=self.dependency_approval is not None)
 
     def _raw_action(self, call: ToolCall) -> ProposedAction:
         return ProposedAction(
@@ -319,18 +326,40 @@ class Gateway:
     async def _execute_allowed(
         self, attempt_id: str, action: ProposedAction, call: ToolCall, context: PolicyContext
     ) -> ToolResult:
+        dependencies = self.dependency_approval
+        if dependencies is not None:
+            await dependencies.initialize()
         failures = 0
         if action.tool_name == "run_command":
             limit = self.store.read_run(context.run_id).budget.max_repeated_failures
             attempts = self.store.attempts(context.run_id)
             failures = failed_executions(action, attempts)
+            if dependencies is not None and failures < limit:
+                try:
+                    note = await dependencies.before_retry(action, attempts)
+                except CancellationRequested as exc:
+                    self.store.finish_attempt(
+                        attempt_id,
+                        ToolResult(
+                            tool_call_id=call.tool_call_id, status="not_executed", error=exc.error
+                        ),
+                    )
+                    raise
+                if note:
+                    result = ToolResult(
+                        tool_call_id=call.tool_call_id,
+                        status="not_executed",
+                        data={"verification_stop": note, "verification_guidance": GUIDANCE},
+                    )
+                    self.store.finish_attempt(attempt_id, result)
+                    return result
             if failures >= limit:
-                reason = limit_reason(action, failures)
+                blocked = limit_reason(action, failures)
                 result = ToolResult(
                     tool_call_id=call.tool_call_id,
                     status="not_executed",
-                    error=ErrorInfo(code="VERIFICATION_RETRY_LIMIT", layer="tool", message=reason),
-                    data={"verification_stop": reason, "verification_guidance": GUIDANCE},
+                    error=ErrorInfo(code="VERIFICATION_RETRY_LIMIT", layer="tool", message=blocked),
+                    data={"verification_stop": blocked, "verification_guidance": GUIDANCE},
                 )
                 self.store.finish_attempt(attempt_id, result)
                 return result
@@ -377,7 +406,7 @@ class Gateway:
         if action.tool_name == "run_command" and result.status == "failed":
             result = _repeated_command_feedback(action, result, attempts)
             dependency = missing_dependency(action, result)
-            reason = None
+            reason: str | None = None
             # A configured one-failure budget is fail-fast, including after recovery.
             if failures and failures + 1 >= limit and command_failed(result):
                 reason = limit_reason(action, failures + 1)
@@ -412,6 +441,8 @@ class Gateway:
                 }
             )
         result = _budget_feedback(self.store, context.run_id, result)
+        if dependencies is not None:
+            result = dependencies.feedback(action, result)
         capture = self.result_capture
         captured = (
             capture is not None
@@ -436,6 +467,8 @@ class Gateway:
             raise HarnessError(result.error)
         if action.tool_name == "run_command" and self.guard is not None:
             await self.guard.check(context.run_id, attempt_id, "after")
+        if dependencies is not None:
+            dependencies.finished(result)
         return result
 
     def not_executed(self, call: ToolCall, context: PolicyContext, reason: str) -> None:

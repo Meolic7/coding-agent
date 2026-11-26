@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from pydantic import JsonValue
+
 from coding_harness.config import OpenAIModelConfig
 from coding_harness.context.evidence import render_compaction
 from coding_harness.context.history import session_prefix
@@ -23,7 +25,8 @@ from coding_harness.contracts.types import (
 )
 from coding_harness.models.configuration import ResolvedModel
 from coding_harness.models.openai_compatible import request_body
-from coding_harness.runtime.run_setup import load_setup
+from coding_harness.runtime.dependency_approval import pending_request
+from coding_harness.runtime.run_setup import load_setup, tool_schema_hash
 from coding_harness.state.sqlite import SQLiteStore
 from coding_harness.tools.schema import definitions
 
@@ -99,6 +102,7 @@ class Trace:
     exported: bool
     can_reexport: bool = False
     verification: str = ""
+    dependency_request: dict[str, JsonValue] | None = None
 
     @property
     def budget(self) -> str:
@@ -111,6 +115,7 @@ def turn_context(
     history: list[Message],
     record: ModelRequestRecord | None,
     config: OpenAIModelConfig | None,
+    desktop_checks: bool = False,
 ) -> str:
     # A prefix is authoritative only when the reconstructed wire body matches its receipt.
     if config and record:
@@ -118,7 +123,7 @@ def turn_context(
             run_id=rid,
             model_turn_id=tid,
             messages=history,
-            tools=definitions(),
+            tools=definitions(desktop_checks=desktop_checks),
             output_limit=record.reservation.output_limit,
         )
         settings = ResolvedModel(config, "", record.reservation.profile.model, None)
@@ -169,9 +174,13 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
         records = {r.model_turn_id: r for r in store.model_requests(rid)}
         attempts = {a.tool_call_id: a for a in store.attempts(rid)}
         try:
-            config = load_setup(store, state, rid).config.model if records else None
+            setup = load_setup(store, state, rid) if records else None
         except (OSError, ValueError):
-            config = None
+            setup = None
+        config = setup.config.model if setup else None
+        desktop_checks = bool(
+            setup and setup.tool_schema_hash == tool_schema_hash(desktop_checks=True)
+        )
     accounted = sum(r.accounted_tokens for r in records.values())
     reservation = next((r.reservation.tokens for r in reversed(records.values())), 0)
     steps = [Step("task", "", "用户任务", "", run.task_text + "\n\n" + rid)]
@@ -225,6 +234,19 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
     for event in events:
         data = event.payload
         when = event.timestamp.astimezone().strftime("%H:%M:%S")
+        if event.kind.startswith("dependency."):
+            titles = {
+                "requested": "等待验证依赖审批",
+                "decided": "已确认安装" if data.get("choice") == "install" else "已跳过验证",
+                "building": "正在构建依赖镜像",
+                "ready": "已保留工作区，继续验证",
+                "rechecked": "依赖安装后的验证结果",
+                "selected": "载入验证镜像",
+                "cache_error": "读取镜像缓存失败",
+                "failed": "依赖镜像构建失败",
+            }
+            kind = event.kind.removeprefix("dependency.")
+            steps.append(Step(event.event_id, "", titles.get(kind, kind), when, pretty(data)))
         if event.kind in {
             "workspace.export_error",
             "workspace.reexport_failed",
@@ -311,7 +333,7 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                 len(messages),
             )
         record = records.get(tid)
-        detail = turn_context(rid, tid, selected or messages[:end], record, config)
+        detail = turn_context(rid, tid, selected or messages[:end], record, config, desktop_checks)
         detail = view_note + detail
         view_note = ""
         selected = None
@@ -392,6 +414,7 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                 detail + notes + "\n\n" + budget_text(run, accounted, reservation),
             )
         )
+    pending = pending_request(events) if run.status == "RUNNING" else None
     return Trace(
         seq,
         run,
@@ -403,4 +426,5 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
         and any(e.kind == "workspace.prepared" for e in events)
         and not any(e.kind in {"workspace.exported", "workspace.cleaned"} for e in events),
         verification=notes,
+        dependency_request=dict(pending.payload) if pending else None,
     )

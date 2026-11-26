@@ -26,7 +26,13 @@ from coding_harness.contracts.workspace import (
 from coding_harness.evaluation.candidates import CandidateRejected, manifest_hash
 from coding_harness.runtime.frozen_export import FrozenExportRejected, read_frozen_export
 from coding_harness.runtime.workspaces import WorkspaceError, excluded
-from coding_harness.tools.schema import ListFiles, ReadFile, RunCommand, normalize, relative_path
+from coding_harness.tools.schema import (
+    DesktopCheckCommand,
+    ListFiles,
+    ReadFile,
+    normalize,
+    relative_path,
+)
 
 type MemorySource = Literal["command", "structure", "failure", "constraint"]
 
@@ -244,7 +250,7 @@ def _admit(
     trust: MemoryTrust = "observed_exit_zero"
     content: ObservedCommand | ObservedStructure | ObservedCommandFailure | ConfirmedConstraint
     if tool == "run_command":
-        command = RunCommand.model_validate(attempt.action.arguments)
+        command = DesktopCheckCommand.model_validate(attempt.action.arguments)
         command_kind = _command_kind(command.argv)
         if command.cwd != ".":
             _path(command.cwd)

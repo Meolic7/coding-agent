@@ -21,7 +21,7 @@ from coding_harness.runtime.docker_client import DockerOutput, DockerTransport
 from coding_harness.runtime.docker_plan import SandboxUnavailable, create_plan, require_sandbox
 from coding_harness.runtime.doctor import DockerReport
 from coding_harness.runtime.task_command import SUPERVISOR
-from coding_harness.tools.schema import RunCommand, relative_path
+from coding_harness.tools.schema import DesktopCheckCommand, relative_path
 
 _WORKER = ["python", "-I", "-m", "coding_harness.runtime.sandbox_worker"]
 TASK_LABEL = "com.coding-harness.task-container"
@@ -57,6 +57,7 @@ class DockerRunner:
         self.bindings: dict[str, tuple[str, str]] = {}
         self.monitor_interval_seconds = 2.0
         self.task_mode = False
+        self.task_image: str | None = None
         self.task_container: ExecutionIdentity | None = None
         self.launched: set[str] = set()
         self.cancel_requested = False
@@ -74,7 +75,7 @@ class DockerRunner:
         if request.run_id != self.run_id or request.attempt_id in self.identities:
             raise ExecutionUncertain("Duplicate or foreign execution attempt")
         if request.action.tool_name == "run_command":
-            params = RunCommand.model_validate(request.action.arguments)
+            params = DesktopCheckCommand.model_validate(request.action.arguments)
             command, cwd = params.argv, params.cwd
         else:
             command, cwd = _WORKER, "."
@@ -104,7 +105,9 @@ class DockerRunner:
                 raise ExecutionUncertain("New task volume layout was not confirmed")
             plan = create_plan(
                 self.config,
-                self.report,
+                self.report.model_copy(update={"image_id": self.task_image})
+                if self.task_mode and self.task_image
+                else self.report,
                 request.run_id,
                 request.attempt_id,
                 command,
@@ -340,7 +343,7 @@ class DockerRunner:
         command = request.action.tool_name == "run_command"
         timeout = (
             min(
-                RunCommand.model_validate(request.action.arguments).timeout_seconds,
+                DesktopCheckCommand.model_validate(request.action.arguments).timeout_seconds,
                 self.config.command_timeout_seconds,
             )
             if command
@@ -352,7 +355,7 @@ class DockerRunner:
             if workspace_control:
                 arguments.extend(["--env", "HARNESS_PROJECT_BIN="])
             if command:
-                params = RunCommand.model_validate(request.action.arguments)
+                params = DesktopCheckCommand.model_validate(request.action.arguments)
                 cwd = relative_path(params.cwd, directory=True)
                 arguments.extend(
                     [

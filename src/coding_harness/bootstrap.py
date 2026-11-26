@@ -40,6 +40,8 @@ from coding_harness.models.openai_compatible import SYSTEM_PROMPT, OpenAICompati
 from coding_harness.models.scripted import ScriptedModel
 from coding_harness.models.scripts import ScriptDefinition
 from coding_harness.policy.workspace import WorkspacePolicy
+from coding_harness.runtime.dependency_approval import DependencyApproval
+from coding_harness.runtime.dependency_images import ImageCache, desktop_enabled
 from coding_harness.runtime.docker_approvals import DockerApprovalBinder
 from coding_harness.runtime.docker_cleanup import CleanupReceipt, cleanup_docker_run
 from coding_harness.runtime.docker_client import DockerCLI, DockerTransport
@@ -551,6 +553,11 @@ def _assemble_docker(
 ) -> tuple[Application, Run, DockerWorkspace]:
     runner = DockerRunner(config.sandbox, report, run.run_id, client or DockerCLI(), artifacts)
     workspace = DockerWorkspace(runner, state_dir, store)
+    dependencies = (
+        DependencyApproval(store, runner, ImageCache(state_dir, report.image_id, runner.client))
+        if desktop_enabled() and model_budget is not None and report.image_id
+        else None
+    )
     gateway = Gateway(
         runner,
         WorkspacePolicy(ask_writes=config.policy.profile == "ask_writes"),
@@ -560,6 +567,7 @@ def _assemble_docker(
         if config.policy.profile == "ask_writes" or continuation is not None
         else None,
         result_capture=DockerResultCapture(state_dir / "runs", artifact_root=state_dir),
+        dependency_approval=dependencies,
     )
     application = Application(
         model,

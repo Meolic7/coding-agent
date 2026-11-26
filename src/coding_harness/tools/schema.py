@@ -156,6 +156,17 @@ class RunCommand(Contract):
     timeout_seconds: int = Field(default=60, ge=1, le=60)
 
 
+class DesktopCheckCommand(RunCommand):
+    verification: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=300,
+        description="For an actual project test, describe the specific behavior it verifies. "
+        "If a dependency blocks the test, repeat the same argv and cwd with this description "
+        "to request installation. Omit for discovery, environment probes and version checks.",
+    )
+
+
 SCHEMAS: dict[str, type[Contract]] = {
     "list_files": ListFiles,
     "read_file": ReadFile,
@@ -169,8 +180,12 @@ def normalize(tool_name: str, arguments: dict[str, JsonValue]) -> ProposedAction
     schema = SCHEMAS.get(tool_name)
     if schema is None:
         raise LookupError("Unknown tool")
+    if tool_name == "run_command" and "verification" in arguments:
+        schema = DesktopCheckCommand
     params = schema.model_validate(arguments)
     normalized = params.model_dump(mode="json")
+    if tool_name == "run_command" and normalized.get("verification") is None:
+        normalized.pop("verification", None)
     if tool_name == "edit_file" and normalized.get("edits") is None:
         normalized.pop("edits", None)  # Preserve persisted legacy action hashes.
     if tool_name == "read_file" and normalized["max_lines"] is None:
@@ -183,7 +198,12 @@ def normalize(tool_name: str, arguments: dict[str, JsonValue]) -> ProposedAction
 
 
 def validation_feedback(tool_name: str, exc: ValidationError) -> str:
-    properties = SCHEMAS[tool_name].model_json_schema()["properties"]
+    schema = (
+        DesktopCheckCommand
+        if tool_name == "run_command" and exc.title == "DesktopCheckCommand"
+        else SCHEMAS[tool_name]
+    )
+    properties = schema.model_json_schema()["properties"]
     lines = [f"{tool_name} 参数未通过校验。请修正后重新调用。"]
     errors = exc.errors(include_url=False)
     for error in errors[:16]:
@@ -214,7 +234,7 @@ def validation_feedback(tool_name: str, exc: ValidationError) -> str:
     return "\n".join(lines)
 
 
-def definitions() -> list[ToolDefinition]:
+def definitions(*, desktop_checks: bool = False) -> list[ToolDefinition]:
     descriptions = {
         "search": (
             "Search literal text within the selected project using project-relative paths. "
@@ -244,7 +264,9 @@ def definitions() -> list[ToolDefinition]:
                 if name == "edit_file"
                 else descriptions.get(name, f"Task workspace tool: {name}")
             ),
-            parameters=schema.model_json_schema(),
+            parameters=(
+                DesktopCheckCommand if desktop_checks and name == "run_command" else schema
+            ).model_json_schema(),
         )
         for name, schema in SCHEMAS.items()
     ]

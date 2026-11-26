@@ -31,6 +31,7 @@ from coding_harness.contracts.types import (
     ToolCall,
     new_id,
 )
+from coding_harness.core.active_clock import ActiveClock, active_timeout
 from coding_harness.core.stream import collect_turn
 
 
@@ -74,8 +75,10 @@ class AgentLoop:
         started = time.monotonic()
         waiting_call_id = run.approval_checkpoint.tool_call_id if run.approval_checkpoint else None
 
+        clock: ActiveClock | None = None
+
         def elapsed() -> float:
-            return base_elapsed + time.monotonic() - started
+            return base_elapsed + time.monotonic() - started - (clock.excluded if clock else 0)
 
         active_tool = False
         active_model: str | None = None
@@ -92,7 +95,7 @@ class AgentLoop:
             remaining = run.budget.max_active_seconds - base_elapsed
             if remaining <= 0:
                 raise self._budget("ACTIVE_TIME_BUDGET")
-            async with asyncio.timeout(remaining):
+            async with active_timeout(remaining) as clock:
                 if saved_final is not None:
                     self.store.check_model_budget(run_id)
                     return await self._complete(run_id, saved_final, elapsed, failures)
