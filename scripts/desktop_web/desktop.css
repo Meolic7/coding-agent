@@ -1,4 +1,7 @@
-.bar .crumb { min-width:0 }
+.bar { background:var(--rail); padding-inline:clamp(12px,1.5vw,24px) }
+.bar .brand { flex-shrink:0 }
+.bar .crumb { min-width:0; flex:1 }
+.bar #project { margin-left:auto; border-color:var(--line) }
 .bar .crumb b { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .quiet { color:var(--muted); flex-shrink:0 }
 .sidebar { min-width:0 }

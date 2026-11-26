@@ -41,6 +41,7 @@ function installFixture() {
   };
   window.recordedActions = [];
   window.pywebview = { api: {
+    async titlebar(...colors) { window.captionColors = colors; },
     async state(revision = -1) {
       return revision === state.revision ? { revision, unchanged: true } : structuredClone(state);
     },
@@ -154,6 +155,7 @@ try {
   for (const scheme of ['dark', 'light']) {
     await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
     await evaluate('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))');
+    await eventually(() => evaluate("['--rail','--ink','--line'].every((token,i) => window.captionColors?.[i] === getComputedStyle(document.documentElement).getPropertyValue(token).trim())"), 'native title bar follows ' + scheme);
     const values = await evaluate(`[...document.querySelectorAll('.inspector summary,.inspector summary span,.inspector summary small')].filter(el => el.getBoundingClientRect().height && el.checkVisibility()).map(${contrastOf})`);
     assert.ok(values.length >= 2, 'trace rows are visible');
     for (const { ratio, background } of values) {
@@ -166,6 +168,9 @@ try {
     }
     console.log(scheme, 'trace contrast', Math.min(...values.map(v => v.ratio)).toFixed(2));
   }
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] });
+  await eventually(() => evaluate('window.captionColors?.length === 3 && captionColors.every(color => color === null)'), 'system title bar colors in high contrast');
+  await send('Emulation.setEmulatedMedia', { features: [] });
   await click('[data-tab="patch"]');
   await eventually(() => evaluate("document.querySelector('#view').textContent.includes('if not row')"), 'patch contents');
   await click('#apply');

@@ -481,9 +481,23 @@ $('#form').addEventListener('submit',async event=>{
   });
 });
 
+function syncTitlebar() {
+  const contrast = matchMedia('(forced-colors: active)');
+  function applyTheme() {
+    const style = getComputedStyle(document.documentElement);
+    const colors = ['--rail', '--ink', '--line'].map(token =>
+      contrast.matches ? null : style.getPropertyValue(token).trim());
+    window.pywebview.api.titlebar(...colors).catch(error => console.warn('标题栏配色更新失败', error));
+  }
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+  contrast.addEventListener('change', applyTheme);
+  applyTheme();
+}
+
 async function connect() {
   if (attached || !window.pywebview?.api) return;
   attached = true;
+  syncTitlebar();
   let connectionError = '';
   async function poll() {
     try {

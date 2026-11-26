@@ -1,6 +1,7 @@
 """Run the bundled console HTML inside Windows' Edge WebView2 runtime."""
 
 import ctypes
+import re
 from pathlib import Path
 
 APP_HOST = "coding-agent.invalid"
@@ -12,7 +13,7 @@ def _is_console(url):
 
 
 class _ConsoleBridge:
-    """Only these two public methods are exported to JavaScript by pywebview."""
+    """Public methods are exposed to the bundled console by pywebview."""
 
     def __init__(self, controller):
         self._controller = controller
@@ -30,6 +31,23 @@ class _ConsoleBridge:
     def action(self, name, payload=None):
         self._require_console()
         return self._controller.action(name, {} if payload is None else payload)
+
+    def titlebar(self, background, foreground, border):
+        self._require_console()
+        hwnd = ctypes.c_void_p(self._window.native.Handle.ToInt64())
+        # DWM expects COLORREF (little-endian RGB), or COLOR_DEFAULT for high contrast.
+        # Earlier Windows versions ignore unsupported frame attributes.
+        for attribute, color in ((35, background), (36, foreground), (34, border)):
+            if color is None:
+                value = 0xFFFFFFFF
+            elif isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+                value = int.from_bytes(bytes.fromhex(color[1:]), "little")
+            else:
+                raise ValueError("Expected an RGB title bar color")
+            native_color = ctypes.c_uint32(value)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                hwnd, attribute, ctypes.byref(native_color), ctypes.sizeof(native_color)
+            )
 
 
 def run_webview(controller, page_dir):
