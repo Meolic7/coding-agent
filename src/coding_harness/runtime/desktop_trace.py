@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections.abc import Iterable
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -13,7 +14,13 @@ from coding_harness.context.history import session_prefix
 from coding_harness.context.structured import render_summary_message
 from coding_harness.contracts.compaction import CompactionRecord, StructuredCompactionRecord
 from coding_harness.contracts.errors import HarnessError
-from coding_harness.contracts.types import Message, ModelRequest, ModelRequestRecord, Run
+from coding_harness.contracts.types import (
+    Message,
+    ModelRequest,
+    ModelRequestRecord,
+    Run,
+    ToolAttempt,
+)
 from coding_harness.models.configuration import ResolvedModel
 from coding_harness.models.openai_compatible import request_body
 from coding_harness.runtime.run_setup import load_setup
@@ -39,6 +46,22 @@ def session_history(state: Path) -> dict[str, list[tuple[str, str]]]:
         for sid, rid, task in rows:
             sessions.setdefault(sid, []).append((rid, " ".join(task.split())))
         return sessions
+
+
+def verification_notes(attempts: Iterable[ToolAttempt]) -> str:
+    unresolved: dict[tuple[str, tuple[str, ...]], str] = {}
+    for attempt in attempts:
+        result = attempt.result
+        args = attempt.action.arguments
+        argv = args.get("argv")
+        if attempt.action.tool_name != "run_command" or not result or not isinstance(argv, list):
+            continue
+        key = str(args.get("cwd", ".")), tuple(str(arg) for arg in argv)
+        if result.status == "succeeded":
+            unresolved.pop(key, None)
+        elif isinstance(reason := result.data.get("verification_stop"), str):
+            unresolved[key] = reason
+    return "\n\n验证记录\n" + "\n".join(unresolved.values()) if unresolved else ""
 
 
 def budget_text(run: Run, accounted: int, reservation: int) -> str:
@@ -75,6 +98,7 @@ class Trace:
     reservation: int
     exported: bool
     can_reexport: bool = False
+    verification: str = ""
 
     @property
     def budget(self) -> str:
@@ -342,6 +366,17 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                     detail,
                 )
             )
+            if result and (reason := result.data.get("verification_stop")):
+                steps.append(
+                    Step(
+                        call.tool_call_id + "_verification",
+                        tid,
+                        "停止此项验证",
+                        "未验证",
+                        str(reason),
+                    )
+                )
+    notes = verification_notes(attempts.values())
     if run.status not in {"CREATED", "RUNNING"}:
         detail = run.final_output or (run.error.message if run.error else run.status)
         if run.error and run.error.code == "MODEL_TOKEN_BUDGET":
@@ -354,7 +389,7 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                 "",
                 "运行结果",
                 run.status,
-                detail + "\n\n" + budget_text(run, accounted, reservation),
+                detail + notes + "\n\n" + budget_text(run, accounted, reservation),
             )
         )
     return Trace(
@@ -367,4 +402,5 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
         run.status in {"FAILED", "BUDGET_EXCEEDED"}
         and any(e.kind == "workspace.prepared" for e in events)
         and not any(e.kind in {"workspace.exported", "workspace.cleaned"} for e in events),
+        verification=notes,
     )

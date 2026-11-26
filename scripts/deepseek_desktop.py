@@ -23,7 +23,7 @@ from coding_harness.context.history import conversation_turns
 from coding_harness.contracts.types import content_hash
 from coding_harness.contracts.workspace import ChangeSet, WorkspaceSnapshot
 from coding_harness.evaluation.files import EvaluationDirectory
-from coding_harness.runtime.desktop_trace import read_trace, session_history
+from coding_harness.runtime.desktop_trace import read_trace, session_history, verification_notes
 from coding_harness.runtime.retained_export import recover_retained_export
 from coding_harness.state.sqlite import SQLiteStore
 
@@ -428,7 +428,8 @@ class DesktopController:
                 dict(
                     role="assistant",
                     status=status,
-                    text=turn.final_output or (turn.error.message if turn.error else "…"),
+                    text=(turn.final_output or (turn.error.message if turn.error else "…"))
+                    + verification_notes(store.attempts(turn.run_id)),
                 )
             )
         return messages
@@ -544,6 +545,7 @@ class DesktopController:
                     )
                     if feedback:
                         result += "\n" + feedback.detail
+                result += trace.verification
                 result += f"\n\n{trace.budget}\n\n{self.rid}"
             messages = self.messages
             if self._pending:

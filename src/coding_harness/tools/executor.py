@@ -32,6 +32,14 @@ from coding_harness.contracts.types import (
 )
 from coding_harness.policy.approvals import ApprovalService
 from coding_harness.tools.schema import SCHEMAS, definitions, normalize, validation_feedback
+from coding_harness.tools.verification import (
+    GUIDANCE,
+    command_failed,
+    command_label,
+    failed_executions,
+    limit_reason,
+    missing_dependency,
+)
 
 
 def _diagnostic(result: ToolResult) -> str:
@@ -52,6 +60,10 @@ def _diagnostic(result: ToolResult) -> str:
 
 def _budget_feedback(store: StateStore, run_id: str, result: ToolResult) -> ToolResult:
     run = store.read_run(run_id)
+    if run.tool_calls == 1:
+        result = result.model_copy(
+            update={"data": {**result.data, "verification_guidance": GUIDANCE}}
+        )
     turns = run.budget.max_model_turns - run.model_turns
     calls = run.budget.max_tool_calls - run.tool_calls
     available: dict[str, JsonValue] = {
@@ -307,6 +319,21 @@ class Gateway:
     async def _execute_allowed(
         self, attempt_id: str, action: ProposedAction, call: ToolCall, context: PolicyContext
     ) -> ToolResult:
+        failures = 0
+        if action.tool_name == "run_command":
+            limit = self.store.read_run(context.run_id).budget.max_repeated_failures
+            attempts = self.store.attempts(context.run_id)
+            failures = failed_executions(action, attempts)
+            if failures >= limit:
+                reason = limit_reason(action, failures)
+                result = ToolResult(
+                    tool_call_id=call.tool_call_id,
+                    status="not_executed",
+                    error=ErrorInfo(code="VERIFICATION_RETRY_LIMIT", layer="tool", message=reason),
+                    data={"verification_stop": reason, "verification_guidance": GUIDANCE},
+                )
+                self.store.finish_attempt(attempt_id, result)
+                return result
         request = ExecutionRequest(
             run_id=context.run_id,
             attempt_id=attempt_id,
@@ -348,7 +375,26 @@ class Gateway:
         if result.tool_call_id != call.tool_call_id:
             raise ExecutionUncertain("Runner returned a mismatched tool result")
         if action.tool_name == "run_command" and result.status == "failed":
-            result = _repeated_command_feedback(action, result, self.store.attempts(context.run_id))
+            result = _repeated_command_feedback(action, result, attempts)
+            dependency = missing_dependency(action, result)
+            reason = None
+            # A configured one-failure budget is fail-fast, including after recovery.
+            if failures and failures + 1 >= limit and command_failed(result):
+                reason = limit_reason(action, failures + 1)
+            elif dependency:
+                reason = (
+                    f"缺少依赖 {dependency}，依赖它的检查尚未验证。命令：{command_label(action)}"
+                )
+            if reason:
+                result = result.model_copy(
+                    update={
+                        "data": {
+                            **result.data,
+                            "verification_stop": reason,
+                            "verification_guidance": GUIDANCE,
+                        }
+                    }
+                )
         if (
             action.tool_name == "edit_file"
             and result.status == "succeeded"

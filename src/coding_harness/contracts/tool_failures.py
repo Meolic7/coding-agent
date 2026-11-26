@@ -14,6 +14,12 @@ class ToolFailureStreak:
     previous_validation_turn: str | None = None
 
     def record(self, action: ToolCall | ProposedAction, result: ToolResult) -> int:
+        # Give the model a reporting turn after a known verification boundary.
+        if result.status == "failed" and "verification_stop" in result.data:
+            self.count = 0
+            self.previous_command = None
+            self.previous_validation_turn = None
+            return 0
         if (
             action.tool_name == "run_command"
             and result.status == "failed"

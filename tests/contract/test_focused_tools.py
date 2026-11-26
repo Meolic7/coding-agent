@@ -10,6 +10,7 @@ from coding_harness.contracts.types import (
     TurnCompleted,
     content_hash,
 )
+from coding_harness.runtime.desktop_trace import read_trace
 from coding_harness.testing import InMemoryRunner
 from coding_harness.tools.schema import normalize
 
@@ -72,7 +73,10 @@ async def test_command_failure_limit_tracks_repeated_checks(system, repeat):
     app, _, model, run = system(turns, runner=InMemoryRunner({}, checks))
     result = await app.execute(run.run_id)
     if repeat:
-        assert result.run.error.code == "REPEATED_TOOL_FAILURES"
+        assert result.run.status == "COMPLETED"
+        assert (
+            "已失败 3 次" in model.requests[-1].messages[-1].tool_result.data["verification_stop"]
+        )
     else:
         assert result.run.status == "COMPLETED"
         assert model.requests[-1].messages[-1].tool_result.stderr_preview == "AssertionError"
@@ -137,3 +141,79 @@ async def test_last_model_turn_receives_remaining_budget(system):
     budget = model.requests[-1].messages[-1].tool_result.data["run_budget"]
     assert budget["model_turns_remaining"] == 1 and budget["tool_calls_remaining"] == 4
     assert summary.run.status == "COMPLETED"
+
+
+async def test_verification_limit_survives_successful_edits(system, tmp_path):
+    check = ["python3", "tests/regression.py"]
+    runner = InMemoryRunner({}, {tuple(check): (1, "", "AssertionError"), ("other",): (0, "", "")})
+    steps = []
+    for i in range(4):
+        steps.append(("run_command", {"argv": check, "timeout_seconds": 10 + i}))
+        steps.append(("edit_file", {"operation": "create", "path": f"file{i}", "content": "ok"}))
+    steps.append(("run_command", {"argv": ["other"]}))
+    turns = [
+        [
+            ToolCallDelta(index=0, tool_name=name, arguments_json=json.dumps(args)),
+            TurnCompleted(stop_reason=StopReason.TOOLS),
+        ]
+        for name, args in steps
+    ]
+    turns.append([TextDelta(text="Done"), TurnCompleted(stop_reason=StopReason.END)])
+    app, _, model, run = system(turns, runner=runner, budget=Budget(max_model_turns=12))
+    summary = await app.execute(run.run_id)
+    assert summary.run.status == "COMPLETED"
+    assert sum(r.action.arguments.get("argv") == check for r in runner.executions) == 3
+    results = [m.tool_result for m in model.requests[-1].messages if m.tool_result]
+    assert results[6].status == "not_executed"
+    assert results[6].error.code == "VERIFICATION_RETRY_LIMIT"
+    assert results[-1].status == "succeeded"
+    trace = read_trace(tmp_path / "control", run.run_id)
+    assert any(s.title == "停止此项验证" and "tests/regression.py" in s.detail for s in trace.steps)
+
+
+async def test_missing_tools_report_only_absent_dependencies(system, tmp_path):
+    cmd = ("which", "node", "python3", "npm")
+    runner = InMemoryRunner({}, {cmd: (1, "/usr/bin/python3\n", "")})
+    turns = [
+        [
+            ToolCallDelta(
+                index=0, tool_name="run_command", arguments_json=json.dumps({"argv": cmd})
+            ),
+            TurnCompleted(stop_reason=StopReason.TOOLS),
+        ],
+        [TextDelta(text="Done"), TurnCompleted(stop_reason=StopReason.END)],
+    ]
+    app, _, model, run = system(turns, runner=runner)
+    summary = await app.execute(run.run_id)
+    assert summary.run.status == "COMPLETED"
+    result = model.requests[-1].messages[-1].tool_result
+    assert "缺少依赖 node, npm" in result.data["verification_stop"]
+    assert "substitute interpreter" in result.data["verification_guidance"]
+    trace = read_trace(tmp_path / "control", run.run_id)
+    assert result.data["verification_stop"] in trace.verification
+    assert any(s.detail == result.data["verification_stop"] for s in trace.steps)
+
+
+async def test_passing_check_clears_prior_verification_note(system, tmp_path):
+    cmd = ("node", "check.js")
+
+    class RepairedRunner(InMemoryRunner):
+        async def execute(self, request):
+            result = await super().execute(request)
+            self.command_results[cmd] = (0, "passed", "")
+            return result
+
+    runner = RepairedRunner({}, {cmd: (127, "", "[Errno 2] No such file or directory: 'node'")})
+    check = [
+        ToolCallDelta(index=0, tool_name="run_command", arguments_json=json.dumps({"argv": cmd})),
+        TurnCompleted(stop_reason=StopReason.TOOLS),
+    ]
+    app, _, _, run = system(
+        [check, check, [TextDelta(text="Passed"), TurnCompleted(stop_reason=StopReason.END)]],
+        runner=runner,
+    )
+    result = await app.execute(run.run_id)
+    assert result.run.status == "COMPLETED"
+    trace = read_trace(tmp_path / "control", run.run_id)
+    assert any(s.title == "停止此项验证" and "缺少依赖 node" in s.detail for s in trace.steps)
+    assert trace.verification == ""
