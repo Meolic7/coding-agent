@@ -37,6 +37,7 @@ from coding_harness.runtime.export_recovery import (
     preserve_export,
     publish_export,
 )
+from coding_harness.runtime.project_skills import discover, publish
 from coding_harness.runtime.run_setup import SetupRejected, validate_snapshot
 from coding_harness.runtime.run_summary import completed_summary
 from coding_harness.runtime.workspace_jobs import checkpoint_directory, checkpoint_snapshot, run_job
@@ -201,7 +202,10 @@ class DockerWorkspace:
         self.ready = True
         with self._prep_stage("释放验证容器"):
             await self.runner.result_committed(identity)
-        (self.root / "import.tar").unlink()
+        archive = self.root / "import.tar"
+        skills, skipped = await asyncio.to_thread(discover, archive)
+        publish(self.store, self.runner.run_id, skills, skipped)
+        archive.unlink()
         self.runner.task_mode = True
 
     async def reopen(self) -> None:

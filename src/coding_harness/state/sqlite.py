@@ -509,6 +509,22 @@ class SQLiteStore:
             ),
         )
 
+    def publish_project_skills(self, run_id: str, note: str, metadata: dict[str, object]) -> None:
+        """Bind the prepared workspace catalog to the initial request before model dispatch."""
+        with self.transaction():
+            run = self.read_run(run_id)
+            messages = self.messages(run_id)
+            if run.model_turns or len(messages) != 1 or messages[0].role != "user":
+                raise ValueError("Skills discovery requires an undispatched task")
+            if note:
+                first = messages[0]
+                updated = first.model_copy(update={"content": first.content + "\n\n" + note})
+                self.db.execute(
+                    "UPDATE messages SET data=? WHERE run_id=? AND message_id=?",
+                    (updated.model_dump_json(), run_id, first.message_id),
+                )
+            self._event(run_id, "skills.discovered", metadata)
+
     def append_message(self, message: Message) -> None:
         with self.transaction():
             self._message(message)
@@ -873,6 +889,15 @@ class SQLiteStore:
             )
         )
         self._message(Message(run_id=attempt.run_id, role="tool", tool_result=result))
+        path = attempt.action.arguments.get("path")
+        if (
+            attempt.action.tool_name == "read_file"
+            and result.status == "succeeded"
+            and isinstance(path, str)
+            and path.startswith(".agents/skills/")
+            and path.endswith("/SKILL.md")
+        ):
+            self._record_skill_read(attempt, result, path)
         run = self.read_run(attempt.run_id)
         if (
             run.approval_checkpoint is not None
@@ -889,6 +914,36 @@ class SQLiteStore:
                 "exit_code": result.exit_code,
                 "truncated": result.truncated,
                 "error_code": result.error.code if result.error else None,
+            },
+        )
+
+    def _record_skill_read(self, attempt: ToolAttempt, result: ToolResult, path: str) -> None:
+        row = self.db.execute(
+            "SELECT json_extract(data,'$.payload') FROM events WHERE run_id=? "
+            "AND json_extract(data,'$.kind')='skills.discovered' LIMIT 1",
+            (attempt.run_id,),
+        ).fetchone()
+        if not row:
+            return
+        catalog = json.loads(row[0])
+        skill = next((entry for entry in catalog["skills"] if entry["path"] == path), None)
+        start = attempt.action.arguments.get("start_line", 1)
+        content = result.data.get("content")
+        if not skill or not isinstance(content, str) or not isinstance(start, int):
+            return
+        if not any(
+            line.strip() for line in content.splitlines()[max(0, skill["body_line"] - start) :]
+        ):
+            return
+        self._event(
+            attempt.run_id,
+            "skill.loaded",
+            {
+                "name": skill["name"],
+                "path": path,
+                "tool_call_id": attempt.tool_call_id,
+                "source": "explicit" if skill["name"] in catalog["explicit"] else "implicit",
+                "content_hash": result.data.get("content_hash"),
             },
         )
 

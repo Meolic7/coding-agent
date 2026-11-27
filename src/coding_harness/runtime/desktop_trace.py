@@ -231,9 +231,12 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
     finished_stages = {
         e.payload["id"]: e.payload for e in events if e.kind == "workspace.stage_finished"
     }
+    skill_reads = {e.payload["tool_call_id"]: e for e in events if e.kind == "skill.loaded"}
     for event in events:
         data = event.payload
         when = event.timestamp.astimezone().strftime("%H:%M:%S")
+        if event.kind == "skills.discovered":
+            steps.append(Step(event.event_id, "", "发现项目技能", when, pretty(data)))
         if event.kind.startswith("dependency."):
             titles = {
                 "requested": "等待验证依赖审批",
@@ -388,6 +391,18 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                     detail,
                 )
             )
+            if loaded := skill_reads.get(call.tool_call_id):
+                skill = loaded.payload
+                mode = "点名调用" if skill["source"] == "explicit" else "按需读取"
+                steps.append(
+                    Step(
+                        loaded.event_id,
+                        tid,
+                        f"读取技能 · {skill['name']}",
+                        mode,
+                        f"{mode}\n{skill['path']}\n\n正文见同轮 read_file 的工具结果。",
+                    )
+                )
             if result and (reason := result.data.get("verification_stop")):
                 steps.append(
                     Step(
