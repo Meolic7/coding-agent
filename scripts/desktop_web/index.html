@@ -5,7 +5,8 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-src 'none'">
   <title>Coding Agent · 轨迹控制台</title>
   <link rel="stylesheet" href="console.css"><link rel="stylesheet" href="desktop.css">
-  <script defer src="desktop.js"></script>
+  <link rel="stylesheet" href="study.css">
+  <script defer src="desktop.js"></script><script defer src="study.js"></script>
 </head>
 <body>
 <a class="skip" href="#conversation">跳到对话</a>
@@ -13,12 +14,15 @@
   <div class="brand"><b class="mark" aria-hidden="true">›_</b> Coding Agent</div>
   <div class="crumb"><i aria-hidden="true">/</i><b id="folder">未选择项目</b></div>
   <button type="button" id="project" class="quiet">选择项目…</button>
+  <span class="study-crumb" hidden>学习笔记本</span>
+  <button id="study-back" hidden>返回编程工作区</button>
 </header>
 <nav class="mobile" aria-label="工作区视图">
   <button data-pane="side">会话</button><button data-pane="center" aria-pressed="true">工作区</button><button data-pane="trace">执行轨迹</button>
 </nav>
 <main class="app-frame" data-pane="center">
   <aside class="sidebar">
+    <button id="study-open">学习笔记本 <span aria-hidden="true">↗</span></button>
     <button class="new" id="new"><span aria-hidden="true">＋</span> 新对话</button>
     <h2 class="section-label">会话记录</h2><div id="sessions"></div>
     <div class="side-bottom"><h2 class="section-label">工作区设置</h2>
@@ -42,6 +46,47 @@
     <div id="traceBody"></div>
   </aside>
 </main>
+<main id="study" hidden>
+  <aside class="book-rail">
+    <h2>学习笔记本</h2>
+    <form id="book-create"><label for="book-name">新笔记本</label>
+      <input id="book-name" placeholder="学习主题" required maxlength="180"><button>创建</button>
+    </form>
+    <nav id="book-list" aria-label="笔记本列表"></nav>
+  </aside>
+  <section class="lesson-pane">
+    <header><h1 id="book-title">学习笔记本</h1>
+      <div class="study-fields" id="lesson-options" hidden>
+        <label>教学方式 <select id="teach-mode"></select></label>
+        <label>教学来源 <select id="teach-source"></select></label>
+      </div>
+    </header>
+    <div id="lessons"></div>
+    <form id="lesson-form" hidden>
+      <label for="lesson-question">向家教提问</label>
+      <textarea id="lesson-question" rows="2" maxlength="6000" required placeholder="想先学什么？也可以请家教出题或整理比较表。"></textarea>
+      <div class="row"><small>提问会将问题、近期对话和检索片段发送给 DeepSeek。</small><button class="send">发送</button></div>
+    </form>
+    <p id="study-status" role="status"></p>
+  </section>
+  <aside class="source-rail" id="library" hidden><h2>资料库</h2>
+    <div class="study-actions"><button id="source-upload">上传资料</button><button id="papers-open">查找 arXiv 论文</button></div>
+    <div id="study-sources"></div>
+  </aside>
+</main>
+<dialog id="papers" aria-labelledby="papers-title">
+  <div class="row"><h2 id="papers-title">查找 arXiv 论文</h2><button id="papers-close">关闭</button></div>
+  <form id="paper-form"><label for="paper-query">关键词、arXiv 编号、链接或学习目标</label>
+    <input id="paper-query" required maxlength="400" placeholder="例如 attention mechanism">
+    <div class="study-actions"><button value="search">搜索</button><button value="recommend">按目标推荐 · DeepSeek</button><button value="direct">按编号直接加入</button></div>
+  </form>
+  <p id="paper-status" role="status"></p><div id="paper-results"></div>
+</dialog>
+<dialog id="reader" aria-labelledby="reader-title">
+  <div class="row"><h2 id="reader-title"></h2><button id="reader-close">关闭</button></div>
+  <div class="study-actions"><button id="page-prev">上一页</button><span id="page-count"></span><button id="page-next">下一页</button></div>
+  <blockquote id="passage" hidden></blockquote><div id="page-body"></div>
+</dialog>
 <dialog id="approval" aria-labelledby="confirmation-title">
   <h2 id="confirmation-title"></h2><p id="confirmation-body"></p>
   <form method="dialog"><button autofocus value="cancel">取消</button><button id="confirm" class="send" value="confirm">确认</button></form>

@@ -771,6 +771,16 @@ class DesktopController:
     def close(self):
         self._pool.shutdown(wait=True, cancel_futures=True)
 
+    def study_notebook(self, choose, save):
+        from study_desktop import StudyDesktop
+
+        return StudyDesktop(
+            STATE / "study" / "notebooks.sqlite3",
+            lambda: MODELS[self.settings["model"]],
+            choose,
+            save,
+        )
+
 
 if __name__ == "__main__":
     # pythonw -I omits the script directory from sys.path.

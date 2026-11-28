@@ -19,6 +19,7 @@ class _ConsoleBridge:
         self._controller = controller
         self._window = None
         self._secured = False
+        self._study = None
 
     def _require_console(self):
         if not self._secured or not _is_console(self._window.get_current_url()):
@@ -27,6 +28,33 @@ class _ConsoleBridge:
     def state(self, revision=-1):
         self._require_console()
         return self._controller.state(revision)
+
+    def study(self, name, payload=None):
+        self._require_console()
+        try:
+            if self._study is None:
+                self._study = self._controller.study_notebook(
+                    self._choose_source, self._save_lesson
+                )
+            return {"ok": True, "data": self._study.action(name, payload or {})}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc) or "笔记本操作失败。"}
+
+    def _choose_source(self):
+        import webview
+
+        files = self._window.create_file_dialog(
+            webview.FileDialog.OPEN, file_types=("学习资料 (*.pdf;*.docx;*.pptx;*.md;*.txt;*.csv)",)
+        )
+        return files[0] if files else None
+
+    def _save_lesson(self):
+        import webview
+
+        files = self._window.create_file_dialog(
+            webview.FileDialog.SAVE, save_filename="学习笔记.md", file_types=("Markdown (*.md)",)
+        )
+        return files[0] if files else None
 
     def action(self, name, payload=None):
         self._require_console()
@@ -54,7 +82,14 @@ def run_webview(controller, page_dir):
     import webview
 
     page_dir = Path(page_dir).resolve(strict=True)
-    for asset in ("index.html", "console.css", "desktop.css", "desktop.js"):
+    for asset in (
+        "index.html",
+        "console.css",
+        "desktop.css",
+        "desktop.js",
+        "study.js",
+        "study.css",
+    ):
         if not (page_dir / asset).is_file():
             raise FileNotFoundError(f"桌面界面缺少文件：{asset}")
     webview.settings["ALLOW_FILE_URLS"] = False
@@ -120,7 +155,7 @@ def run_webview(controller, page_dir):
             window.load_url(APP_URL)
 
     def closing():
-        if controller.busy:
+        if controller.busy or (bridge._study and bridge._study.busy):
             ctypes.windll.user32.MessageBoxW(
                 None, "任务正在运行，结束后即可关闭窗口。", "Coding Agent", 0x40
             )

@@ -1,0 +1,46 @@
+#study-open { display:flex; align-items:center; justify-content:space-between; width:100%; text-align:left; padding:8px 12px; margin-bottom:10px; font-weight:600 }
+#study-open span { color:var(--muted) }
+body.studying .bar .crumb,body.studying #project,body.studying .mobile,body.studying .app-frame { display:none }
+.study-crumb { border-left:1px solid var(--line); padding-left:16px; color:var(--muted) }
+#study-back { margin-left:auto }
+#study { height:calc(100dvh - 56px); display:grid; grid-template-columns:clamp(175px,17vw,245px) minmax(0,1fr) clamp(230px,22vw,340px) }
+#study label,#papers label { font-size:13px; color:var(--muted) }
+.book-rail,.source-rail { padding:24px 16px; overflow:auto }
+.book-rail { background:var(--rail); border-right:1px solid var(--line) }
+.source-rail { border-left:1px solid var(--line) }
+#book-create { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px; margin:22px 0 18px }
+#book-create label { grid-column:1/-1 }
+#book-create input,#paper-query { width:100%; min-width:0 }
+#book-list button,.source-row { display:block; text-align:left; width:100%; overflow-wrap:anywhere; padding:9px }
+#book-list [aria-current=true] { background:var(--wash); font-weight:650; border-left:2px solid var(--ink) }
+.lesson-pane { min-width:0; min-height:0; display:flex; flex-direction:column; padding:24px clamp(16px,3vw,48px) 12px }
+.study-fields,.study-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:12px 0 }
+.study-fields select { max-width:22ch }
+.study-actions button,#book-create button,.lesson-actions button,#study-back { border:1px solid var(--line) }
+#lessons { flex:1; min-height:0; overflow:auto; padding:12px 2px }
+#lessons article { border-top:1px solid var(--line); padding:16px 0; overflow-wrap:anywhere }
+.lesson-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px }
+#lesson-form { border-top:1px solid var(--line); padding-top:10px }
+#lesson-question { display:block; resize:vertical; width:100%; margin:6px 0; padding:9px; border:1px solid var(--control); background:var(--paper); color:var(--ink) }
+#lesson-preview,#page-body pre,#passage { white-space:pre-wrap; overflow-wrap:anywhere }
+#study-status,#paper-status,.source-row small { color:var(--muted); font-size:13px }
+.source-row small { display:block }
+#papers,#reader { width:min(760px,94vw); max-height:88dvh; overflow:auto; background:var(--paper) }
+#reader { width:min(1000px,95vw) }
+#reader .row h2 { overflow-wrap:anywhere; min-width:0 }
+#reader .row button { flex-shrink:0 }
+#page-body img { display:block; width:100%; height:auto; border:1px solid var(--line) }
+#page-body pre { font:inherit }
+#passage { margin:10px 0; padding:8px 14px; border-left:2px solid var(--ink); background:var(--wash) }
+#paper-form { margin:14px 0 }
+#paper-results article { padding:12px 0; border-top:1px solid var(--line) }
+.study-table { overflow:auto }
+.study-table table { border-collapse:collapse }
+.study-table th,.study-table td { padding:6px 10px; text-align:left; border:1px solid var(--line) }
+@media(max-width:900px) {
+  #study { display:flex; flex-direction:column; height:auto }
+  .book-rail,.source-rail,.lesson-pane { padding:14px; border:0 }
+  .book-rail { order:0 } .source-rail { order:1; border-bottom:1px solid var(--line) } .lesson-pane { order:2 }
+  #book-create { margin:6px 0 } #book-list { display:flex; overflow:auto } #book-list button { width:auto; flex-shrink:0 }
+  #lessons { min-height:110px; max-height:55dvh }
+}

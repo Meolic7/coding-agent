@@ -1,0 +1,259 @@
+"""Local notebook documents, page previews and passage retrieval."""
+
+import base64
+import hashlib
+import io
+import json
+import re
+import sqlite3
+import threading
+import zipfile
+from contextlib import closing, contextmanager
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+import pypdfium2 as pdfium
+
+MAX_FILE = 32 * 1024 * 1024
+PDF_LOCK = threading.Lock()
+MODES = {
+    "互动家教": (
+        "每次只讲一个概念，先举例建立直觉，再解释原理。"
+        "最后提一个检查理解的问题，按学生的回答调整下一步。"
+    ),
+    "系统讲义": (
+        "写出学习目标、先修知识、分节解释、例子和小结。按学生要求改用比较表、报告或提纲。"
+    ),
+    "练习测验": (
+        "按材料出一道题，等学生尝试后再给反馈或提示。根据表现调整难度，学生要求时给出解答。"
+    ),
+}
+
+
+def tokens(text):
+    parts = []
+    for word in re.findall(r"[\u3400-\u9fff]+|[^\W_]+", text.casefold()):
+        # Handle mixed Chinese/Latin terms without a language-specific model download.
+        for token in re.findall(r"[\u3400-\u9fff]+|[a-z0-9]+", word):
+            if "\u3400" <= token[0] <= "\u9fff":
+                parts.extend(token[i : i + 2] for i in range(max(1, len(token) - 1)))
+            else:
+                parts.append(token)
+    return parts
+
+
+def document_pages(kind, data):
+    if kind == "pdf":
+        with PDF_LOCK, pdfium.PdfDocument(data) as doc:
+            if len(doc) > 1200:
+                raise ValueError("单份 PDF 最多支持 1200 页。")
+            pages = []
+            for page in doc:
+                with closing(page), closing(page.get_textpage()) as text:
+                    pages.append(text.get_text_bounded().replace("\r\n", "\n"))
+        return pages
+    if kind in {"docx", "pptx"}:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            names = (
+                ["word/document.xml"]
+                if kind == "docx"
+                else sorted(
+                    (s for s in archive.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", s)),
+                    key=lambda s: int(re.search(r"(\d+)\.xml", s)[1]),
+                )
+            )
+            if sum(archive.getinfo(s).file_size for s in names) > MAX_FILE:
+                raise ValueError("解压后的文档太大。")
+            pages = []
+            for name in names:
+                root = ET.fromstring(archive.read(name))
+                paragraphs = [
+                    "".join(t.text or "" for t in p.findall(".//{*}t"))
+                    for p in root.findall(".//{*}p")
+                ]
+                pages.append("\n".join(paragraphs))
+            if kind == "pptx":
+                return pages
+            text = "\n".join(pages)
+    elif kind in {"txt", "md", "csv", "chat"}:
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = data.decode("gb18030")
+    else:
+        raise ValueError("支持 PDF、DOCX、PPTX、TXT、Markdown 和 CSV。")
+    return [text[i : i + 6000] for i in range(0, len(text), 6000)]
+
+
+class Library:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.db() as db:
+            db.executescript("""
+            CREATE TABLE IF NOT EXISTS books(id INTEGER PRIMARY KEY, title TEXT, mode TEXT);
+            CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY,
+                book INTEGER REFERENCES books,
+                title TEXT, kind TEXT, origin TEXT, digest TEXT, data BLOB, pages INTEGER,
+                searchable INTEGER, UNIQUE(book,digest));
+            CREATE TABLE IF NOT EXISTS pages(source INTEGER REFERENCES sources, number INTEGER,
+                text TEXT, PRIMARY KEY(source,number));
+            CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(words, book UNINDEXED,
+                source UNINDEXED, page UNINDEXED, excerpt UNINDEXED);
+            CREATE TABLE IF NOT EXISTS lessons(id INTEGER PRIMARY KEY,
+                book INTEGER REFERENCES books,
+                question TEXT, answer TEXT, mode TEXT, refs TEXT);
+            """)
+
+    @contextmanager
+    def db(self):
+        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
+            yield db
+
+    def snapshot(self, book=None):
+        with self.db() as db:
+            books = [dict(r) for r in db.execute("SELECT * FROM books ORDER BY id DESC")]
+            if book is None and books:
+                book = books[0]["id"]
+            if book is not None and not any(b["id"] == book for b in books):
+                raise ValueError("找不到这本笔记本。")
+            sources = db.execute(
+                "SELECT id,title,kind,origin,pages,searchable FROM sources "
+                "WHERE book=? ORDER BY id",
+                (book,),
+            )
+            lessons = db.execute("SELECT * FROM lessons WHERE book=? ORDER BY id", (book,))
+            return dict(
+                books=books,
+                book=book,
+                modes=list(MODES),
+                sources=list(map(dict, sources)),
+                lessons=[dict(r) | {"refs": json.loads(r["refs"])} for r in lessons],
+            )
+
+    def create(self, title):
+        if not title.strip() or len(title) > 180:
+            raise ValueError("笔记本名称需为 1 至 180 个字符。")
+        with self.db() as db:
+            return db.execute(
+                "INSERT INTO books(title,mode) VALUES(?,?)", (title.strip(), "互动家教")
+            ).lastrowid
+
+    def mode(self, book, mode):
+        if mode not in MODES:
+            raise ValueError("未知教学方式。")
+        with self.db() as db:
+            db.execute("UPDATE books SET mode=? WHERE id=?", (mode, book))
+
+    def add(self, book, title, kind, data, origin=""):
+        if not data or len(data) > MAX_FILE:
+            raise ValueError("文件为空或超过 32 MiB。")
+        digest = hashlib.sha256(data).hexdigest()
+        pages = document_pages(kind, data)
+        if not pages or sum(map(len, pages)) > 4_000_000:
+            raise ValueError("资料为空或正文超过 400 万字符。")
+        with self.db() as db:
+            row = db.execute(
+                """INSERT INTO sources(book,title,kind,origin,digest,data,pages,searchable)
+                VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(book,digest) DO NOTHING RETURNING id""",
+                (
+                    book,
+                    title,
+                    kind,
+                    origin,
+                    digest,
+                    data,
+                    len(pages),
+                    any(p.strip() for p in pages),
+                ),
+            ).fetchone()
+            if not row:
+                return db.execute(
+                    "SELECT id FROM sources WHERE book=? AND digest=?", (book, digest)
+                ).fetchone()[0]
+            source = row[0]
+            for number, page in enumerate(pages, 1):
+                db.execute("INSERT INTO pages VALUES(?,?,?)", (source, number, page))
+                for i in range(0, len(page), 950):
+                    excerpt = page[i : i + 1100].strip()
+                    if excerpt:
+                        db.execute(
+                            "INSERT INTO passages VALUES(?,?,?,?,?)",
+                            (
+                                " ".join(tokens(title + " " + excerpt)),
+                                book,
+                                source,
+                                number,
+                                excerpt,
+                            ),
+                        )
+            return source
+
+    def read(self, book, source, number):
+        with self.db() as db:
+            row = db.execute(
+                """SELECT title,kind,pages,text FROM sources s JOIN pages p
+                ON p.source=s.id WHERE book=? AND s.id=? AND number=?""",
+                (book, source, number),
+            ).fetchone()
+            if not row:
+                raise ValueError("找不到资料或页码。")
+            result = dict(row)
+            if row["kind"] == "pdf":
+                data = db.execute("SELECT data FROM sources WHERE id=?", (source,)).fetchone()[0]
+                with PDF_LOCK, pdfium.PdfDocument(data) as doc, closing(doc[number - 1]) as page:
+                    scale = min(2.5, 1800 / max(page.get_size()))
+                    with closing(page.render(scale=scale)) as bitmap:
+                        output = io.BytesIO()
+                        bitmap.to_pil().convert("RGB").save(output, format="PNG")
+                        result["image"] = base64.b64encode(output.getvalue()).decode("ascii")
+            return result
+
+    def retrieve(self, book, query, source=None):
+        terms = list(dict.fromkeys(tokens(query)))[:80]
+        filters = "p.book=?"
+        args = [book]
+        if source is not None:
+            filters += " AND p.source=?"
+            args.append(source)
+        select = """SELECT s.id AS source,s.title,s.kind,p.page,p.excerpt FROM passages p
+                    JOIN sources s ON s.id=p.source WHERE """
+        with self.db() as db:
+            if terms:
+                matches = db.execute(
+                    select + filters + " AND passages MATCH ? ORDER BY rank LIMIT 6",
+                    (*args, " OR ".join('"' + t + '"' for t in terms)),
+                ).fetchall()
+                if matches:
+                    return list(map(dict, matches))
+            # A request like "start the lesson" can have no vocabulary in common with a paper.
+            rows = db.execute(
+                "SELECT * FROM (SELECT r.*, row_number() OVER "
+                "(PARTITION BY source ORDER BY page) AS n FROM ("
+                + select
+                + filters
+                + ") r) ORDER BY n,source LIMIT 6",
+                args,
+            )
+            return [
+                {key: r[key] for key in ("source", "title", "kind", "page", "excerpt")}
+                for r in rows
+            ]
+
+    def record(self, book, question, answer, mode, refs):
+        with self.db() as db:
+            db.execute(
+                "INSERT INTO lessons(book,question,answer,mode,refs) VALUES(?,?,?,?,?)",
+                (book, question, answer, mode, json.dumps(refs, ensure_ascii=False)),
+            )
+
+    def lesson(self, book, lesson):
+        with self.db() as db:
+            row = db.execute(
+                "SELECT * FROM lessons WHERE book=? AND id=?", (book, lesson)
+            ).fetchone()
+            if not row:
+                raise ValueError("找不到这次问答。")
+            return dict(row)
