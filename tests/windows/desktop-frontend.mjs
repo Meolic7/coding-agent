@@ -40,6 +40,7 @@ function installFixture() {
     settings, choices: { model: ['Flash'], effort: ['关闭', '高'], strategy: ['工具证据摘要'], mode: ['手动审批', '自动审批'] },
   };
   window.recordedActions = [];
+  window.showProgress = live => { state.live = live; state.busy = !!live; state.revision++; };
   window.pywebview = { api: {
     async titlebar(...colors) { window.captionColors = colors; },
     async state(revision = -1) {
@@ -194,6 +195,14 @@ try {
   await click('button[data-pane="center"]');
   await click('[data-tab="chat"]');
   assert.ok(await visible('#message'), 'return to conversation');
+  await evaluate("showProgress({turn:'m4',phase:'thinking',text:''})");
+  await eventually(() => evaluate("document.querySelector('#live-status')?.textContent === '模型正在思考'"), 'thinking before text');
+  await evaluate("showProgress({turn:'m4',phase:'text',text:'第一段'})");
+  await eventually(() => evaluate("document.querySelector('#live-text')?.textContent === '第一段'"), 'first text while busy');
+  await evaluate("window.firstBody=document.querySelector('#live-text'); showProgress({turn:'m4',phase:'text',text:'第一段\\n第二段'})");
+  await eventually(() => evaluate("firstBody === document.querySelector('#live-text') && firstBody.textContent.endsWith('第二段')"), 'update in place');
+  await evaluate("showProgress(null)");
+  await eventually(() => evaluate("!document.querySelector('#live-text') && document.querySelector('.answer strong') && !document.querySelector('#view').textContent.includes('第一段')"), 'final transcript replaces preview');
   console.log('Approval and navigation passed.');
 } finally {
   if (browser) {

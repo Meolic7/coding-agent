@@ -167,7 +167,7 @@ function fileRows(patch) {
 
 function chat() {
   const content = document.createDocumentFragment();
-  for (const msg of state.messages) {
+  for (const [index,msg] of state.messages.entries()) {
     const user = msg.role === 'user';
     const entry = el('article',user ? 'user-message' : 'answer');
     const head = el('div',user ? 'row' : 'by');
@@ -175,8 +175,18 @@ function chat() {
       const mark = el('b','mark small-mark','›_'); mark.setAttribute('aria-hidden','true'); head.append(mark);
     }
     head.append(el('strong','',user ? '你' : 'Coding Agent'));
-    if (!user && msg.status) head.append(el('small','',msg.status));
-    entry.append(head,user ? el('p','',msg.text) : markdown(msg.text || '…'));
+    if (!user && state.live && index === state.messages.length - 1) {
+      const status = el('small');
+      status.id = 'live-status';
+      status.setAttribute('role','status');
+      head.append(status);
+      const body = el('div','live-text');
+      body.id = 'live-text';
+      entry.append(head,body);
+    } else {
+      if (!user && msg.status) head.append(el('small','',msg.status));
+      entry.append(head,user ? el('p','',msg.text) : markdown(msg.text || '…'));
+    }
     content.append(entry);
   }
   if (!state.messages.length) {
@@ -277,15 +287,28 @@ function patches() {
 
 function renderView(force = false) {
   if (!state) return;
-  const data = tab === 'chat' ? [state.messages,state.project,state.exported,state.patch,state.dependency] :
+  const data = tab === 'chat' ? [state.messages,state.project,state.exported,state.patch,state.dependency,!!state.live] :
     tab === 'patch' ? [state.exported,state.canReexport,state.patch,patchRead?.error,typeof patchRead?.text] : state.result;
-  if (!changed('view',[state.sessionId,state.runId,tab,data]) && !force) return;
+  const rebuild = changed('view',[state.sessionId,state.runId,tab,data]) || force;
+  const live = tab === 'chat' && state.live;
+  if (!rebuild && !live) return;
   const view = $('#view');
   const atEnd = view.scrollHeight - view.scrollTop - view.clientHeight < 12;
   const oldTop = view.scrollTop;
-  if (tab === 'chat') view.replaceChildren(chat());
-  else if (tab === 'patch') view.replaceChildren(patches());
-  else view.replaceChildren(el('h2','','执行结果'),el('pre','result-text',state.result || '当前提交还没有执行结果。'));
+  if (rebuild) {
+    if (tab === 'chat') view.replaceChildren(chat());
+    else if (tab === 'patch') view.replaceChildren(patches());
+    else view.replaceChildren(el('h2','','执行结果'),el('pre','result-text',state.result || '当前提交还没有执行结果。'));
+  }
+  if (live) {
+    const tool = state.steps.find(s => s.parent === live.turn && s.status === '已开始');
+    const phase = {waiting:'等待模型响应',thinking:'模型正在思考',text:'正在回复',
+      tool:'正在准备调用 '+live.tool,received:'本轮输出已接收'};
+    const status = tool ? '正在执行 '+tool.title : phase[live.phase];
+    if ($('#live-status').textContent !== status) $('#live-status').textContent = status;
+    const text = (live.clipped ? '…\n' : '') + live.text;
+    if ($('#live-text').textContent !== text) $('#live-text').textContent = text;
+  }
   view.scrollTop = tab === 'chat' && (atEnd || followChat) ? view.scrollHeight : force ? 0 : oldTop;
   if (tab === 'chat') followChat = false;
   controls();
@@ -520,7 +543,7 @@ async function connect() {
       connectionError = '读取桌面状态失败。'+(error.message || error);
       message($('#problem'),connectionError);
     }
-    window.setTimeout(poll,700);
+    window.setTimeout(poll,state?.busy ? 300 : 700);
   }
   poll();
 }

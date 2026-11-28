@@ -4,7 +4,6 @@ import asyncio
 import ctypes
 import json
 import os
-import queue
 import re
 import sqlite3
 import subprocess
@@ -108,6 +107,7 @@ def launch_task(project, task, budget, announce, *, model_options=None):
             env={
                 **os.environ,
                 "HARNESS_DESKTOP_VERIFICATION": "1",
+                "HARNESS_DESKTOP_STREAM": "1",
                 "PSModulePath": str(powershell.parent / "Modules"),
             },
         ) as proc,
@@ -124,6 +124,8 @@ def launch_task(project, task, budget, announce, *, model_options=None):
                 continue
             if obj.get("event") == "run.created":
                 announce(obj["run_id"])
+            elif obj.get("event") == "model.progress":
+                announce(obj)
             else:
                 result = obj
         proc.wait()
@@ -286,11 +288,12 @@ def run_desktop_task(project, task, budget, announce, mode, model_options=None):
         project = str(patch.project)
     created = []
 
-    def on_created(rid):
-        created.append(rid)
-        announce(rid)
+    def on_event(event):
+        if isinstance(event, str):
+            created.append(event)
+        announce(event)
 
-    rid, error = launch_task(project, task, budget, on_created, model_options=model_options)
+    rid, error = launch_task(project, task, budget, on_event, model_options=model_options)
     notice = ""
     if mode == AUTO and rid:
         try:
@@ -345,9 +348,10 @@ class DesktopController:
     def __init__(self):
         self._lock = RLock()
         self._pool = ThreadPoolExecutor(max_workers=2)
-        self._announced = queue.SimpleQueue()
+        self._created_id = None
         self._job = self._reader = None
         self._kind = self._pending = ""
+        self._live = None
         self.choose_directory = None
         self.revision = 0
         self.project = self.notice = ""
@@ -469,9 +473,27 @@ class DesktopController:
             self._open(sid, rid)
             self._pending = ""
 
+    def _on_event(self, event):
+        # Keep the preview bounded even when the WebView is minimized and stops polling.
+        with self._lock:
+            if isinstance(event, str):
+                self._created_id = event
+            elif self._kind == "send" and event["run_id"] == (self._created_id or self.rid):
+                if not self._live or self._live["turn"] != event["turn"]:
+                    self._live = dict(turn=event["turn"], text="", clipped=False)
+                self._live.update(phase=event["phase"], tool="")
+                if event["phase"] == "text":
+                    text = self._live["text"] + event["value"]
+                    self._live["clipped"] |= len(text) > 32000
+                    self._live["text"] = text[-32000:]
+                elif event["phase"] == "tool":
+                    self._live["tool"] = event["value"]
+                self.revision += 1
+
     def _poll(self):
-        while not self._announced.empty():
-            self._follow(self._announced.get())
+        if self._created_id:
+            self._follow(self._created_id)
+            self._created_id = None
         if self._job and self._job.done():
             future, self._job = self._job, None
             try:
@@ -496,6 +518,7 @@ class DesktopController:
                     ]
                 )
             self._pending = self._kind = ""
+            self._live = None
             self.revision += 1
         if self._reader and self._reader[1].done():
             rid, future = self._reader
@@ -572,6 +595,9 @@ class DesktopController:
                 ],
                 turns=[dict(id=rid, title=title) for rid, title in turns],
                 messages=messages,
+                live=self._live.copy()
+                if self._live and messages and messages[-1]["status"] in {"已创建", "执行中"}
+                else None,
                 steps=[
                     dict(
                         key=s.key,
@@ -720,7 +746,7 @@ class DesktopController:
                 self.project,
                 task,
                 s["total"],
-                self._announced.put,
+                self._on_event,
                 s["mode"],
                 options,
             )

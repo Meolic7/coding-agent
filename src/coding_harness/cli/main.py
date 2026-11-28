@@ -2838,6 +2838,9 @@ def run(
     registered_plan: Annotated[str | None, typer.Option(help="Registered plan ID.")] = None,
     trial_id: Annotated[str | None, typer.Option(help="Registered trial slot ID.")] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
+    stream_events: Annotated[
+        bool, typer.Option(envvar="HARNESS_DESKTOP_STREAM", help="Emit live progress with --json.")
+    ] = False,
 ) -> None:
     """Run the explicitly configured model or JSON script in Docker and export a frozen diff."""
     settings = options(ctx)
@@ -2942,6 +2945,12 @@ def run(
                 trial=reference,
             )
         current_run_id = created.run_id
+        if as_json and stream_events:
+            from coding_harness.cli.stream_events import ProgressModel
+
+            application.loop.model = ProgressModel(
+                application.loop.model, lambda event: typer.echo(json.dumps(event))
+            )
         summary = asyncio.run(execute_cli_run(application, created.run_id))
         artifacts = {}
         if any(event.kind == "workspace.exported" for event in store.events(created.run_id)):
