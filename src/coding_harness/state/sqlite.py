@@ -528,13 +528,15 @@ class SQLiteStore:
             ),
         )
 
-    def publish_project_skills(self, run_id: str, note: str, metadata: dict[str, object]) -> None:
-        """Bind the prepared workspace catalog to the initial request before model dispatch."""
+    def publish_task_context(
+        self, run_id: str, kind: str, note: str, metadata: dict[str, object]
+    ) -> None:
+        """Bind prepared workspace guidance and its trace to the same initial message."""
         with self.transaction():
             run = self.read_run(run_id)
             messages = self.messages(run_id)
             if run.model_turns or len(messages) != 1 or messages[0].role != "user":
-                raise ValueError("Skills discovery requires an undispatched task")
+                raise ValueError("Workspace guidance requires an undispatched task")
             if note:
                 first = messages[0]
                 updated = first.model_copy(update={"content": first.content + "\n\n" + note})
@@ -542,7 +544,7 @@ class SQLiteStore:
                     "UPDATE messages SET data=? WHERE run_id=? AND message_id=?",
                     (updated.model_dump_json(), run_id, first.message_id),
                 )
-            self._event(run_id, "skills.discovered", metadata)
+            self._event(run_id, kind, metadata)
 
     def append_message(self, message: Message) -> None:
         with self.transaction():

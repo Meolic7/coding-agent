@@ -240,6 +240,7 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
         e.payload["id"]: e.payload for e in events if e.kind == "workspace.stage_finished"
     }
     skill_reads = {e.payload["tool_call_id"]: e for e in events if e.kind == "skill.loaded"}
+    rule_steps: list[tuple[str, str]] = []
     for event in events:
         if event.kind in {"user.instruction_queued", "user.instruction_delivered"}:
             delivered = event.kind == "user.instruction_delivered"
@@ -272,6 +273,14 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
             )
         data = event.payload
         when = event.timestamp.astimezone().strftime("%H:%M:%S")
+        if event.kind == "rules.loaded":
+            rules = data.get("rules")
+            if isinstance(rules, list):
+                for rule in rules:
+                    if isinstance(rule, dict) and isinstance(text := rule.get("text"), str):
+                        rule_steps.append((f"本轮规则 · {rule['source']}", text))
+            if notice := data.get("notice"):
+                steps.append(Step(event.event_id, "", "项目规则读取提示", when, str(notice)))
         if event.kind == "skills.discovered":
             steps.append(Step(event.event_id, "", "发现项目技能", when, pretty(data)))
         if event.kind.startswith("dependency."):
@@ -396,6 +405,9 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
             title += f" · 重试第 {retry_of} 轮"
             retry_of = None
         steps.append(Step(tid, "", title, status, detail))
+        if not tid.startswith("summary_"):
+            for rule_index, (rule_title, rule_text) in enumerate(rule_steps):
+                steps.append(Step(f"{tid}_rule_{rule_index}", tid, rule_title, "已载入", rule_text))
         if tid in corrections:
             retry_of = number
             feedback = messages[corrections[tid]]

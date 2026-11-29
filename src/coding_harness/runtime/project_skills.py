@@ -11,6 +11,7 @@ import yaml
 from yaml.nodes import MappingNode, Node, ScalarNode
 
 from coding_harness.contracts.interfaces import StateStore
+from coding_harness.runtime.project_rules import PromptRule, read_agents
 
 NAME = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 SKILL_PATH = re.compile(rf"\.agents/skills/({NAME})/SKILL\.md")
@@ -82,11 +83,24 @@ def _implicit(stream: IO[bytes]) -> bool:
 
 
 def discover(archive: Path) -> tuple[list[Skill], dict[str, str]]:
+    skills, skipped, _, _ = discover_workspace(archive)
+    return skills, skipped
+
+
+def discover_workspace(archive: Path) -> tuple[list[Skill], dict[str, str], list[PromptRule], str]:
     headers = {}
     policies = {}
     skipped = {}
+    rules: list[PromptRule] = []
+    notice = ""
     with tarfile.open(archive, "r:") as tar:
         for member in tar:
+            if member.isfile() and member.name == "project/AGENTS.md":
+                rule_stream = tar.extractfile(member)
+                if rule_stream is not None:
+                    with rule_stream:
+                        rules, notice = read_agents(rule_stream)
+                continue
             if not member.isfile() or not member.name.startswith("project/.agents/skills/"):
                 continue
             path = member.name.removeprefix("project/")
@@ -106,11 +120,18 @@ def discover(archive: Path) -> tuple[list[Skill], dict[str, str]]:
                         policies[name] = _implicit(stream)
                 except (ValueError, yaml.YAMLError, RecursionError) as exc:
                     skipped[name] = str(exc) if type(exc) is ValueError else "无法解析 UTF-8 YAML"
-    return [
-        Skill(name, description, f".agents/skills/{name}/SKILL.md", line, policies.get(name, True))
-        for name, (description, line) in sorted(headers.items())
-        if name not in skipped
-    ], skipped
+    return (
+        [
+            Skill(
+                name, description, f".agents/skills/{name}/SKILL.md", line, policies.get(name, True)
+            )
+            for name, (description, line) in sorted(headers.items())
+            if name not in skipped
+        ],
+        skipped,
+        rules,
+        notice,
+    )
 
 
 def catalog(task: str, skills: list[Skill]) -> tuple[str, list[str]]:
@@ -139,8 +160,9 @@ def publish(store: StateStore, run_id: str, skills: list[Skill], skipped: dict[s
     if not skills and not skipped:
         return
     note, explicit = catalog(store.read_run(run_id).task_text, skills)
-    store.publish_project_skills(
+    store.publish_task_context(
         run_id,
+        "skills.discovered",
         note,
         {"skills": [asdict(s) for s in skills], "explicit": explicit, "skipped": skipped},
     )

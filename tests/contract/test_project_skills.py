@@ -6,7 +6,8 @@ import pytest
 
 from coding_harness.contracts.types import StopReason, TextDelta, ToolCallDelta, TurnCompleted
 from coding_harness.runtime.desktop_trace import read_trace
-from coding_harness.runtime.project_skills import catalog, discover, publish
+from coding_harness.runtime.project_rules import AGENTS_LIMIT, read_agents
+from coding_harness.runtime.project_skills import catalog, discover, discover_workspace, publish
 from coding_harness.testing import InMemoryRunner
 
 pytestmark = pytest.mark.contract
@@ -51,6 +52,17 @@ def test_discovery_scope_metadata_and_policy(tmp_path):
     assert names == ["check-ui"] and PATH in note
     assert "accessible state" not in note
     assert catalog("用 $check-ui-extra", skills) == ("", [])
+
+
+def test_only_root_instructions_load_and_bad_text_is_nonfatal(tmp_path):
+    skills, _, rules, notice = discover_workspace(
+        archive(tmp_path, {"nested/AGENTS.md": "other", "AGENTS.md": "根目录", PATH: SKILL})
+    )
+    assert skills and [r.text for r in rules] == ["根目录"] and not notice
+    assert read_agents(io.BytesIO(b"\xff\x01"))[0] == []
+    raw = b"a" * (AGENTS_LIMIT - 1) + "中文".encode()
+    truncated, notice = read_agents(io.BytesIO(raw))
+    assert len(truncated[0].text) == AGENTS_LIMIT - 1 and "read_file" in notice
 
 
 @pytest.mark.parametrize("explicit", [True, False])
