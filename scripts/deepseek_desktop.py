@@ -19,7 +19,7 @@ from threading import RLock
 from platformdirs import user_data_path
 
 from coding_harness.context.history import conversation_turns
-from coding_harness.contracts.types import content_hash
+from coding_harness.contracts.types import content_hash, new_id
 from coding_harness.contracts.workspace import ChangeSet, WorkspaceSnapshot
 from coding_harness.evaluation.files import EvaluationDirectory
 from coding_harness.runtime.dependency_approval import decide
@@ -78,6 +78,8 @@ ERRORS = {
     "MODEL_TOKEN_BUDGET": "任务剩余 token 不足以发送下一次请求。",
     "MODEL_TURN_BUDGET": "已达到本次任务的模型调用轮数上限。",
     "TOOL_CALL_BUDGET": "已达到本次任务的工具调用次数上限。",
+    "CANCEL_CONFIRMED": "执行器已确认停止。",
+    "CANCEL_UNCONFIRMED": "执行器尚未确认停止，请查看执行轨迹。",
 }
 
 
@@ -295,6 +297,18 @@ def run_desktop_task(project, task, budget, announce, mode, model_options=None):
 
     rid, error = launch_task(project, task, budget, on_event, model_options=model_options)
     notice = ""
+    if rid and created == [rid]:
+        with closing(SQLiteStore.read_only(STATE / "state.sqlite3")) as store:
+            run = store.read_run(rid)
+            if run.status == "CANCELLED":
+                prepared = any(e.kind == "workspace.prepared" for e in store.events(rid))
+                notice = "执行器已确认停止。"
+                if prepared and run.cleanup_status == "WORKSPACE_RETAINED":
+                    try:
+                        notice += reexport_patch(rid)
+                    except Exception as exc:
+                        notice += f"已保留任务卷，可在变更补丁中重新导出。{exc}"
+                return rid, error, notice
     if mode == AUTO and rid:
         try:
             if created != [rid]:
@@ -349,6 +363,8 @@ class DesktopController:
         self._lock = RLock()
         self._pool = ThreadPoolExecutor(max_workers=2)
         self._created_id = None
+        self._control_id = self._active_run = None
+        self._stopping = False
         self._job = self._reader = None
         self._kind = self._pending = ""
         self._live = None
@@ -477,7 +493,14 @@ class DesktopController:
         # Keep the preview bounded even when the WebView is minimized and stops polling.
         with self._lock:
             if isinstance(event, str):
-                self._created_id = event
+                self._created_id = self._active_run = event
+                if self._stopping:
+                    try:
+                        self._request_stop()
+                    except (KeyError, OSError, ValueError, sqlite3.Error) as exc:
+                        self._stopping = False
+                        self.notice = f"停止请求未保存，请重试。{exc}"
+                self.revision += 1
             elif self._kind == "send" and event["run_id"] == (self._created_id or self.rid):
                 if not self._live or self._live["turn"] != event["turn"]:
                     self._live = dict(turn=event["turn"], text="", clipped=False)
@@ -519,6 +542,8 @@ class DesktopController:
                 )
             self._pending = self._kind = ""
             self._live = None
+            self._control_id = self._active_run = None
+            self._stopping = False
             self.revision += 1
         if self._reader and self._reader[1].done():
             rid, future = self._reader
@@ -559,6 +584,8 @@ class DesktopController:
             )
             if trace and trace.dependency_request:
                 status = "等待依赖审批"
+            if self._stopping and (not self._active_run or not run or run.status != "CANCELLED"):
+                status = "正在停止"
             result = ""
             if run:
                 result = run.final_output or status
@@ -638,6 +665,9 @@ class DesktopController:
                     warning=patch.warning(),
                 ),
                 busy=self._job is not None,
+                control=dict(id=self._control_id, stopping=self._stopping)
+                if self._control_id
+                else None,
                 notice=self.notice,
                 result=result,
                 status=status,
@@ -670,6 +700,11 @@ class DesktopController:
                         decide(store, self.rid, data.get("request"), data.get("choice"))
                     self.revision += 1
                     return dict(ok=True)
+                if name == "stop":
+                    self._require_control(data)
+                    self._request_stop()
+                    self.revision += 1
+                    return dict(ok=True)
                 if self._job:
                     raise ValueError("请等待当前操作完成。")
                 self._change(name, data)
@@ -681,6 +716,19 @@ class DesktopController:
     def _require_run(self, data):
         if not self.rid or data.get("id") != self.rid:
             raise ValueError("当前查看的提交已改变。")
+
+    def _require_control(self, data):
+        if not self._control_id or data.get("control") != self._control_id:
+            raise ValueError("此次运行已结束或已切换。")
+
+    def _request_stop(self):
+        if self._active_run:
+            with closing(SQLiteStore(STATE / "state.sqlite3")) as store:
+                run = store.request_cancel(self._active_run)
+            if not run.cancel_requested:
+                raise ValueError("此次运行已经结束。")
+        self._stopping = True
+        self.notice = "已请求停止，正在等待执行器确认。"
 
     def _load_patch(self, rid):
         with self._lock:
@@ -741,6 +789,7 @@ class DesktopController:
             self.notice = "正在检查 Docker 并创建运行…"
             self._pending = task
             self._kind = "send"
+            self._control_id = new_id("job")
             self._job = self._pool.submit(
                 run_desktop_task,
                 self.project,

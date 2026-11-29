@@ -233,6 +233,18 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
     }
     skill_reads = {e.payload["tool_call_id"]: e for e in events if e.kind == "skill.loaded"}
     for event in events:
+        if event.kind == "run.cancel_requested":
+            steps.append(Step(event.event_id, "", "用户请求停止", "已请求", "等待执行器确认停止。"))
+        if event.kind == "cancel.observed":
+            steps.append(
+                Step(
+                    event.event_id,
+                    "",
+                    "执行器停止确认",
+                    "已确认" if event.payload.get("stopped") else "待恢复",
+                    pretty(event.payload),
+                )
+            )
         data = event.payload
         when = event.timestamp.astimezone().strftime("%H:%M:%S")
         if event.kind == "skills.discovered":
@@ -437,7 +449,11 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
         accounted,
         reservation,
         any(e.kind == "workspace.exported" for e in events),
-        run.status in {"FAILED", "BUDGET_EXCEEDED"}
+        (
+            run.status in {"FAILED", "BUDGET_EXCEEDED"}
+            or run.status == "CANCELLED"
+            and run.cleanup_status == "WORKSPACE_RETAINED"
+        )
         and any(e.kind == "workspace.prepared" for e in events)
         and not any(e.kind in {"workspace.exported", "workspace.cleaned"} for e in events),
         verification=notes,

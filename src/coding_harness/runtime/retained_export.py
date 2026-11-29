@@ -61,7 +61,10 @@ async def recover_retained_export(state_dir: Path, rid: str):
             return diff
         stage = "核对运行和工作区快照"
         try:
-            if run.status not in {"FAILED", "BUDGET_EXCEEDED"} or run.execution_mode != "docker":
+            confirmed = run.status == "CANCELLED" and run.cleanup_status == "WORKSPACE_RETAINED"
+            if (
+                not confirmed and run.status not in {"FAILED", "BUDGET_EXCEEDED"}
+            ) or run.execution_mode != "docker":
                 raise ValueError("当前运行尚未停稳或不支持重新导出")
             prepared = [e for e in events if e.kind == "workspace.prepared"]
             created = [e for e in events if e.kind == "workspace.volume_created"]
@@ -77,6 +80,7 @@ async def recover_retained_export(state_dir: Path, rid: str):
                 state_dir,
                 store,
             )
+            workspace.reading_cancelled_volume = confirmed
             await workspace._validate_reopen(run, allow_export_intent=True)
             stage = "核对任务卷与后台进程"
             owner = created[0].payload["attempt_id"]

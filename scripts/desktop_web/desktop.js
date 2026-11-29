@@ -136,6 +136,9 @@ async function mutate(name, payload = {}, after) {
 function controls() {
   const busy = !state || state.busy || working;
   $('#send').disabled = busy || !$('#message').value.trim();
+  $('#stop').hidden = !state?.control;
+  $('#stop').disabled = working || !!state?.control?.stopping;
+  $('#stop').textContent = state?.control?.stopping ? '正在停止…' : '停止运行';
   $('#project').disabled = busy || !!state?.sessionId;
   $('#project').title = state?.sessionId ? '新建对话后可选择其他项目' : '选择本地项目目录';
   $('#new').disabled = busy;
@@ -499,6 +502,7 @@ document.querySelectorAll('button[data-pane]').forEach(b=>b.addEventListener('cl
 $('#turn').addEventListener('change',event=>mutate('turn',{id:event.target.value}));
 $('#new').addEventListener('click',()=>mutate('new',{},()=>{selectTab('chat'); $('#message').focus();}));
 $('#project').addEventListener('click',()=>mutate('choose_project',{},()=>$('#message').focus()));
+$('#stop').addEventListener('click',()=>mutate('stop',{control:state.control.id}));
 $('#message').addEventListener('input',event=>{drafts.set(state?.sessionId ?? '',event.target.value); controls();});
 $('#message').addEventListener('keydown',event=>{
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {

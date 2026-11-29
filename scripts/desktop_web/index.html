@@ -37,7 +37,7 @@
     <div class="scroll" id="view"><p class="empty">正在读取本地工作区…</p></div>
     <form class="compose" id="form"><div class="row"><label for="message">继续对话</label><small id="status" role="status"></small></div>
       <textarea rows="2" id="message" placeholder="输入下一步要求…"></textarea>
-      <div class="row"><small>Shift + Enter 换行</small><button id="send" class="send" disabled>发送 ↑</button></div>
+      <div class="row"><small>Shift + Enter 换行</small><span><button type="button" id="stop" hidden>停止运行</button> <button id="send" class="send" disabled>发送 ↑</button></span></div>
       <p id="notice" role="status" hidden></p><p id="problem" role="alert" hidden></p>
     </form>
   </section>

@@ -40,7 +40,11 @@ function installFixture() {
     settings, choices: { model: ['Flash'], effort: ['关闭', '高'], strategy: ['工具证据摘要'], mode: ['手动审批', '自动审批'] },
   };
   window.recordedActions = [];
-  window.showProgress = live => { state.live = live; state.busy = !!live; state.revision++; };
+  window.showProgress = live => {
+    state.live = live; state.busy = !!live;
+    state.control = live ? {id:'active-job',stopping:false} : null;
+    state.revision++;
+  };
   window.pywebview = { api: {
     async titlebar(...colors) { window.captionColors = colors; },
     async state(revision = -1) {
@@ -51,6 +55,7 @@ function installFixture() {
       if (name === 'load_patch') return { ok: true, hash: 'test-hash', diff: '--- a/ledger/importer.py\n+++ b/ledger/importer.py\n+    if not row: continue\n' };
       if (name === 'detail') return { ok: true, text: payload.key === 'e2' ? '替换片段不匹配。' : 'ledger/importer.py' };
       if (name === 'apply') state.notice = '已写入 1 个文件。';
+      if (name === 'stop') state.control.stopping = true;
       state.revision++;
       return { ok: true };
     },
@@ -201,6 +206,8 @@ try {
   await eventually(() => evaluate("document.querySelector('#live-text')?.textContent === '第一段'"), 'first text while busy');
   await evaluate("window.firstBody=document.querySelector('#live-text'); showProgress({turn:'m4',phase:'text',text:'第一段\\n第二段'})");
   await eventually(() => evaluate("firstBody === document.querySelector('#live-text') && firstBody.textContent.endsWith('第二段')"), 'update in place');
+  await click('#stop');
+  await eventually(() => evaluate("document.querySelector('#stop').disabled && recordedActions.some(a => a.name==='stop' && a.payload.control==='active-job')"), 'stop the active job');
   await evaluate("showProgress(null)");
   await eventually(() => evaluate("!document.querySelector('#live-text') && document.querySelector('.answer strong') && !document.querySelector('#view').textContent.includes('第一段')"), 'final transcript replaces preview');
   console.log('Approval and navigation passed.');

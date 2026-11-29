@@ -63,6 +63,7 @@ class DockerWorkspace:
         self.volume_name = f"harness-{runner.run_id}"
         self.ready = False
         self.cancel_requested = False
+        self.reading_cancelled_volume = False
         self.control_uncertain = False
         self.volume_created = False
         self.export_retry: tuple[str, tuple[str, ...]] | None = None
@@ -76,7 +77,10 @@ class DockerWorkspace:
         )
 
     def cancel_checkpoint(self) -> None:
-        if self.cancel_requested or self.store.read_run(self.runner.run_id).cancel_requested:
+        run = self.store.read_run(self.runner.run_id)
+        if self.reading_cancelled_volume and run.status == "CANCELLED" and not self.cancel_requested:
+            return  # A new read-only export under the run lock, after confirmed cancellation.
+        if self.cancel_requested or run.cancel_requested:
             self.cancel_requested = self.runner.cancel_requested = (
                 self.exporter.cancel_requested
             ) = True
@@ -781,6 +785,8 @@ class DockerWorkspace:
     async def cleanup_stopped_containers(self, run_id: str) -> None:
         if run_id != self.runner.run_id:
             raise ExecutionUncertain("Cleanup run binding mismatch")
+        if not any(e.kind == "workspace.volume_created" for e in self.store.events(run_id)):
+            return  # Preparation stopped before this run could create a container.
         await cleanup_stopped_containers(self.store, self.runner.client, run_id)
 
     async def cleanup(self) -> None:

@@ -8,7 +8,7 @@ import pytest
 from test_crash_recovery import cleanup_owned
 from typer.testing import CliRunner
 
-from coding_harness.bootstrap import build_docker_run
+from coding_harness.bootstrap import _tool, build_docker_run
 from coding_harness.cli.main import app
 from coding_harness.config import Config
 from coding_harness.contracts.types import RunStatus, StopReason, TextDelta, TurnCompleted
@@ -70,6 +70,60 @@ async def test_cleanup_removes_only_the_selected_run_volume(docker_environment, 
             assert json.loads(repeat.stdout)["workspace"] == "ALREADY_CLEANED"
     finally:
         await cleanup_owned(root, sandbox, preflight)
+
+
+async def test_confirmed_stop_exports_prior_edit_from_retained_volume(docker_environment, tmp_path):
+    fixture = docker_environment
+    root = tmp_path / "stopped-case"
+    sandbox, report = fixture["runner"].config, fixture["runner"].report
+    project = fixture["project"]
+    script = ScriptDefinition(
+        turns=[
+            _tool(
+                "edit_file", {"path": "partial.txt", "operation": "create", "content": "saved\n"}
+            ),
+            [TextDelta(text="done"), TurnCompleted(stop_reason=StopReason.END)],
+        ]
+    )
+    try:
+        with closing(SQLiteStore(root / "state.sqlite3")) as store:
+            app, run, _ = build_docker_run(
+                root,
+                Config(sandbox=sandbox),
+                script,
+                project,
+                "stop after edit",
+                lambda _: None,
+                store,
+                report,
+                client=DockerCLI(),
+            )
+            entered = asyncio.Event()
+            original = app.loop.model
+
+            class PauseAfterEdit:
+                async def stream(self, request):
+                    if store.attempts(run.run_id):
+                        entered.set()
+                        await asyncio.sleep(60)
+                    async for event in original.stream(request):
+                        yield event
+
+            app.loop.model = PauseAfterEdit()
+            task = asyncio.create_task(app.execute(run.run_id))
+            try:
+                await asyncio.wait_for(entered.wait(), 40)
+            finally:
+                store.request_cancel(run.run_id)
+                stopped = await asyncio.wait_for(task, 45)
+            assert stopped.run.status == RunStatus.CANCELLED
+        diff = await recover_retained_export(root, run.run_id)
+        assert diff.changeset.complete and [c.path for c in diff.changeset.changes] == [
+            "partial.txt"
+        ]
+        assert "+saved" in diff.patch and not (project / "partial.txt").exists()
+    finally:
+        await cleanup_owned(root, sandbox, report)
 
 
 async def test_terminal_and_recovered_export_retire_helpers_without_removing_volume(
