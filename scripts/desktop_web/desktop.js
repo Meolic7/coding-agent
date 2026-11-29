@@ -198,6 +198,14 @@ function chat() {
       entry.append(head,body);
     } else {
       if (msg.status) head.append(el('small','',msg.status));
+      if (msg.origin) {
+        head.append(button('记住这条','remember',() => {
+          const selection = window.getSelection();
+          const excerpt = selection && entry.contains(selection.anchorNode) && entry.contains(selection.focusNode)
+            ? selection.toString().trim() : '';
+          openRuleDialog(msg, excerpt);
+        }));
+      }
       entry.append(head,user ? el('p','',msg.text) : markdown(msg.text || '…'));
     }
     content.append(entry);

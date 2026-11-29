@@ -1,4 +1,5 @@
 import json
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,6 +51,7 @@ from coding_harness.runtime.docker_recovery import DockerReconciler
 from coding_harness.runtime.docker_runner import DockerRunner
 from coding_harness.runtime.docker_workspace import DockerWorkspace
 from coding_harness.runtime.doctor import DockerReport
+from coding_harness.runtime.project_rules import bind_rules, load_saved_rules
 from coding_harness.runtime.result_capture import DockerResultCapture
 from coding_harness.runtime.run_setup import (
     RunSetup,
@@ -567,6 +569,16 @@ def _assemble_docker(
 ) -> tuple[Application, Run, DockerWorkspace]:
     runner = DockerRunner(config.sandbox, report, run.run_id, client or DockerCLI(), artifacts)
     workspace = DockerWorkspace(runner, state_dir, store)
+    if (
+        os.environ.get("HARNESS_DESKTOP_RULES") == "1"
+        and isinstance(project, Path)
+        and run.purpose == "agent"
+        and expected_baseline is None
+        and not any(e.kind == "run.registered_trial" for e in store.events(run.run_id))
+    ):
+        project_id = store.read_session(run.session_id).project_id
+        rules, notice = load_saved_rules(state_dir, project_id)
+        bind_rules(store, run.run_id, rules, notice)
     dependencies = (
         DependencyApproval(store, runner, ImageCache(state_dir, report.image_id, runner.client))
         if desktop_enabled() and model_budget is not None and report.image_id

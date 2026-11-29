@@ -31,7 +31,17 @@ async function ready() {
     if (typeof window.pywebview?.api?.state === 'function') {
       try {
         const state = await window.pywebview.api.state(-1);
-        if (state.settings.total > 0 && document.querySelector('#message') && !document.querySelector('#new').disabled) return true;
+        if (state.settings.total > 0 && document.querySelector('#message') && !document.querySelector('#new').disabled) {
+          document.querySelector('#rules-open').click();
+          for (let attempt=0; attempt<40; attempt++) {
+            if (document.querySelector('#rules').open && document.querySelector('#rule-scope').options.length===2) {
+              document.querySelector('#rules-cancel').click();
+              return true;
+            }
+            await new Promise(resolve => setTimeout(resolve, 100));
+          }
+          throw Error('Saved rules dialog did not open through the native bridge.');
+        }
         reason = 'composer has not rendered';
       } catch (error) { reason = String(error); }
     }
@@ -53,7 +63,7 @@ socket.onmessage = ({data}) => {
 };
 '@ | node -
     if ($LASTEXITCODE -ne 0) { throw 'The console did not connect to the native state bridge.' }
-    Write-Output 'Windows launcher, WebView2, desktop state and composer ready.'
+    Write-Output 'Windows launcher, WebView2, desktop state, composer and saved rules ready.'
 } finally {
     if ($launcher) {
         $stubs = Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' AND ParentProcessId=$($launcher.Id)"

@@ -12,7 +12,7 @@ import tempfile
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from threading import RLock
 
@@ -22,6 +22,8 @@ from coding_harness.context.history import conversation_turns
 from coding_harness.contracts.types import content_hash, new_id
 from coding_harness.contracts.workspace import ChangeSet, WorkspaceSnapshot
 from coding_harness.evaluation.files import EvaluationDirectory
+from coding_harness.memory.saved_rules import MAX_RULE_CHARS, SavedRules
+from coding_harness.memory.service import project_identity
 from coding_harness.runtime.dependency_approval import decide
 from coding_harness.runtime.desktop_trace import read_trace, session_history, verification_notes
 from coding_harness.runtime.retained_export import recover_retained_export
@@ -110,6 +112,7 @@ def launch_task(project, task, budget, announce, *, model_options=None):
                 **os.environ,
                 "HARNESS_DESKTOP_VERIFICATION": "1",
                 "HARNESS_DESKTOP_STREAM": "1",
+                "HARNESS_DESKTOP_RULES": "1",
                 "PSModulePath": str(powershell.parent / "Modules"),
             },
         ) as proc,
@@ -448,7 +451,9 @@ class DesktopController:
         messages = []
         for turn in conversation_turns(store, store.read_run(head)):
             status = LABELS.get(turn.status, turn.status)
-            messages.append(dict(role="user", text=turn.task_text, status=""))
+            messages.append(
+                dict(role="user", text=turn.task_text, status="", origin=turn.run_id + "/user")
+            )
             events = store.events(turn.run_id)
             delivered = {
                 e.payload["message_id"] for e in events if e.kind == "user.instruction_delivered"
@@ -462,13 +467,17 @@ class DesktopController:
                     )
                     messages.append(
                         dict(
-                            role="user", text=e.payload["text"], status="补充指令 · " + status_note
+                            role="user",
+                            text=e.payload["text"],
+                            status="补充指令 · " + status_note,
+                            origin=e.payload["message_id"],
                         )
                     )
             messages.append(
                 dict(
                     role="assistant",
                     status=status,
+                    origin=turn.run_id + "/assistant" if turn.final_output else None,
                     text=(turn.final_output or (turn.error.message if turn.error else "…"))
                     + verification_notes(store.attempts(turn.run_id)),
                 )
@@ -716,6 +725,8 @@ class DesktopController:
                 return self._load_patch(data.get("id"))
             with self._lock:
                 self._poll()
+                if name in {"list_rules", "save_rule", "forget_rule"}:
+                    return self._rules_action(name, data)
                 if name == "refresh_result":
                     self._require_run(data)
                     if self.trace and self.trace.acceptance and not self._reader:
@@ -759,6 +770,42 @@ class DesktopController:
                 return dict(ok=True)
         except Exception as exc:
             return dict(ok=False, error=str(exc))
+
+    def _rules_action(self, name, data):
+        if data.get("session") != self.sid or data.get("project") != self.project:
+            raise ValueError("当前项目或会话已切换，请重新打开规则。")
+        if self.sid:
+            with closing(SQLiteStore.read_only(STATE / "state.sqlite3")) as store:
+                project_id = store.read_session(self.sid).project_id
+        else:
+            project_id = project_identity(Path(self.project)) if self.project else None
+        rules = SavedRules(STATE)
+        if name == "list_rules":
+            return dict(
+                ok=True,
+                rules=[asdict(r) for r in rules.applicable(project_id)],
+                canProject=bool(project_id),
+                maxChars=MAX_RULE_CHARS,
+            )
+        key, version = data.get("ruleId", ""), data.get("version", 0)
+        if name == "forget_rule":
+            rules.forget(project_id, key, version)
+            self.notice = "已忘记这条规则。"
+        else:
+            origin = data.get("origin", "")
+            if origin and not any(m.get("origin") == origin for m in self.messages):
+                raise ValueError("来源消息已切换，请重新选择。")
+            rules.save(
+                project_id,
+                data.get("scope"),
+                data.get("text"),
+                rule_id=key,
+                version=version,
+                origin=origin,
+            )
+            self.notice = "规则已保存，下次发送任务时生效。"
+        self.revision += 1
+        return dict(ok=True)
 
     def _require_run(self, data):
         if not self.rid or data.get("id") != self.rid:

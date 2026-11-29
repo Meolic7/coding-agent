@@ -87,6 +87,7 @@ def run_webview(controller, page_dir):
         "console.css",
         "desktop.css",
         "desktop.js",
+        "rules.js",
         "study.js",
         "study.css",
     ):

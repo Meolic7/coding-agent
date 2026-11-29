@@ -278,7 +278,14 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
             if isinstance(rules, list):
                 for rule in rules:
                     if isinstance(rule, dict) and isinstance(text := rule.get("text"), str):
-                        rule_steps.append((f"本轮规则 · {rule['source']}", text))
+                        label = f"本轮规则 · {rule['source']}"
+                        body = text
+                        if rule.get("rule_id"):
+                            label += " · " + " ".join(text.split())[:36]
+                            body += f"\n\n版本　{rule['version']}\n规则　{rule['rule_id']}"
+                            if rule.get("origin"):
+                                body += f"\n来源消息　{rule['origin']}"
+                        rule_steps.append((label, body))
             if notice := data.get("notice"):
                 steps.append(Step(event.event_id, "", "项目规则读取提示", when, str(notice)))
         if event.kind == "skills.discovered":

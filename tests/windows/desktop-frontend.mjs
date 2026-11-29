@@ -23,8 +23,8 @@ function installFixture() {
     revision: 1, sessions: [{ id: 'session-1', title }], sessionId: 'session-1', runId,
     title, project, busy: false, notice: '', status: '已完成', turns: [{ id: runId, title }],
     messages: [
-      { role: 'user', text: '导入 CSV 时跳过空行，再补一个回归测试。其他记录的处理方式保持原样。' },
-      { role: 'assistant', text: '已过滤空白行，保留有效记录的原始顺序。**回归测试通过**。', status: '已完成' },
+      { role: 'user', text: '导入 CSV 时跳过空行，再补一个回归测试。其他记录的处理方式保持原样。', origin:'task-source' },
+      { role: 'assistant', text: '已过滤空白行，保留有效记录的原始顺序。**回归测试通过**。', status: '已完成', origin:'answer-source' },
     ],
     steps: [
       { key: 'm1', parent: '', title: '第 1 轮模型请求', status: '已结算' },
@@ -47,6 +47,7 @@ function installFixture() {
     settings, choices: { model: ['Flash'], effort: ['关闭', '高'], strategy: ['工具证据摘要'], mode: ['手动审批', '自动审批'] },
   };
   window.recordedActions = [];
+  let rules = [];
   window.showProgress = live => {
     state.live = live; state.busy = !!live;
     state.control = live ? {id:'active-job',stopping:false,canSteer:true} : null;
@@ -59,6 +60,12 @@ function installFixture() {
     },
     async action(name, payload) {
       window.recordedActions.push({ name, payload });
+      if (name === 'list_rules') return {ok:true,rules:structuredClone(rules),canProject:true,maxChars:2048};
+      if (name === 'save_rule') {
+        const rule = {id:payload.ruleId || 'rule-1',scope:payload.scope,text:payload.text,origin:payload.origin,version:payload.version+1};
+        rules = [...rules.filter(r => r.id !== rule.id),rule];
+      }
+      if (name === 'forget_rule') rules = rules.filter(r=>r.id!==payload.ruleId);
       if (name === 'load_patch') return { ok: true, hash: 'test-hash', diff: '--- a/ledger/importer.py\n+++ b/ledger/importer.py\n+    if not row: continue\n' };
       if (name === 'detail') return { ok: true, text: payload.key === 'e2' ? '替换片段不匹配。' : 'ledger/importer.py' };
       if (name === 'apply') state.notice = '已写入 1 个文件。';
@@ -161,6 +168,25 @@ try {
     throw error;
   }
   assert.ok(await evaluate("[...document.querySelectorAll('.answer strong')].some(el => el.textContent==='回归测试通过')"), 'assistant markdown renders as styled text');
+  await click('.user-message .remember');
+  await eventually(() => visible('#rules[open]'), 'remember message dialog');
+  assert.equal(await evaluate("document.querySelector('#rule-scope').value"), 'project');
+  assert.ok(await evaluate("document.querySelector('#rule-text').value.includes('导入 CSV')"));
+  await click('#rule-save');
+  await eventually(() => evaluate("!document.querySelector('#rules').open && recordedActions.some(a=>a.name==='save_rule' && a.payload.origin==='task-source' && a.payload.scope==='project')"), 'remember for project');
+  await click('.answer .remember');
+  await eventually(() => visible('#rules[open]'), 'replace rule dialog');
+  await evaluate("document.querySelector('#rule-target').value='rule-1'; document.querySelector('#rule-target').dispatchEvent(new Event('change'));");
+  assert.ok(await evaluate("document.querySelector('#rule-text').value.includes('已过滤空白行')"), 'new message supplies replacement text');
+  await evaluate("document.querySelector('#rule-scope').value='global'");
+  await click('#rule-save');
+  await eventually(() => evaluate("!document.querySelector('#rules').open && recordedActions.some(a=>a.name==='save_rule' && a.payload.ruleId==='rule-1' && a.payload.version===1 && a.payload.scope==='global')"), 'replace and move rule');
+  await click('#rules-open');
+  await eventually(() => visible('#rule-forget'), 'manage saved rules');
+  assert.equal(await evaluate("document.querySelector('#rule-scope').value"), 'global');
+  await click('#rule-forget');
+  await click('#confirm');
+  await eventually(() => evaluate("!document.querySelector('#rules').open && recordedActions.some(a=>a.name==='forget_rule' && a.payload.version===2)"), 'forget rule');
   await click('#traceBody [data-key="m2"]>summary');
   await click('#traceBody [data-key="e2"]>summary');
   await eventually(() => evaluate("document.querySelector('[data-key=e2] pre').textContent.includes('替换片段不匹配')"), 'failed tool details');

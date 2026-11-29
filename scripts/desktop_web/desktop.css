@@ -55,6 +55,15 @@ select,input { color:var(--ink); background:var(--paper); border:1px solid var(-
 #progress-hint { margin-top:6px; font-size:13px; color:var(--ink); border-inline-start:2px solid var(--control); padding-inline-start:8px }
 #confirmation-body,.result-text { white-space:pre-wrap; overflow-wrap:anywhere }
 #confirmation-body { max-width:48ch }
+.remember { margin-inline-start:auto; color:var(--muted); font-size:13px; white-space:nowrap }
+#rules { width:min(460px,90vw); max-height:86dvh; overflow:auto }
+#rules-form { display:grid; gap:6px; margin-top:14px; text-align:start }
+#rules-form label:not(:first-child) { margin-top:6px }
+#rules-form select,#rule-text { width:100%; min-width:0; padding:6px 8px }
+#rule-text { resize:vertical; color:var(--ink); background:var(--paper); border:1px solid var(--control); border-radius:3px }
+#rule-forget { margin-inline-end:auto }
+#rule-count { color:var(--muted) }
+#rules-error,#rule-count.over-limit { color:var(--error) }
 .acceptance { border-bottom:1px solid var(--line); padding-bottom:16px; margin-bottom:16px; overflow-wrap:anywhere }
 .acceptance h3 { margin:15px 0 5px; font-size:15px }
 .acceptance p { margin:5px 0 }

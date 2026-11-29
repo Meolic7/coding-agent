@@ -6,7 +6,7 @@
   <title>Coding Agent · 轨迹控制台</title>
   <link rel="stylesheet" href="console.css"><link rel="stylesheet" href="desktop.css">
   <link rel="stylesheet" href="study.css">
-  <script defer src="desktop.js"></script><script defer src="study.js"></script>
+  <script defer src="desktop.js"></script><script defer src="rules.js"></script><script defer src="study.js"></script>
 </head>
 <body>
 <a class="skip" href="#conversation">跳到对话</a>
@@ -26,6 +26,7 @@
     <button class="new" id="new"><span aria-hidden="true">＋</span> 新对话</button>
     <h2 class="section-label">会话记录</h2><div id="sessions"></div>
     <div class="side-bottom"><h2 class="section-label">工作区设置</h2>
+      <button class="setting" id="rules-open">已记住的规则</button>
       <button class="setting" id="settings-open"><span>模型设置</span><strong id="model-name">DeepSeek</strong></button>
       <button class="setting" id="mode-open"><span>写回审批</span><strong id="mode-name">手动审批</strong></button>
     </div>
@@ -106,6 +107,24 @@
 <dialog id="approval" aria-labelledby="confirmation-title">
   <h2 id="confirmation-title"></h2><p id="confirmation-body"></p>
   <form method="dialog"><button autofocus value="cancel">取消</button><button id="confirm" class="send" value="confirm">确认</button></form>
+</dialog>
+<dialog id="rules" aria-labelledby="rules-title">
+  <h2 id="rules-title">记住这条</h2>
+  <form id="rules-form">
+    <label for="rule-target" id="rule-target-label">保存为</label>
+    <select id="rule-target"></select>
+    <label for="rule-scope">生效范围</label>
+    <select id="rule-scope"><option value="project">仅当前项目</option><option value="global">所有项目</option></select>
+    <label for="rule-text">规则内容</label>
+    <textarea id="rule-text" rows="5" required aria-describedby="rule-count"></textarea>
+    <small id="rule-count"></small>
+    <p id="rules-error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" id="rule-forget" hidden>忘记这条</button>
+      <button type="button" id="rules-cancel">取消</button>
+      <button type="submit" class="send" id="rule-save">保存规则</button>
+    </div>
+  </form>
 </dialog>
 <dialog id="settings" aria-labelledby="settings-title">
   <h2 id="settings-title">模型设置</h2>
