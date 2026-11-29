@@ -48,6 +48,7 @@ function installFixture() {
   };
   window.recordedActions = [];
   let rules = [];
+  window.seedRules = rows => {rules = structuredClone(rows);};
   window.showRuleSuggestion = suggestion => { state.ruleSuggestion = suggestion; state.revision++; };
   window.showProgress = live => {
     state.live = live; state.busy = !!live;
@@ -70,7 +71,7 @@ function installFixture() {
           state.ruleSuggestion = null;
         }
         const rule = {id:payload.ruleId || 'rule-1',scope:payload.scope,text:payload.text,origin:payload.origin,version:payload.version+1};
-        rules = [...rules.filter(r => r.id !== rule.id),rule];
+        rules = [...rules.filter(r => r.id !== rule.id && !payload.replaceConflicts?.some(old => old.id === r.id)),rule];
       }
       if (name === 'forget_rule') rules = rules.filter(r=>r.id!==payload.ruleId);
       if (name === 'dismiss_rule_suggestion' && payload.id === state.ruleSuggestion?.id && payload.session === state.sessionId) {
@@ -270,6 +271,63 @@ try {
   await click('#rule-suggestion button:first-child');
   await eventually(() => evaluate("!document.querySelector('#rule-suggestion') && recordedActions.some(a=>a.name==='dismiss_rule_suggestion' && a.payload.id==='pref-2' && a.payload.session==='session-1')"), 'dismiss without saving');
   assert.ok(await evaluate("!recordedActions.some(a=>a.name==='save_rule' && a.payload.suggestionId==='pref-2')"));
+  const oldRules = [
+    {id:'project-format',scope:'project',text:'交付时先给出完整表格。',version:2},
+    {id:'project-summary',scope:'project',text:'总结一定要列成表格。',version:5},
+    {id:'global-format',scope:'global',text:'默认用表格总结。',version:3},
+  ];
+  const suggestion = {id:'correction',origin:'new-preference',text:'交付时以一段简短文字总结。',conflicts:oldRules};
+  async function openCorrection(rules, proposal) {
+    await evaluate(`seedRules(${JSON.stringify(rules)}); showRuleSuggestion(${JSON.stringify(proposal)})`);
+    await eventually(() => evaluate("document.querySelector('#rule-suggestion .send')?.textContent === '查看并替换…'"), 'matched replacement card');
+    await click('#rule-suggestion .send');
+    await eventually(() => visible('#rules[open]'), 'matched replacement dialog');
+  }
+  const selectValue = (selector,value) => evaluate(`{const field=document.querySelector(${JSON.stringify(selector)});field.value=${JSON.stringify(value)};field.dispatchEvent(new Event('change'));}`);
+  const selectedIds = () => evaluate("Array.from(document.querySelectorAll('#rule-conflict-list input:checked'),box=>box.value)");
+  const valueOf = id => evaluate(`document.querySelector(${JSON.stringify(id)}).value`);
+  await openCorrection(oldRules,suggestion);
+  assert.equal(await valueOf('#rule-target'),oldRules[0].id);
+  assert.equal(await valueOf('#rule-text'),suggestion.text);
+  assert.equal(await valueOf('#rule-scope'),'project');
+  assert.deepEqual(await selectedIds(),oldRules.slice(0,2).map(rule=>rule.id));
+  for (const rule of oldRules) assert.ok(await evaluate(`document.querySelector('#rule-conflict-list').innerText.includes(${JSON.stringify(rule.text)})`));
+  await selectValue('#rule-target','');
+  assert.deepEqual(await selectedIds(),[], 'new rule retains all existing rules');
+  await selectValue('#rule-target','global-format');
+  assert.equal(await valueOf('#rule-scope'),'global');
+  assert.deepEqual(await selectedIds(),['global-format']);
+  assert.ok(await evaluate("document.querySelector('#rule-impact').innerText.includes('所有项目')"));
+  await selectValue('#rule-scope','project');
+  assert.ok(await evaluate("document.querySelector('#rule-impact').innerText.includes('从其他项目移除')"));
+  await click('#rule-conflict-list input[value="project-format"]');
+  await click('#rule-save');
+  await eventually(() => evaluate("!document.querySelector('#rule-suggestion')"), 'confirmed replacement');
+  const replacement = await evaluate("recordedActions.find(a=>a.payload.suggestionId==='correction').payload");
+  assert.equal(replacement.ruleId,'global-format');
+  assert.equal(replacement.scope,'project');
+  assert.equal(replacement.version,3);
+  assert.deepEqual(replacement.replaceConflicts,[{id:'project-format',version:2}]);
+  const old = oldRules[0];
+  await openCorrection([{...old,version:old.version+1}],{...suggestion,id:'outdated',conflicts:[old]});
+  assert.ok(await evaluate("document.querySelector('#rule-save').disabled && document.querySelector('#rules-error').innerText.includes('重新匹配')"));
+  await click('#rules-cancel');
+  await click('#rule-suggestion button:first-child');
+  await eventually(() => evaluate("!document.querySelector('#rule-suggestion')"), 'dismiss stale suggestion');
+  assert.ok(await evaluate("!recordedActions.some(a=>a.name==='save_rule' && a.payload.suggestionId==='outdated')"));
+  const globalRule = oldRules[2];
+  await openCorrection(oldRules,{...suggestion,id:'project-override',conflicts:[globalRule]});
+  assert.equal(await valueOf('#rule-target'),globalRule.id,'single match chosen without a list search');
+  assert.equal(await valueOf('#rule-scope'),'global');
+  assert.ok(await evaluate("document.querySelector('#rule-impact').innerText.includes('所有项目')"));
+  await selectValue('#rule-target','');
+  assert.equal(await valueOf('#rule-scope'),'project');
+  await click('#rule-save');
+  await eventually(() => evaluate("!document.querySelector('#rule-suggestion')"), 'save selected project override');
+  const override = await evaluate("recordedActions.find(a=>a.payload.suggestionId==='project-override').payload");
+  assert.equal(override.ruleId,'');
+  assert.equal(override.scope,'project');
+  assert.deepEqual(override.replaceConflicts,[]);
   await evaluate("document.querySelector('#message').value='补充要求'; document.querySelector('#message').dispatchEvent(new Event('input'))");
   await click('#send');
   await eventually(() => evaluate("recordedActions.some(a => a.name==='steer' && a.payload.text==='补充要求' && a.payload.nonce.length===32)"), 'steer the current run');

@@ -544,9 +544,13 @@ class DesktopController:
         self._suggestion_notice = ""
 
         def extract():
-            candidate = extract_preference(model, recent, text)
+            with closing(SQLiteStore.read_only(STATE / "state.sqlite3")) as store:
+                project_id = store.read_session(sid).project_id
+            existing = rules.applicable(project_id)
+            candidate = extract_preference(model, recent, text, existing)
             if candidate:
-                rules.propose(sid, origin, candidate)
+                matches = [r for r in existing if r.id in candidate.conflict_ids]
+                rules.propose(sid, origin, candidate.text, matches)
             return bool(candidate)
 
         self._preference_jobs[self._preference_pool.submit(extract)] = sid
@@ -898,6 +902,7 @@ class DesktopController:
                     origin=origin,
                     suggestion_id=suggestion_id,
                     session=self.sid or "",
+                    replace_conflicts=data.get("replaceConflicts", []),
                 )
             finally:
                 if suggestion_id:

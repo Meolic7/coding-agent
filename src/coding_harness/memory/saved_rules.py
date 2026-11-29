@@ -1,9 +1,9 @@
 """User-edited desktop preferences, separate from observed tool evidence and run history."""
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from coding_harness.contracts.types import new_id
@@ -21,6 +21,14 @@ CREATE TABLE IF NOT EXISTS suggestions (
     id TEXT PRIMARY KEY, session TEXT NOT NULL, origin TEXT NOT NULL UNIQUE, text TEXT NOT NULL
 )
 """
+_CONFLICTS = """
+CREATE TABLE IF NOT EXISTS suggestion_conflicts (
+    suggestion_id TEXT NOT NULL REFERENCES suggestions(id) ON DELETE CASCADE,
+    rule_id TEXT NOT NULL, scope TEXT NOT NULL, text TEXT NOT NULL, version INTEGER NOT NULL,
+    origin TEXT NOT NULL, PRIMARY KEY(suggestion_id, rule_id)
+)
+"""
+_STALE = "旧规则已变更或移除。请关闭确认框，忽略这条建议，再发送一次改口要求以重新匹配。"
 
 
 @dataclass(frozen=True)
@@ -55,31 +63,59 @@ class SavedRules:
     def _write(self) -> Iterator[sqlite3.Connection]:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
             db.execute("BEGIN IMMEDIATE")
             db.execute(_SCHEMA)
             db.execute(_SUGGESTIONS)
+            db.execute(_CONFLICTS)
             yield db
 
-    def propose(self, session: str, origin: str, text: str) -> None:
+    def propose(
+        self, session: str, origin: str, text: str, conflicts: Sequence[SavedRule] = ()
+    ) -> None:
         if not 1 <= len(text.strip()) <= MAX_RULE_CHARS or "\0" in text:
             raise ValueError("提炼的规则内容无效。")
         with self._write() as db:
-            db.execute(
+            suggestion_id = new_id("proposal")
+            inserted = db.execute(
                 "INSERT INTO suggestions VALUES(?,?,?,?) ON CONFLICT(origin) DO NOTHING",
-                (new_id("proposal"), session, origin, text.strip()),
+                (suggestion_id, session, origin, text.strip()),
             )
+            if inserted.rowcount and conflicts:
+                db.executemany(
+                    "INSERT INTO suggestion_conflicts VALUES(?,?,?,?,?,?)",
+                    [
+                        (suggestion_id, r.id, r.scope, r.text, r.version, r.origin)
+                        for r in conflicts
+                    ],
+                )
 
-    def pending(self, session: str) -> dict[str, str] | None:
+    def pending(self, session: str) -> dict[str, object] | None:
         if not self.path.is_file():
             return None
         with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='suggestions'").fetchone():
+            tables = {
+                row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }
+            if "suggestions" not in tables:
                 return None
             row = db.execute(
                 "SELECT id,origin,text FROM suggestions WHERE session=? ORDER BY rowid LIMIT 1",
                 (session,),
             ).fetchone()
-        return dict(id=row[0], origin=row[1], text=row[2]) if row else None
+            if not row:
+                return None
+            conflicts = []
+            if "suggestion_conflicts" in tables:
+                conflicts = [
+                    asdict(SavedRule(*match))
+                    for match in db.execute(
+                        "SELECT rule_id,scope,text,version,origin FROM suggestion_conflicts "
+                        "WHERE suggestion_id=? ORDER BY scope='global',rowid",
+                        (row[0],),
+                    )
+                ]
+        return dict(id=row[0], origin=row[1], text=row[2], conflicts=conflicts)
 
     def dismiss(self, session: str, suggestion_id: str) -> None:
         with self._write() as db:
@@ -87,6 +123,50 @@ class SavedRules:
                 "DELETE FROM suggestions WHERE session=? AND id=?", (session, suggestion_id)
             ).rowcount:
                 raise ValueError("这条建议已处理或已切换会话。")
+
+    @staticmethod
+    def _accept_suggestion(
+        db: sqlite3.Connection,
+        suggestion_id: str,
+        session: str,
+        origin: str,
+        project_id: str | None,
+        rule_id: str,
+        version: int,
+        extras: Sequence[dict[str, object]],
+    ) -> None:
+        """Consume the proposal and explicitly selected matches in the caller's transaction."""
+        matches = dict(
+            db.execute(
+                "SELECT rule_id,version FROM suggestion_conflicts WHERE suggestion_id=?",
+                (suggestion_id,),
+            )
+        )
+        if not db.execute(
+            "DELETE FROM suggestions WHERE id=? AND session=? AND origin=?",
+            (suggestion_id, session, origin),
+        ).rowcount:
+            raise ValueError("这条建议已处理或来源消息已改变。")
+        if rule_id in matches and matches[rule_id] != version:
+            raise ValueError(_STALE)
+        if extras and rule_id not in matches:
+            raise ValueError("请选择本次提炼匹配到的旧规则后再合并替换。")
+        for extra in extras:
+            if not isinstance(extra, dict):
+                raise ValueError("待替换的旧规则无效。")
+            key, revision = extra.get("id"), extra.get("version")
+            if (
+                not isinstance(key, str)
+                or type(revision) is not int
+                or key == rule_id
+                or matches.get(key) != revision
+            ):
+                raise ValueError("待替换的旧规则与提炼记录不符，请重新确认。")
+            if not db.execute(
+                "DELETE FROM rules WHERE id=? AND version=? AND namespace IN (?,?)",
+                (key, revision, _GLOBAL, project_id),
+            ).rowcount:
+                raise ValueError(_STALE)
 
     def save(
         self,
@@ -99,6 +179,7 @@ class SavedRules:
         origin: str = "",
         suggestion_id: str = "",
         session: str = "",
+        replace_conflicts: Sequence[dict[str, object]] = (),
     ) -> None:
         if scope not in {"global", "project"} or scope == "project" and not project_id:
             raise ValueError("请先选择项目或使用「所有项目」。")
@@ -111,20 +192,27 @@ class SavedRules:
         namespace = _GLOBAL if scope == "global" else project_id
         text = text.strip()
         with self._write() as db:
-            if (
-                suggestion_id
-                and not db.execute(
-                    "DELETE FROM suggestions WHERE id=? AND session=? AND origin=?",
-                    (suggestion_id, session, origin),
-                ).rowcount
-            ):
-                raise ValueError("这条建议已处理或来源消息已改变。")
+            if suggestion_id:
+                self._accept_suggestion(
+                    db,
+                    suggestion_id,
+                    session,
+                    origin,
+                    project_id,
+                    rule_id,
+                    version,
+                    replace_conflicts,
+                )
+            elif replace_conflicts:
+                raise ValueError("合并替换需要确认本次提炼的建议。")
             if rule_id:
                 original = db.execute(
                     "SELECT version, origin, namespace, text FROM rules "
                     "WHERE id=? AND namespace IN (?, ?)",
                     (rule_id, _GLOBAL, project_id),
                 ).fetchone()
+                if suggestion_id and (not original or original[0] != version):
+                    raise ValueError(_STALE)
                 if not original:
                     raise ValueError("规则已被更新或移除，请重新打开后再修改。")
                 origin = origin or original[1]

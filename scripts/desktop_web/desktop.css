@@ -57,6 +57,16 @@ select,input { color:var(--ink); background:var(--paper); border:1px solid var(-
 #confirmation-body { max-width:48ch }
 .remember { margin-inline-start:auto; color:var(--muted); font-size:13px; white-space:nowrap }
 .suggestion-text { white-space:pre-wrap; overflow-wrap:anywhere }
+.matched-rules { margin-block:10px; color:var(--muted) }
+.matched-rules summary { cursor:pointer }
+.matched-rules ul { list-style:none; margin:6px 0; padding-inline-start:10px; border-inline-start:2px solid var(--line) }
+.matched-rules li+li { margin-top:6px }
+#rule-conflicts { min-width:0; border:1px solid var(--line); border-radius:3px; padding:6px 10px; margin:6px 0 }
+#rule-conflict-list { max-height:26dvh; overflow:auto }
+#rule-conflict-list .conflict-choice { display:flex; align-items:flex-start; gap:8px; margin:0; padding-block:5px }
+.conflict-choice input { flex:none; width:16px; height:16px; margin-top:3px }
+.conflict-choice small,.matched-rules small { display:block; color:var(--muted) }
+#rule-impact { font-size:13px; margin-block:4px; color:var(--ink); overflow-wrap:anywhere }
 #rules { width:min(460px,90vw); max-height:86dvh; overflow:auto }
 #rules-form { display:grid; gap:6px; margin-top:14px; text-align:start }
 #rules-form label:not(:first-child) { margin-top:6px }

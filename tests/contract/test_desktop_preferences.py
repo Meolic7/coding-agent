@@ -68,6 +68,81 @@ def rules(controller):
     return [r["text"] for r in result["rules"]]
 
 
+def test_correction_matches_only_source_project_and_global_rules(chat, monkeypatch, tmp_path):
+    ui, controller, provider = chat
+    first_dir, other_dir = tmp_path / "project-a", tmp_path / "project-b"
+    first_dir.mkdir()
+    other_dir.mkdir()
+    first_id, other_id = (ui.project_identity(p) for p in (first_dir, other_dir))
+    local = "本项目的报告必须用英文撰写。"
+    shared = "报告默认用西班牙语撰写。"
+    keep = "每份报告附上变更统计。"
+    private = "另一个项目的报告用法语撰写。"
+    replacement = "本项目的报告用中文撰写。"
+    db = SavedRules(ui.STATE)
+    db.save(first_id, "project", local)
+    db.save(first_id, "project", keep)
+    db.save(None, "global", shared)
+    db.save(other_id, "project", private)
+
+    compared = []
+
+    def complete(model, messages, *, limit):
+        payload = json.loads(messages[-1]["content"])
+        candidates = payload["existing_rules"]
+        compared.append([(r["scope"], r["text"]) for r in candidates])
+        return json.dumps(
+            {
+                "rule": replacement,
+                "conflicts": [r["ref"] for r in candidates if r["text"] in {local, shared}],
+            }
+        )
+
+    monkeypatch.setattr(provider, "complete", complete)
+    controller.choose_directory = lambda _: str(first_dir)
+    assert controller.action("choose_project")["ok"]
+    source = send(controller, "我改口了，本项目的报告用中文。")
+    suggestion = wait_state(controller, lambda s: s["ruleSuggestion"])["ruleSuggestion"]
+    assert len(compared) == 1 and set(compared[0]) == {
+        ("project", local),
+        ("project", keep),
+        ("global", shared),
+    }
+    matches = {r["text"]: r for r in suggestion["conflicts"]}
+    assert set(matches) == {local, shared} and suggestion["text"] == replacement
+    assert set(rules(controller)) == {local, keep, shared}
+
+    assert controller.action("new")["ok"]
+    controller.choose_directory = lambda _: str(other_dir)
+    assert controller.action("choose_project")["ok"]
+    other = send(controller, "查看当前任务。")
+    assert other["ruleSuggestion"] is None and set(rules(controller)) == {shared, private}
+
+    with closing(ui.DesktopController()) as reopened:
+        assert reopened.action("open", {"id": source["sessionId"]})["ok"]
+        assert reopened.state()["ruleSuggestion"] == suggestion
+        selected = matches[local]
+        result = reopened.action(
+            "save_rule",
+            binding(source)
+            | {
+                "suggestionId": suggestion["id"],
+                "origin": suggestion["origin"],
+                "ruleId": selected["id"],
+                "version": selected["version"],
+                "text": replacement,
+                "scope": "project",
+                "replaceConflicts": [],
+            },
+        )
+        assert result["ok"], result
+        assert reopened.state()["ruleSuggestion"] is None
+        assert set(rules(reopened)) == {replacement, keep, shared}
+        assert reopened.action("open", {"id": other["sessionId"]})["ok"]
+        assert set(rules(reopened)) == {shared, private}
+    assert len(compared) == 1
+
+
 @pytest.mark.parametrize("choice", ["project", "global", "dismiss"])
 def test_delayed_preference_waits_in_source_chat_for_confirmation(
     chat, monkeypatch, tmp_path, choice

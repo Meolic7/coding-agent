@@ -113,11 +113,16 @@
   <form id="rules-form">
     <label for="rule-target" id="rule-target-label">保存为</label>
     <select id="rule-target"></select>
+    <fieldset id="rule-conflicts" hidden>
+      <legend>匹配到的旧规则</legend>
+      <div id="rule-conflict-list"></div>
+    </fieldset>
     <label for="rule-scope">生效范围</label>
     <select id="rule-scope"><option value="project">仅当前项目</option><option value="global">所有项目</option></select>
     <label for="rule-text">规则内容</label>
     <textarea id="rule-text" rows="5" required aria-describedby="rule-count"></textarea>
     <small id="rule-count"></small>
+    <p id="rule-impact" aria-live="polite" hidden></p>
     <p id="rules-error" role="alert" hidden></p>
     <div class="dialog-actions">
       <button type="button" id="rule-forget" hidden>忘记这条</button>
