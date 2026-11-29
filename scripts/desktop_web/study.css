@@ -3,7 +3,16 @@
 body.studying .bar .crumb,body.studying #project,body.studying .mobile,body.studying .app-frame { display:none }
 .study-crumb { border-left:1px solid var(--line); padding-left:16px; color:var(--muted) }
 #study-back { margin-left:auto }
-#study { height:calc(100dvh - 56px); display:grid; grid-template-columns:clamp(175px,17vw,245px) minmax(0,1fr) clamp(230px,22vw,340px) }
+#study { height:calc(100dvh - 56px); display:grid; grid-template-columns:clamp(175px,16vw,240px) minmax(0,1fr) 6px var(--preview-width,40%) }
+#preview-divider { cursor:col-resize; touch-action:none; border-right:1px solid var(--line) }
+#preview-divider:is(:hover,:focus-visible) { background:var(--line) }
+#reader { border:0 }
+#annotation { margin-top:16px; border-top:1px solid var(--line); padding:12px 0 }
+#annotation textarea { display:block; width:100%; background:var(--paper); color:var(--ink); margin:6px 0 }
+#compare-list { max-height:100px; overflow:auto; border:1px solid var(--line); min-width:0 }
+#compare-list label { display:inline-block; margin-right:10px; overflow-wrap:anywhere }
+#library { margin-top:22px; border-top:1px solid var(--line); padding-top:18px }
+.source-row[aria-current=true] { background:var(--wash); box-shadow:inset 2px 0 var(--ink) }
 #study label,#papers label { font-size:13px; color:var(--muted) }
 .book-rail,.source-rail { padding:24px 16px; overflow:auto }
 .book-rail { background:var(--rail); border-right:1px solid var(--line) }
@@ -25,10 +34,10 @@ body.studying .bar .crumb,body.studying #project,body.studying .mobile,body.stud
 #lesson-preview,#page-body pre,#passage { white-space:pre-wrap; overflow-wrap:anywhere }
 #study-status,#paper-status,.source-row small { color:var(--muted); font-size:13px }
 .source-row small { display:block }
-#papers,#reader { width:min(760px,94vw); max-height:88dvh; overflow:auto; background:var(--paper) }
-#reader { width:min(1000px,95vw) }
-#reader .row h2 { overflow-wrap:anywhere; min-width:0 }
-#reader .row button { flex-shrink:0 }
+#papers { width:min(760px,94vw); max-height:88dvh; overflow:auto; background:var(--paper) }
+#reader { min-width:0; overflow:auto; padding:0 16px 16px }
+#reader .tabs { position:sticky; top:0; z-index:1; background:var(--paper); margin:0 0 16px }
+#reader-title { overflow-wrap:anywhere }
 #page-body img { display:block; width:100%; height:auto; border:1px solid var(--line) }
 #page-body pre { font:inherit }
 #passage { margin:10px 0; padding:8px 14px; border-left:2px solid var(--ink); background:var(--wash) }
@@ -38,9 +47,10 @@ body.studying .bar .crumb,body.studying #project,body.studying .mobile,body.stud
 .study-table table { border-collapse:collapse }
 .study-table th,.study-table td { padding:6px 10px; text-align:left; border:1px solid var(--line) }
 @media(max-width:900px) {
+  #preview-divider { display:none }
   #study { display:flex; flex-direction:column; height:auto }
   .book-rail,.source-rail,.lesson-pane { padding:14px; border:0 }
-  .book-rail { order:0 } .source-rail { order:1; border-bottom:1px solid var(--line) } .lesson-pane { order:2 }
+  .book-rail { order:0 } .source-rail { order:2; max-height:55dvh; border-top:1px solid var(--line) } .lesson-pane { order:1 }
   #book-create { margin:6px 0 } #book-list { display:flex; overflow:auto } #book-list button { width:auto; flex-shrink:0 }
   #lessons { min-height:110px; max-height:55dvh }
 }

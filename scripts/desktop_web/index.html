@@ -53,25 +53,36 @@
       <input id="book-name" placeholder="学习主题" required maxlength="180"><button>创建</button>
     </form>
     <nav id="book-list" aria-label="笔记本列表"></nav>
+      <section id="library" hidden><h2>资料库</h2>
+        <div class="study-actions"><button id="source-upload">上传资料</button><button id="papers-open">查找 arXiv 论文</button></div>
+        <div id="study-sources"></div>
+      </section>
   </aside>
   <section class="lesson-pane">
     <header><h1 id="book-title">学习笔记本</h1>
       <div class="study-fields" id="lesson-options" hidden>
-        <label>教学方式 <select id="teach-mode"></select></label>
-        <label>教学来源 <select id="teach-source"></select></label>
+          <label>工作方式 <select id="teach-mode"></select></label>
+          <label id="source-choice">来源 <select id="teach-source"></select></label>
+          <fieldset id="compare-list" hidden><legend>对照文献（选 2 至 8 篇）</legend></fieldset>
       </div>
     </header>
     <div id="lessons"></div>
     <form id="lesson-form" hidden>
-      <label for="lesson-question">向家教提问</label>
+      <label for="lesson-question" id="question-label">向家教提问</label>
       <textarea id="lesson-question" rows="2" maxlength="6000" required placeholder="想先学什么？也可以请家教出题或整理比较表。"></textarea>
       <div class="row"><small>提问会将问题、近期对话和检索片段发送给 DeepSeek。</small><button class="send">发送</button></div>
     </form>
     <p id="study-status" role="status"></p>
   </section>
-  <aside class="source-rail" id="library" hidden><h2>资料库</h2>
-    <div class="study-actions"><button id="source-upload">上传资料</button><button id="papers-open">查找 arXiv 论文</button></div>
-    <div id="study-sources"></div>
+    <div id="preview-divider" role="separator" aria-label="预览栏宽度" aria-orientation="vertical" aria-controls="reader" aria-valuemin="27" aria-valuemax="49" aria-valuenow="40" tabindex="0"></div>
+    <aside class="source-rail" id="reader" aria-label="预览">
+      <nav class="tabs" aria-label="预览内容"><button id="source-tab" aria-pressed="true">资料原文</button><button id="output-tab" aria-pressed="false">输出预览</button></nav>
+      <section id="source-preview"><h2 id="reader-title">资料原文</h2>
+        <div class="study-actions" id="paging" hidden><button id="page-prev">上一页</button><span id="page-count"></span><button id="page-next">下一页</button></div>
+        <blockquote id="passage" hidden></blockquote><div id="page-body">选择资料即可预览。</div>
+        <form id="annotation" hidden><label for="page-note">本页阅读笔记</label><textarea id="page-note" rows="3" maxlength="16000"></textarea><button>保存笔记</button><small id="note-status" role="status"></small></form>
+      </section>
+      <article class="answer" id="output-preview" hidden></article>
   </aside>
 </main>
 <dialog id="papers" aria-labelledby="papers-title">
@@ -81,11 +92,6 @@
     <div class="study-actions"><button value="search">搜索</button><button value="recommend">按目标推荐 · DeepSeek</button><button value="direct">按编号直接加入</button></div>
   </form>
   <p id="paper-status" role="status"></p><div id="paper-results"></div>
-</dialog>
-<dialog id="reader" aria-labelledby="reader-title">
-  <div class="row"><h2 id="reader-title"></h2><button id="reader-close">关闭</button></div>
-  <div class="study-actions"><button id="page-prev">上一页</button><span id="page-count"></span><button id="page-next">下一页</button></div>
-  <blockquote id="passage" hidden></blockquote><div id="page-body"></div>
 </dialog>
 <dialog id="approval" aria-labelledby="confirmation-title">
   <h2 id="confirmation-title"></h2><p id="confirmation-body"></p>

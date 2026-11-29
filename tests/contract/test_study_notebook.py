@@ -107,6 +107,40 @@ def test_recommendations_select_only_returned_arxiv_ids(study, monkeypatch):
     assert services.paper_id("https://arxiv.org/pdf/1706.03762v7.pdf") == "1706.03762v7"
 
 
+def test_research_scope_citations_and_concurrent_reader(study, tmp_path, monkeypatch):
+    app = study.StudyDesktop(tmp_path / "study.db", lambda: "test", lambda: None, lambda: None)
+    book = app.action("create", {"title": "比较实验"})["book"]
+    lib = app._library
+    ids = [lib.add(book, title, "txt", title.encode()) for title in ("文献甲", "文献乙", "文献丙")]
+
+    def act(name, **values):
+        return app.action(name, dict(book=book, **values))
+
+    prompts = []
+    evidence = []
+
+    def complete(model, messages, *, update):
+        prompts.append(messages[0]["content"])
+        evidence.append(json.loads(messages[-1]["content"])["本轮资料"])
+        act("annotate", source=ids[0], page=1, note="如何验证？")
+        assert act("read", source=ids[0], page=1)["note"] == "如何验证？"
+        return "依据 [1]"
+
+    monkeypatch.setattr(study.services, "complete", complete)
+    act("mode", mode="跨论文比较")
+    with pytest.raises(ValueError, match="2 至 8"):
+        act("ask", question="比较", sources=ids[:1])
+    act("ask", question="比较", sources=ids[:2])
+    assert {p["source"] for p in evidence[-1]} == set(ids[:2])
+    act("mode", mode="单篇精读")
+    act("ask", question="精读", source=ids[2])
+    assert {p["source"] for p in evidence[-1]} == {ids[2]}
+    act("mode", mode="实验规划")
+    result = act("ask", question="设计实验", source=ids[0])
+    assert len(set(prompts)) == 3 and result["lessons"][-1]["refs"][0]["source"] == ids[0]
+    assert study.Library(lib.path).read(book, ids[0], 1)["note"] == "如何验证？"
+
+
 @pytest.mark.parametrize(
     ("kind", "part"), [("docx", "word/document.xml"), ("pptx", "ppt/slides/slide1.xml")]
 )

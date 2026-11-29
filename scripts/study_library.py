@@ -16,6 +16,17 @@ import pypdfium2 as pdfium
 
 MAX_FILE = 32 * 1024 * 1024
 PDF_LOCK = threading.Lock()
+RESEARCH = {
+    "单篇精读": "按研究问题、方法、证据与局限精读所选文献。解释术语，列出待核实的问题。",
+    "跨论文比较": (
+        "逐篇整理问题、方法、数据集、指标和局限，生成 Markdown 对比表。"
+        "逐项标注片段引用。未报告的项目注明缺失，评估实验条件是否可比。"
+    ),
+    "实验规划": (
+        "根据文献和用户的问题整理实验计划，区分已有证据、研究假设和未验证预测。"
+        "列出对照、变量、评价指标、判定标准和待验证事项。"
+    ),
+}
 MODES = {
     "互动家教": (
         "每次只讲一个概念，先举例建立直觉，再解释原理。"
@@ -98,6 +109,8 @@ class Library:
                 searchable INTEGER, UNIQUE(book,digest));
             CREATE TABLE IF NOT EXISTS pages(source INTEGER REFERENCES sources, number INTEGER,
                 text TEXT, PRIMARY KEY(source,number));
+            CREATE TABLE IF NOT EXISTS reading_notes(source INTEGER, number INTEGER, note TEXT,
+                PRIMARY KEY(source,number), FOREIGN KEY(source,number) REFERENCES pages);
             CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(words, book UNINDEXED,
                 source UNINDEXED, page UNINDEXED, excerpt UNINDEXED);
             CREATE TABLE IF NOT EXISTS lessons(id INTEGER PRIMARY KEY,
@@ -129,6 +142,7 @@ class Library:
                 books=books,
                 book=book,
                 modes=list(MODES),
+                research=list(RESEARCH),
                 sources=list(map(dict, sources)),
                 lessons=[dict(r) | {"refs": json.loads(r["refs"])} for r in lessons],
             )
@@ -142,7 +156,7 @@ class Library:
             ).lastrowid
 
     def mode(self, book, mode):
-        if mode not in MODES:
+        if mode not in MODES and mode not in RESEARCH:
             raise ValueError("未知教学方式。")
         with self.db() as db:
             db.execute("UPDATE books SET mode=? WHERE id=?", (mode, book))
@@ -201,6 +215,10 @@ class Library:
             if not row:
                 raise ValueError("找不到资料或页码。")
             result = dict(row)
+            note = db.execute(
+                "SELECT note FROM reading_notes WHERE source=? AND number=?", (source, number)
+            ).fetchone()
+            result["note"] = note[0] if note else ""
             if row["kind"] == "pdf":
                 data = db.execute("SELECT data FROM sources WHERE id=?", (source,)).fetchone()[0]
                 with PDF_LOCK, pdfium.PdfDocument(data) as doc, closing(doc[number - 1]) as page:
@@ -210,6 +228,19 @@ class Library:
                         bitmap.to_pil().convert("RGB").save(output, format="PNG")
                         result["image"] = base64.b64encode(output.getvalue()).decode("ascii")
             return result
+
+    def annotate(self, book, source, page, note):
+        if not isinstance(note, str) or len(note) > 16000:
+            raise ValueError("页笔记最多支持 16000 个字符。")
+        with self.db() as db:
+            valid = db.execute(
+                "SELECT 1 FROM pages JOIN sources ON sources.id=pages.source "
+                "WHERE book=? AND source=? AND number=?",
+                (book, source, page),
+            ).fetchone()
+            if not valid:
+                raise ValueError("找不到资料或页码。")
+            db.execute("INSERT OR REPLACE INTO reading_notes VALUES(?,?,?)", (source, page, note))
 
     def retrieve(self, book, query, source=None):
         terms = list(dict.fromkeys(tokens(query)))[:80]

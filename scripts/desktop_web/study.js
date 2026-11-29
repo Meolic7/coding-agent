@@ -2,9 +2,27 @@
 
 (() => {
   let notebook, busy = false, reading = null, askToken = null;
+  let readVersion = 0, output = '';
+  const notes = new Map();
   const draft = new Map();
   const get = id => document.getElementById(id);
   const unit = kind => ['pdf','pptx'].includes(kind) ? '页' : '段';
+  const divider=get('preview-divider');
+  function resizePreview(value) {
+    const width=Math.min(49,Math.max(27,Math.round(value)));
+    get('study').style.setProperty('--preview-width',width+'%');
+    divider.setAttribute('aria-valuenow',String(width));
+  }
+  divider.onpointerdown=e=>{divider.setPointerCapture(e.pointerId);};
+  divider.onpointermove=e=>{
+    if (!divider.hasPointerCapture(e.pointerId)) return;
+    const rect=get('study').getBoundingClientRect();
+    resizePreview(100*(rect.right-e.clientX)/rect.width);
+  };
+  divider.onkeydown=e=>{
+    if (!['ArrowLeft','ArrowRight'].includes(e.key)) return;
+    e.preventDefault(); resizePreview(Number(divider.getAttribute('aria-valuenow'))+(e.key==='ArrowLeft'?2:-2));
+  };
 
   async function api(name, data = {}) {
     const reply = await window.pywebview.api.study(name,data);
@@ -18,8 +36,8 @@
   async function perform(label, action) {
     if (busy) return;
     busy = true;
-    const controls = [...document.querySelectorAll('#study button,#study select,#papers button,#reader button,#study-back')]
-      .filter(b => !b.disabled);
+    const controls = [...document.querySelectorAll('#study button,#study select,#papers button,#study-back')]
+      .filter(b => !b.disabled && !b.closest('#reader') && !b.matches('.source-row,.preview-link'));
     controls.forEach(b => b.disabled = true);
     feedback(label);
     try { await action(); feedback(''); }
@@ -27,7 +45,6 @@
     finally {
       busy = false;
       controls.forEach(b => b.disabled = false);
-      if (reading) pageControls();
     }
   }
   function show(on) {
@@ -75,6 +92,7 @@
   }
   function render(next) {
     const previous = notebook?.book;
+    const added = next.sources.find(s=>previous===next.book && !notebook?.sources.some(old=>old.id===s.id));
     notebook = next;
     const book = notebook.books.find(b=>b.id===notebook.book);
     get('book-title').textContent = book?.title || '创建第一本学习笔记本';
@@ -83,14 +101,39 @@
       const node = button(b.title,'',()=>perform('打开中…',async()=>render(await api('open',{book:b.id}))));
       node.setAttribute('aria-current',String(b.id===book?.id)); return node;
     }));
-    if (previous !== notebook.book) get('lesson-question').value = draft.get(notebook.book) || '';
+    if (previous !== notebook.book) {
+      get('lesson-question').value = draft.get(notebook.book) || '';
+      readVersion++; reading=null;
+      get('reader-title').textContent='资料原文'; get('page-body').textContent='选择资料即可预览。';
+      get('paging').hidden=get('annotation').hidden=true; message(get('passage'),'');
+      setOutput(''); previewTab(false);
+    }
     if (!book) { get('lessons').replaceChildren(); return; }
-    get('teach-mode').replaceChildren(...notebook.modes.map(m=>new Option(m,m,false,m===book.mode)));
+    get('teach-mode').replaceChildren(...[['教学',notebook.modes],['科研',notebook.research]].map(([label,modes])=>{
+      const group=el('optgroup'); group.label=label;
+      group.append(...modes.map(m=>new Option(m,m,false,m===book.mode))); return group;
+    }));
+    const compare=book.mode==='跨论文比较';
+    get('compare-list').hidden=!compare; get('source-choice').hidden=compare;
+    const checked=previous===book.id ? [...get('compare-list').querySelectorAll(':checked')].map(n=>Number(n.value)) : [];
+    get('compare-list').replaceChildren(el('legend','','对照文献（选 2 至 8 篇）'));
+    for (const s of notebook.sources.filter(s=>s.searchable)) {
+      const label=el('label'), box=el('input'); box.type='checkbox'; box.value=s.id; box.checked=checked.includes(s.id);
+      label.append(box,' '+s.title); get('compare-list').append(label);
+    }
+    const hints={'跨论文比较':'希望对比哪些方法、指标或结论？','单篇精读':'想深入理解哪项方法或结论？','实验规划':'描述你的研究问题、可用数据或实验条件…'};
+    get('question-label').textContent=hints[book.mode]?'研究问题':'向家教提问';
+    get('lesson-question').placeholder=hints[book.mode] || '输入学习目标或问题…';
     const selected = previous===book.id ? get('teach-source').value : '';
     get('teach-source').replaceChildren(new Option('全部资料',''),...notebook.sources.map(s=>new Option(s.title,s.id)));
     if (notebook.sources.some(s=>String(s.id)===selected)) get('teach-source').value=selected;
+    if (book.mode==='单篇精读' && !get('teach-source').value && notebook.sources.length) get('teach-source').value=String(reading?.source || notebook.sources[0].id);
     get('study-sources').replaceChildren(...notebook.sources.map(s=>{
-      const node=button(s.title,'source-row',()=>read(s.id,1));
+      const node=button(s.title,'source-row',()=>{
+        if (book.mode==='单篇精读') get('teach-source').value=String(s.id);
+        read(s.id,1); if (matchMedia('(max-width:900px)').matches) get('reader').scrollIntoView();
+      });
+      node.dataset.source=s.id; node.setAttribute('aria-current',String(reading?.source===s.id));
       node.append(el('small','',(s.origin || s.kind.toUpperCase())+' · '+s.pages+' '+unit(s.kind)+(s.searchable?'':' · 仅预览，无文字层')));
       return node;
     }));
@@ -102,12 +145,15 @@
       const card=el('article','answer'); card.append(el('small','',turn.mode),el('h2','',turn.question),formatAnswer(turn.answer));
       const actions=el('div','lesson-actions');
       if (!turn.refs.length) card.append(el('small','muted','本次回答没有标注可核对的资料片段。'));
-      for (const ref of turn.refs) actions.append(button('['+ref.n+'] '+ref.title+' · 第 '+ref.page+' '+unit(ref.kind),'',()=>read(ref.source,ref.page,ref.excerpt)));
+      for (const ref of turn.refs) actions.append(button('['+ref.n+'] '+ref.title+' · 第 '+ref.page+' '+unit(ref.kind),'preview-link',()=>read(ref.source,ref.page,ref.excerpt)));
+      actions.append(button('预览输出','preview-link',()=>{setOutput(turn.answer); previewTab(true,true);}));
       actions.append(button('存为来源','',()=>perform('正在保存…',async()=>render(await api('keep',{book:book.id,lesson:turn.id})))),
         button('导出 Markdown','',()=>perform('导出中…',async()=>{await api('export',{book:book.id,lesson:turn.id});})));
       card.append(actions); lessons.append(card);
     }
     if (previous!==book.id) lessons.scrollTop=lessons.scrollHeight;
+    if (previous!==book.id || !output) setOutput(notebook.lessons.at(-1)?.answer || '');
+    if (added || (!reading && notebook.sources.length)) read((added || notebook.sources[0]).id,1);
   }
   get('teach-mode').onchange = () => perform('保存教学方式…',async()=>{
     const old=notebook.books.find(b=>b.id===notebook.book).mode;
@@ -145,13 +191,36 @@
       }
     });
   };
-  function pageControls() {
-    get('page-prev').disabled=reading.page<=1; get('page-next').disabled=reading.page>=reading.pages;
+  function previewTab(result, reveal=false) {
+    get('source-preview').hidden=result; get('output-preview').hidden=!result;
+    get('source-tab').setAttribute('aria-pressed',String(!result));
+    get('output-tab').setAttribute('aria-pressed',String(result));
+    get('reader').scrollTop=0;
+    if (reveal && matchMedia('(max-width:900px)').matches) get('reader').scrollIntoView();
   }
-  function read(source,page,excerpt='') {
-    perform('正在读取资料…',async()=>{
+  function setOutput(text) {
+    output=text;
+    get('output-preview').replaceChildren(text ? formatAnswer(text) : el('p','muted','生成的内容会在这里实时排版。'));
+  }
+  get('source-tab').onclick=()=>previewTab(false);
+  get('output-tab').onclick=()=>previewTab(true);
+  async function read(source,page,excerpt='') {
+    const version=++readVersion;
+    previewTab(false,!!excerpt);
+    reading=null;
+    get('paging').hidden=get('annotation').hidden=true;
+    get('page-body').textContent='正在加载…'; message(get('passage'),'');
+    get('reader-title').textContent=notebook.sources.find(s=>s.id===source)?.title || '资料原文';
+    try {
       const data=await api('read',{book:notebook.book,source,page});
+      if (version!==readVersion) return;
       reading={source,page,pages:data.pages};
+      get('paging').hidden=get('annotation').hidden=false;
+      get('page-prev').disabled=page<=1; get('page-next').disabled=page>=data.pages;
+      const key=source+'/'+page;
+      get('page-note').value=notes.get(key) ?? data.note ?? '';
+      get('note-status').textContent=notes.has(key)?'草稿':'';
+      for (const node of get('study-sources').children) node.setAttribute('aria-current',String(Number(node.dataset.source)===source));
       get('reader-title').textContent=data.title;
       get('page-count').textContent=page+' / '+data.pages+' '+unit(data.kind);
       get('page-prev').textContent='上一'+unit(data.kind); get('page-next').textContent='下一'+unit(data.kind);
@@ -159,14 +228,22 @@
       if (data.image) { node.src='data:image/png;base64,'+data.image; node.alt=data.title+' 第 '+page+' 页'; }
       get('page-body').replaceChildren(node);
       message(get('passage'),excerpt);
-      if (!get('reader').open) get('reader').showModal();
-      get('reader').scrollTop=0;
-    });
+    } catch (error) { if (version===readVersion) get('page-body').textContent=error.message; }
   }
+  get('teach-source').onchange=()=>{if (get('teach-source').value) read(Number(get('teach-source').value),1);};
+  get('page-note').oninput=()=>{if (reading) { notes.set(reading.source+'/'+reading.page,get('page-note').value); get('note-status').textContent='草稿'; }};
+  get('annotation').onsubmit=async e=>{
+    e.preventDefault(); if (!reading) return;
+    const version=readVersion, {source,page}=reading, note=get('page-note').value;
+    const key=source+'/'+page;
+    try {
+      await api('annotate',{book:notebook.book,source,page,note});
+      if (notes.get(key)===note) notes.delete(key);
+      if (version===readVersion && get('page-note').value===note) get('note-status').textContent='已保存';
+    } catch(error) { if (version===readVersion) get('note-status').textContent=error.message; }
+  };
   get('page-prev').onclick=()=>read(reading.source,reading.page-1);
   get('page-next').onclick=()=>read(reading.source,reading.page+1);
-  get('reader-close').onclick=()=>get('reader').close();
-  get('reader').addEventListener('close',()=>{reading=null; get('page-body').replaceChildren();});
   get('lesson-question').oninput=()=>draft.set(notebook.book,get('lesson-question').value);
   get('lesson-form').onsubmit=e=>{
     e.preventDefault();
@@ -177,23 +254,27 @@
       card.append(el('h2','',question),body); const lessons=get('lessons'); lessons.append(card);
       lessons.scrollTop=lessons.scrollHeight;
       const token={}; askToken=token;
+      const priorOutput=output; setOutput(''); previewTab(true);
       async function preview() {
         try {
           const {text}=await api('progress');
           if (token!==askToken) return;
           const follow=lessons.scrollHeight-lessons.clientHeight-lessons.scrollTop<24;
           body.textContent=text;
+          if (text!==output) setOutput(text);
           if (follow) lessons.scrollTop=lessons.scrollHeight;
         } catch { /* The actual request reports its own errors. */ }
         if (token===askToken) setTimeout(preview,350);
       }
       const source=Number(get('teach-source').value) || null;
       try {
-        const result=api('ask',{book:notebook.book,question,source});
+        const sources=[...get('compare-list').querySelectorAll(':checked')].map(n=>Number(n.value));
+        const result=api('ask',{book:notebook.book,question,source,sources});
         setTimeout(()=>{if (token===askToken) preview();},400);
         const next=await result;
         if (get('lesson-question').value.trim()===question) { get('lesson-question').value=''; draft.delete(notebook.book); }
-        render(next); lessons.scrollTop=lessons.scrollHeight;
+        render(next); setOutput(next.lessons.at(-1).answer); lessons.scrollTop=lessons.scrollHeight;
+      } catch (error) { setOutput(priorOutput); throw error;
       } finally { askToken=null; card.remove(); }
     });
   };

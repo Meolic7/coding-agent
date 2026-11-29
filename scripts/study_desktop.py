@@ -7,7 +7,7 @@ from pathlib import Path
 
 import httpx
 import study_services as services
-from study_library import MAX_FILE, MODES, Library
+from study_library import MAX_FILE, MODES, RESEARCH, Library
 
 GROUNDING = (
     "你是中文学习助手。按当前教学方式回答。优先使用本次检索的资料，"
@@ -40,6 +40,11 @@ class StudyDesktop:
         if name == "progress":
             with self._preview_lock:
                 return {"text": self._preview}
+        if name == "read" and self._library is not None:
+            return self._library.read(data["book"], data["source"], data["page"])
+        if name == "annotate" and self._library is not None:
+            self._library.annotate(data["book"], data["source"], data["page"], data["note"])
+            return {}
         if not self._operation.acquire(blocking=False):
             raise ValueError("笔记本正在处理上一步操作。")
         try:
@@ -93,7 +98,9 @@ class StudyDesktop:
         elif name == "read":
             return lib.read(book, data["source"], data["page"])
         elif name == "ask":
-            self._ask(lib, book, data["question"].strip(), data.get("source"))
+            self._ask(
+                lib, book, data["question"].strip(), data.get("source"), data.get("sources", [])
+            )
         elif name in {"keep", "export"}:
             turn = lib.lesson(book, data["lesson"])
             refs = "\n".join(
@@ -112,11 +119,20 @@ class StudyDesktop:
             raise ValueError("未知的笔记本操作。")
         return lib.snapshot(book)
 
-    def _ask(self, lib, book, question, source):
+    def _ask(self, lib, book, question, source, compared):
         if not 1 <= len(question) <= 6000:
             raise ValueError("问题需为 1 至 6000 个字符。")
         snapshot = lib.snapshot(book)
         current = next(b for b in snapshot["books"] if b["id"] == book)
+        mode = current["mode"]
+        if mode == "单篇精读" and source is None:
+            raise ValueError("请先选择一篇精读资料。")
+        if mode == "跨论文比较":
+            compared = list(dict.fromkeys(compared))
+            available = {s["id"] for s in snapshot["sources"] if s["searchable"]}
+            if not 2 <= len(compared) <= 8 or not available.issuperset(compared):
+                raise ValueError("请选择本笔记本中 2 至 8 份有文字的资料。")
+            source = None
         selected = [s for s in snapshot["sources"] if source is None or source == s["id"]]
         if not any(s["searchable"] for s in selected):
             raise ValueError("请先加入含可检索文字的资料或保存的问答。")
@@ -127,16 +143,22 @@ class StudyDesktop:
         if history and len(question) < 40:
             query += " " + history[-1]["question"][:300]
         model = self.model()
-        passages = lib.retrieve(book, query, source)
+
+        def retrieve(terms):
+            if mode == "跨论文比较":
+                return [p for sid in compared for p in lib.retrieve(book, terms, sid)[:3]]
+            return lib.retrieve(book, terms, source)
+
+        passages = retrieve(query)
         if re.search(r"[\u3400-\u9fff]", query) and any(
             len(re.findall(r"[a-zA-Z]{3,}", p["excerpt"][:500])) > 18 for p in passages
         ):
             english = services.keywords(query, model)
-            passages = lib.retrieve(book, english + " " + query, source)
+            passages = retrieve(english + " " + query)
         refs = [r | {"n": i} for i, r in enumerate(passages, 1)]
         if not refs:
             raise ValueError("所选资料中没有可用的文字片段。")
-        messages = [{"role": "system", "content": GROUNDING + "\n" + MODES[current["mode"]]}]
+        messages = [{"role": "system", "content": GROUNDING + "\n" + (MODES | RESEARCH)[mode]}]
         for turn in history:
             messages.extend(
                 [
