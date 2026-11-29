@@ -1,3 +1,5 @@
+parallel_investigation = true
+
 [context]
 strategy = "evidence_summary"
 estimate_mode = "provider_usage"

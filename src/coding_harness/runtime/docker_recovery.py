@@ -368,6 +368,7 @@ class DockerReconciler:
                 "workspace.prepare_intent",
                 "workspace.export_intent",
                 "workspace.monitor_intent",
+                "investigation.read_intent",
                 "workspace.fingerprint_intent",
                 "workspace.recovery_capture_intent",
                 "workspace.execution_created",

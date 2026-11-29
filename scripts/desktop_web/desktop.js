@@ -461,7 +461,7 @@ function traceDetail(step, isChild, hasChildren) {
   // A model turn can contain a very long context. Keep tools directly accessible beneath it.
   const disclosure = hasChildren ? el('details','tool') : group;
   if (hasChildren) {
-    disclosure.append(el('summary','','模型上下文')); group.append(disclosure);
+    disclosure.append(el('summary','',isChild ? '查看详情' : '模型上下文')); group.append(disclosure);
   }
   const text = el('pre','trace-text'); disclosure.append(text);
   const row = {group,title,status,disclosure,text,loaded:false,generation:0};
@@ -502,7 +502,7 @@ function renderTrace() {
   $('#run-meta').textContent = (usage.turns ?? 0)+' 轮 · '+(usage.calls ?? 0)+' 次工具调用';
   const parentIds = new Set(state.steps.map(s => s.parent).filter(Boolean));
   const keys = new Set(state.steps.map(s => s.key));
-  const lastParent = state.steps.findLast(s => parentIds.has(s.key));
+  const lastParent = state.steps.findLast(s => !s.parent && parentIds.has(s.key));
   const firstDisplay = newRun || traceRows.size === 0;
   for (const [key,row] of traceRows) {
     if (!keys.has(key)) { row.group.remove(); traceRows.delete(key); }

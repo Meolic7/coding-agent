@@ -595,6 +595,14 @@ def _assemble_docker(
         if desktop_enabled() and model_budget is not None and report.image_id
         else None
     )
+    investigations = None
+    if config.parallel_investigation and model_budget is not None and run.purpose == "agent":
+        from coding_harness.core.investigations import Investigations
+        from coding_harness.runtime.investigation_reads import DockerInvestigationReads
+
+        investigations = Investigations(
+            model, store, model_budget, DockerInvestigationReads(runner, store)
+        )
     gateway = Gateway(
         runner,
         WorkspacePolicy(ask_writes=config.policy.profile == "ask_writes"),
@@ -605,6 +613,7 @@ def _assemble_docker(
         else None,
         result_capture=DockerResultCapture(state_dir / "runs", artifact_root=state_dir),
         dependency_approval=dependencies,
+        investigations=investigations,
     )
     application = Application(
         model,

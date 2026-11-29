@@ -88,7 +88,10 @@ class LiveBatchRunner(BatchRunner[LiveBatch, LiveBatchResult]):
         run, records = store.read_run(run_id), store.model_requests(run_id)
         started = max(
             run.model_turns,
-            sum(e.kind == "model.started" for e in store.events(run_id)),
+            sum(
+                e.kind in {"model.started", "investigation.model_started"}
+                for e in store.events(run_id)
+            ),
         )
         if len(records) != started or any(
             r.status != "SETTLED" or r.run_id != run_id or r.reservation.profile != item.profile

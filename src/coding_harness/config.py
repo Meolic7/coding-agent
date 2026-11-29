@@ -33,6 +33,7 @@ class OpenAIModelConfig(Contract):
     output_token_field: Literal["max_tokens", "max_completion_tokens"]
     supports_tools: Literal[True]
     stream_usage: bool = True
+    conservative_balance_guard: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     deepseek_thinking: Literal["disabled", "enabled"] | None = None
     reasoning_effort: Literal["low", "high", "max"] | None = None
     system_prompt_version: Literal[1, 2, 3, 4, 5] = 1
@@ -131,6 +132,7 @@ class MemoryConfig(Contract):
 
 
 class Config(Contract):
+    parallel_investigation: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     run: Budget = Field(default_factory=Budget)
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
     model: OpenAIModelConfig | None = None

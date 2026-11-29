@@ -20,7 +20,7 @@ from coding_harness.contracts.types import (
 )
 from coding_harness.models.configuration import ResolvedModel, invalid
 from coding_harness.models.openai_compatible import request_body
-from coding_harness.state.accounting import maximum_cost
+from coding_harness.state.accounting import maximum_cost, parent_follow_up_room
 
 
 def validate_profile_price(profile: ModelBudgetProfile) -> None:
@@ -104,7 +104,10 @@ class ModelBudgetPlanner:
         if limit is None:
             raise invalid("MODEL_TOKEN_BUDGET_REQUIRED")
         remaining = limit - sum(r.accounted_tokens for r in store.model_requests(request.run_id))
-        output_limit = min(self.profile.max_output_tokens, remaining - estimate)
+        bound = None
+        if self.settings.config.conservative_balance_guard:
+            bound = self._input_bound(request)
+        output_limit = min(self.profile.max_output_tokens, remaining - max(estimate, bound or 0))
         if estimate > self.profile.input_reservation:
             raise HarnessError(
                 ErrorInfo(
@@ -114,11 +117,17 @@ class ModelBudgetPlanner:
                 )
             )
         if output_limit < 1:
+            diagnostic = f"Estimated input {estimate} tokens, balance {remaining} tokens"
+            if bound is not None and bound > estimate:
+                diagnostic = (
+                    f"Input reservation {bound} tokens (conservative wire bound, "
+                    f"estimated input {estimate}), balance {remaining} tokens"
+                )
             raise HarnessError(
                 ErrorInfo(
                     code="MODEL_TOKEN_BUDGET",
                     layer="budget",
-                    message=f"Estimated input {estimate} tokens, balance {remaining} tokens",
+                    message=diagnostic,
                 )
             )
         request = request.model_copy(update={"output_limit": output_limit})
@@ -128,4 +137,51 @@ class ModelBudgetPlanner:
             prompt_hash=hashlib.sha256(body).hexdigest(),
             estimated_input=estimate,
             output_limit=output_limit,
+            input_upper_bound=bound,
+        )
+
+    def _input_bound(self, request: ModelRequest) -> int:
+        return len(request_body(request, self.settings)) + 4096 + 64 * len(request.messages)
+
+    def plan_helper_turn(
+        self, request: ModelRequest, store: StateStore
+    ) -> tuple[ModelRequest, ModelReservation]:
+        self._validate_price()
+        records = store.model_requests(request.run_id)
+        total = store.read_run(request.run_id).budget.max_total_tokens
+        if total is None:
+            raise invalid("MODEL_TOKEN_BUDGET_REQUIRED")
+        remaining = total - sum(r.accounted_tokens for r in records)
+        room = sum(parent_follow_up_room(self.profile, records))
+        # A byte-based upper estimate keeps two simultaneous helper requests conservative.
+        # Their provider receipts release the excess after each turn.
+        body = json.loads(request_body(request, self.settings))
+        estimate = 64 + text_tokens(
+            json.dumps([body["messages"], body.get("tools", [])], ensure_ascii=False)
+        )
+        bound = self._input_bound(request)
+        if estimate > self.profile.input_reservation:
+            raise HarnessError(
+                ErrorInfo(
+                    code="CONTEXT_BUDGET_EXCEEDED",
+                    layer="budget",
+                    message="Helper context exceeds the per-request input cap",
+                )
+            )
+        output = min(2048, self.profile.max_output_tokens, remaining - room - max(bound, estimate))
+        if output < 1:
+            raise HarnessError(
+                ErrorInfo(
+                    code="MODEL_TOKEN_BUDGET",
+                    layer="budget",
+                    message="Remaining budget is reserved for the parent",
+                )
+            )
+        request = request.model_copy(update={"output_limit": output})
+        return request, ModelReservation(
+            profile=self.profile,
+            prompt_hash=hashlib.sha256(request_body(request, self.settings)).hexdigest(),
+            estimated_input=estimate,
+            output_limit=output,
+            input_upper_bound=bound,
         )

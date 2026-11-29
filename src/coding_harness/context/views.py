@@ -109,7 +109,9 @@ class BoundedHistoryContext:
             (
                 record.usage.output_tokens
                 for record in reversed(records)
-                if record.usage is not None and record.usage.output_tokens is not None
+                if record.helper_id is None
+                and record.usage is not None
+                and record.usage.output_tokens is not None
             ),
             1,
         )

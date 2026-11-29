@@ -155,6 +155,7 @@ class ModelReservation(Contract):
     prompt_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     estimated_input: int | None = Field(default=None, ge=1, exclude_if=lambda x: x is None)
     output_limit: int | None = Field(default=None, ge=1, exclude_if=lambda x: x is None)
+    input_upper_bound: int | None = Field(default=None, ge=1, exclude_if=lambda x: x is None)
 
     @model_validator(mode="after")
     def validate_bounds(self) -> ModelReservation:
@@ -177,12 +178,17 @@ class ModelReservation(Contract):
 
     @property
     def tokens(self) -> int:
-        return self.inputs + self.outputs
+        return self.reserved_inputs + self.outputs
+
+    @property
+    def reserved_inputs(self) -> int:
+        return max(self.inputs, self.input_upper_bound or 0)
 
 
 class ModelRequestRecord(Contract):
     run_id: str
     model_turn_id: str
+    helper_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
     reservation: ModelReservation
     status: Literal["RESERVED", "SETTLED", "FAILED"] = "RESERVED"
     accounted_tokens: int = Field(ge=0)
@@ -413,7 +419,7 @@ class ModelRequest(Contract):
     model_turn_id: str
     messages: list[Message]
     tools: list[ToolDefinition]
-    purpose: Literal["agent", "context_summary"] = "agent"
+    purpose: Literal["agent", "context_summary", "investigation"] = "agent"
 
 
 class TextDelta(Contract):

@@ -4,6 +4,8 @@ Run `grade.py` with the Python environment containing the official SWE-bench Doc
 It forwards the standard grader arguments. On Windows it writes the Linux evaluation script
 and prediction diff with LF line endings. This launcher has been exercised with SWE-bench 5.0.2.
 
+For a same-budget example with optional read-only assistants, see the [Pylint #6528 comparison](pylint-6528-investigations.md).
+
 ```powershell
 python grade.py --dataset_name sample.json --predictions_path predictions.jsonl --run_id trial-01
 ```

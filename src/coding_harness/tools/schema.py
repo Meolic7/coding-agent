@@ -8,6 +8,7 @@ from pydantic import (
     AfterValidator,
     Field,
     JsonValue,
+    StringConstraints,
     ValidationError,
     ValidationInfo,
     field_validator,
@@ -167,6 +168,23 @@ class DesktopCheckCommand(RunCommand):
     )
 
 
+class Investigate(Contract):
+    questions: list[
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+    ] = Field(
+        min_length=1,
+        max_length=2,
+        description="One or two distinct, independently answerable questions about this workspace.",
+    )
+
+    @field_validator("questions")
+    @classmethod
+    def distinct_questions(cls, questions: list[str]) -> list[str]:
+        if len(set(questions)) != len(questions):
+            raise ValueError("Give each assistant a distinct investigation.")
+        return questions
+
+
 SCHEMAS: dict[str, type[Contract]] = {
     "list_files": ListFiles,
     "read_file": ReadFile,
@@ -176,8 +194,12 @@ SCHEMAS: dict[str, type[Contract]] = {
 }
 
 
-def normalize(tool_name: str, arguments: dict[str, JsonValue]) -> ProposedAction:
-    schema = SCHEMAS.get(tool_name)
+def normalize(
+    tool_name: str, arguments: dict[str, JsonValue], *, investigations: bool = False
+) -> ProposedAction:
+    schema = (
+        Investigate if investigations and tool_name == "investigate" else SCHEMAS.get(tool_name)
+    )
     if schema is None:
         raise LookupError("Unknown tool")
     if tool_name == "run_command" and "verification" in arguments:
@@ -199,7 +221,9 @@ def normalize(tool_name: str, arguments: dict[str, JsonValue]) -> ProposedAction
 
 def validation_feedback(tool_name: str, exc: ValidationError) -> str:
     schema = (
-        DesktopCheckCommand
+        Investigate
+        if tool_name == "investigate"
+        else DesktopCheckCommand
         if tool_name == "run_command" and exc.title == "DesktopCheckCommand"
         else SCHEMAS[tool_name]
     )
@@ -234,8 +258,18 @@ def validation_feedback(tool_name: str, exc: ValidationError) -> str:
     return "\n".join(lines)
 
 
-def definitions(*, desktop_checks: bool = False) -> list[ToolDefinition]:
+def definitions(
+    *, desktop_checks: bool = False, investigations: bool = False
+) -> list[ToolDefinition]:
     descriptions = {
+        "investigate": (
+            "Delegate independent codebase questions to read-only assistants. For complex work "
+            "with separate leads, send both questions together so they investigate in parallel. "
+            "Ask for paths, line numbers and evidence. They see the current workspace and cannot "
+            "run commands or edit. Their model turns, tools and tokens come from your task budget. "
+            "At most two assistants in the entire task. Handle simple work directly; you own "
+            "all edits, testing and the final answer."
+        ),
         "search": (
             "Search literal text within the selected project using project-relative paths. "
             "Set context_lines to see neighboring code in one call."
@@ -268,5 +302,7 @@ def definitions(*, desktop_checks: bool = False) -> list[ToolDefinition]:
                 DesktopCheckCommand if desktop_checks and name == "run_command" else schema
             ).model_json_schema(),
         )
-        for name, schema in SCHEMAS.items()
+        for name, schema in (
+            SCHEMAS | {"investigate": Investigate} if investigations else SCHEMAS
+        ).items()
     ]

@@ -33,10 +33,15 @@ class SetupRejected(ValueError):
     """Fixed codes only; never return file contents or exception strings."""
 
 
-def tool_schema_hash(*, desktop_checks: bool = False) -> str:
+def tool_schema_hash(*, desktop_checks: bool = False, investigations: bool = False) -> str:
     return content_hash(
         json.dumps(
-            [tool.model_dump(mode="json") for tool in definitions(desktop_checks=desktop_checks)],
+            [
+                tool.model_dump(mode="json")
+                for tool in definitions(
+                    desktop_checks=desktop_checks, investigations=investigations
+                )
+            ],
             sort_keys=True,
         )
     )
@@ -98,7 +103,8 @@ def save_setup(
         policy_revision=run.policy_revision,
         system_prompt_hash=content_hash(system_prompt(config.model)),
         tool_schema_hash=tool_schema_hash(
-            desktop_checks=desktop_enabled() and provider == "openai_compatible"
+            desktop_checks=desktop_enabled() and provider == "openai_compatible",
+            investigations=config.parallel_investigation and provider == "openai_compatible",
         ),
         package_version=__version__,
     )
@@ -145,7 +151,14 @@ def load_setup(store: StateStore, state_dir: Path, run_id: str) -> RunSetup:
             or setup.package_version != __version__
             or setup.system_prompt_hash != content_hash(system_prompt(setup.config.model))
             or setup.tool_schema_hash
-            not in {tool_schema_hash(), tool_schema_hash(desktop_checks=True)}
+            not in {
+                tool_schema_hash(
+                    desktop_checks=checks,
+                    investigations=setup.config.parallel_investigation
+                    and setup.provider == "openai_compatible",
+                )
+                for checks in (False, True)
+            }
             or len(saved) != 1
             or saved[0].payload.get("setup_hash") != hashlib.sha256(raw).hexdigest()
             or saved[0].payload.get("config_revision") != setup.config.revision

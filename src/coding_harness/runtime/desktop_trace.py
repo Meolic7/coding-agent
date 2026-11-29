@@ -119,6 +119,7 @@ def turn_context(
     record: ModelRequestRecord | None,
     config: OpenAIModelConfig | None,
     desktop_checks: bool = False,
+    investigations: bool = False,
 ) -> str:
     # A prefix is authoritative only when the reconstructed wire body matches its receipt.
     if config and record:
@@ -126,7 +127,7 @@ def turn_context(
             run_id=rid,
             model_turn_id=tid,
             messages=history,
-            tools=definitions(desktop_checks=desktop_checks),
+            tools=definitions(desktop_checks=desktop_checks, investigations=investigations),
             output_limit=record.reservation.output_limit,
         )
         settings = ResolvedModel(config, "", record.reservation.profile.model, None)
@@ -137,7 +138,7 @@ def turn_context(
                 sections = [f"模型　{wire['model']}"]
                 if record.reservation.estimated_input is not None:
                     sections.append(
-                        f"预留输入 {record.reservation.inputs:,}，"
+                        f"预留输入 {record.reservation.reserved_inputs:,}，"
                         f"本轮输出上限 {record.reservation.outputs:,} tokens"
                     )
                 if "thinking" in wire:
@@ -186,8 +187,13 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
         except (OSError, ValueError):
             setup = None
         config = setup.config.model if setup else None
+        investigations = bool(
+            setup and setup.config.parallel_investigation and setup.provider == "openai_compatible"
+        )
         desktop_checks = bool(
-            setup and setup.tool_schema_hash == tool_schema_hash(desktop_checks=True)
+            setup
+            and setup.tool_schema_hash
+            == tool_schema_hash(desktop_checks=True, investigations=investigations)
         )
     accounted = sum(r.accounted_tokens for r in records.values())
     reservation = next((r.reservation.tokens for r in reversed(records.values())), 0)
@@ -241,6 +247,12 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
     }
     skill_reads = {e.payload["tool_call_id"]: e for e in events if e.kind == "skill.loaded"}
     rule_steps: list[tuple[str, str]] = []
+    helper_results = {
+        e.payload["helper_id"]: e.payload for e in events if e.kind == "investigation.completed"
+    }
+    helper_reads = {
+        e.payload["tool_call_id"]: e.payload for e in events if e.kind == "investigation.tool"
+    }
     for event in events:
         if event.kind in {"user.instruction_queued", "user.instruction_delivered"}:
             delivered = event.kind == "user.instruction_delivered"
@@ -273,6 +285,66 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
             )
         data = event.payload
         when = event.timestamp.astimezone().strftime("%H:%M:%S")
+        if event.kind == "investigation.started":
+            hid = str(data["helper_id"])
+            outcome = helper_results.get(hid, {})
+            question = str(data["question"])
+            helper_status = str(
+                outcome.get("status", "RUNNING" if run.status == "RUNNING" else "INTERRUPTED")
+            ).upper()
+            report = str(
+                outcome.get("report")
+                or ("正在调查…" if helper_status == "RUNNING" else "未返回调查结论。")
+            )
+            if outcome.get("error_code"):
+                report += "\n" + str(outcome["error_code"])
+            steps.append(
+                Step(
+                    hid,
+                    str(data["parent_call_id"]),
+                    "只读助手 · " + question,
+                    helper_status,
+                    f"{when}　调查问题\n{question}\n\n{report}",
+                )
+            )
+        elif event.kind == "investigation.model_started":
+            helper_turn = str(data["model_turn_id"])
+            receipt = records.get(helper_turn)
+            usage = receipt.usage if receipt else None
+            helper_usage = "实际用量尚未返回"
+            if usage and usage.input_tokens is not None and usage.output_tokens is not None:
+                helper_usage = f"输入 {usage.input_tokens} · 输出 {usage.output_tokens} tokens"
+            if receipt and receipt.error_code:
+                helper_usage += "\n" + receipt.error_code
+            steps.append(
+                Step(
+                    helper_turn,
+                    str(data["helper_id"]),
+                    "助手模型请求",
+                    receipt.status if receipt else "STARTED",
+                    f"{when}　{helper_usage}",
+                )
+            )
+        elif event.kind == "investigation.tool_started":
+            key = str(data["tool_call_id"])
+            read = helper_reads.get(key, {})
+            read_detail = f"{when}　只读操作\n" + pretty(data.get("arguments", {}))
+            if read:
+                read_detail += "\n\n返回内容（节选）\n" + str(read.get("preview", ""))
+            pending_status = (
+                "INTERRUPTED"
+                if data["helper_id"] in helper_results or run.status != "RUNNING"
+                else "STARTED"
+            )
+            steps.append(
+                Step(
+                    key,
+                    str(data["helper_id"]),
+                    str(data["tool_name"]),
+                    str(read.get("status", pending_status)).upper(),
+                    read_detail,
+                )
+            )
         if event.kind == "rules.loaded":
             rules = data.get("rules")
             if isinstance(rules, list):
@@ -389,7 +461,9 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                 len(messages),
             )
         record = records.get(tid)
-        detail = turn_context(rid, tid, selected or messages[:end], record, config, desktop_checks)
+        detail = turn_context(
+            rid, tid, selected or messages[:end], record, config, desktop_checks, investigations
+        )
         detail = view_note + detail
         view_note = ""
         selected = None
@@ -442,7 +516,7 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                 Step(
                     call.tool_call_id,
                     tid,
-                    call.tool_name,
+                    "并行调查" if call.tool_name == "investigate" else call.tool_name,
                     attempt.status if attempt else "PENDING",
                     detail,
                 )

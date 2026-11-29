@@ -10,7 +10,8 @@ class WorkspacePolicy:
 
     def evaluate(self, action: ProposedAction, context: PolicyContext) -> Decision:
         allowed = action.tool_name in _READ or (
-            context.profile == "workspace" and action.tool_name in _WRITE
+            context.profile == "workspace"
+            and (action.tool_name in _WRITE or action.tool_name == "investigate")
         )
         return Decision(
             effect="DENY"

@@ -1,3 +1,4 @@
+import asyncio
 from typing import TYPE_CHECKING
 
 from pydantic import JsonValue, ValidationError
@@ -34,7 +35,7 @@ from coding_harness.contracts.types import (
 )
 from coding_harness.policy.approvals import ApprovalService
 from coding_harness.tools.progress import ToolProgress
-from coding_harness.tools.schema import SCHEMAS, definitions, normalize, validation_feedback
+from coding_harness.tools.schema import definitions, normalize, validation_feedback
 from coding_harness.tools.verification import (
     GUIDANCE,
     command_failed,
@@ -45,6 +46,7 @@ from coding_harness.tools.verification import (
 )
 
 if TYPE_CHECKING:
+    from coding_harness.core.investigations import Investigations
     from coding_harness.runtime.dependency_approval import DependencyApproval
 
 
@@ -143,6 +145,7 @@ class Gateway:
         approval_service: ApprovalService | None = None,
         result_capture: ResultCapture | None = None,
         dependency_approval: "DependencyApproval | None" = None,
+        investigations: "Investigations | None" = None,
     ) -> None:
         if runner.workspace_guard_required and guard is None:
             raise ValueError("Docker execution requires a workspace guard")
@@ -154,12 +157,16 @@ class Gateway:
         self.approval_binder = approval_binder
         self.result_capture = result_capture
         self.dependency_approval = dependency_approval
+        self.investigations = investigations
         self.approvals = approval_service or ApprovalService(store)
         if self.approvals.store is not store:
             raise ValueError("Approval state must use the gateway store")
 
     def definitions(self) -> list[ToolDefinition]:
-        return definitions(desktop_checks=self.dependency_approval is not None)
+        return definitions(
+            desktop_checks=self.dependency_approval is not None,
+            investigations=self.investigations is not None,
+        )
 
     def _raw_action(self, call: ToolCall) -> ProposedAction:
         return ProposedAction(
@@ -171,7 +178,9 @@ class Gateway:
     async def execute(self, call: ToolCall, context: PolicyContext) -> ToolResult:
         error: ErrorInfo | None = None
         try:
-            action = normalize(call.tool_name, call.arguments)
+            action = normalize(
+                call.tool_name, call.arguments, investigations=self.investigations is not None
+            )
         except (ValidationError, LookupError) as exc:
             action = self._raw_action(call)
             error = ErrorInfo(
@@ -179,7 +188,8 @@ class Gateway:
                 message=(
                     validation_feedback(call.tool_name, exc)
                     if isinstance(exc, ValidationError)
-                    else "Choose an available tool: " + ", ".join(SCHEMAS)
+                    else "Choose an available tool: "
+                    + ", ".join(t.name for t in self.definitions())
                 ),
                 retryable=True,
                 layer="tool",
@@ -257,6 +267,44 @@ class Gateway:
                     layer="policy",
                 ),
             )
+            self.store.finish_attempt(attempt_id, result)
+            return result
+        if action.tool_name == "investigate" and self.investigations is not None:
+            try:
+                self.store.start_attempt(attempt_id)
+            except CancellationRequested as exc:
+                self.store.finish_attempt(
+                    attempt_id,
+                    ToolResult(
+                        tool_call_id=call.tool_call_id, status="not_executed", error=exc.error
+                    ),
+                )
+                raise
+            try:
+                result = await self.investigations.execute(
+                    call.model_copy(update={"arguments": action.arguments}), context
+                )
+            except asyncio.CancelledError:
+                # All readers have joined. Unconfirmed Docker cleanup raises ExecutionUncertain.
+                self.store.finish_attempt(
+                    attempt_id,
+                    ToolResult(
+                        tool_call_id=call.tool_call_id,
+                        status="cancelled",
+                        error=ErrorInfo(
+                            code="INVESTIGATION_INTERRUPTED",
+                            layer="tool",
+                            message="The read-only investigation was interrupted.",
+                        ),
+                    ),
+                )
+                raise
+            except CancellationRequested as exc:
+                self.store.finish_attempt(
+                    attempt_id,
+                    ToolResult(tool_call_id=call.tool_call_id, status="cancelled", error=exc.error),
+                )
+                raise
             self.store.finish_attempt(attempt_id, result)
             return result
         return await self._execute_allowed(attempt_id, action, call, context)

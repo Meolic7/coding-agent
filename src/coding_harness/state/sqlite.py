@@ -51,6 +51,7 @@ from coding_harness.contracts.types import (
     Session,
     ToolApprovalCheckpoint,
     ToolAttempt,
+    ToolCall,
     ToolResult,
     Usage,
     action_hash,
@@ -58,7 +59,7 @@ from coding_harness.contracts.types import (
     tool_operation_id,
     utc_now,
 )
-from coding_harness.state.accounting import maximum_cost, settle
+from coding_harness.state.accounting import maximum_cost, parent_follow_up_room, settle
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
@@ -742,6 +743,7 @@ class SQLiteStore:
         reservation: ModelReservation | None = None,
         *,
         reserve_follow_up: bool = False,
+        helper_id: str | None = None,
     ) -> None:
         with self.transaction():
             run = self.read_run(run_id)
@@ -749,7 +751,10 @@ class SQLiteStore:
                 raise ValueError("Inactive model controller")
             if run.cancel_requested:
                 raise CancellationRequested()
-            if reserve_follow_up and run.model_turns + 2 > run.budget.max_model_turns:
+            records = self.model_requests(run_id)
+            outstanding = sum(record.status == "RESERVED" for record in records)
+            follow_up_turns = 2 if helper_id is not None else int(reserve_follow_up)
+            if run.model_turns + outstanding + 1 + follow_up_turns > run.budget.max_model_turns:
                 raise HarnessError(
                     ErrorInfo(
                         code="MODEL_TURN_BUDGET", layer="budget", message="Run budget exhausted"
@@ -770,18 +775,26 @@ class SQLiteStore:
                     raise ValueError("Model price expired or not yet valid")
                 if run.budget.max_cost_usd is not None and price is None:
                     raise ValueError("Money budget requires model prices")
-                cost = maximum_cost(profile, reservation.inputs, reservation.outputs)
+                cost = maximum_cost(profile, reservation.reserved_inputs, reservation.outputs)
                 record = ModelRequestRecord(
                     run_id=run_id,
                     model_turn_id=turn_id,
+                    helper_id=helper_id,
                     reservation=reservation,
                     accounted_tokens=reservation.tokens,
                     accounted_cost_usd=cost,
                 )
                 self._check_model_budget(
                     run,
-                    [*self.model_requests(run_id), record],
-                    profile if reserve_follow_up and reservation.estimated_input is None else None,
+                    [*records, record],
+                    profile
+                    if helper_id is not None
+                    or reserve_follow_up
+                    and reservation.estimated_input is None
+                    else None,
+                    follow_up_room=parent_follow_up_room(profile, records)
+                    if helper_id is not None
+                    else None,
                 )
                 self.db.execute(
                     "INSERT INTO model_requests VALUES(?, ?, ?)",
@@ -798,9 +811,98 @@ class SQLiteStore:
                         "prompt_hash": reservation.prompt_hash,
                     },
                 )
-            elif self.model_requests(run_id):
+            elif records or helper_id is not None:
                 raise ValueError("Cannot omit an established model reservation")
-            self._event(run_id, "model.started", {"model_turn_id": turn_id})
+            if helper_id is None:
+                self._event(run_id, "model.started", {"model_turn_id": turn_id})
+            else:
+                self._event(
+                    run_id,
+                    "investigation.model_started",
+                    {"helper_id": helper_id, "model_turn_id": turn_id},
+                )
+
+    def start_helper_model(
+        self, run_id: str, helper_id: str, turn_id: str, reservation: ModelReservation
+    ) -> None:
+        self.start_model(run_id, turn_id, reservation, helper_id=helper_id)
+
+    def finish_helper_model(
+        self,
+        run_id: str,
+        helper_id: str,
+        turn_id: str,
+        usage: Usage | None,
+        *,
+        error_code: str | None = None,
+    ) -> None:
+        with self.transaction():
+            run = self.read_run(run_id)
+            usage = self._settle_model(
+                run_id,
+                turn_id,
+                usage or Usage(),
+                completed=error_code is None,
+                error_code=error_code,
+                helper_id=helper_id,
+            )
+            self.db.execute(
+                "INSERT INTO usages(run_id,data) VALUES(?,?)", (run_id, usage.model_dump_json())
+            )
+            self._save_run(run.model_copy(update={"model_turns": run.model_turns + 1}))
+            self._event(
+                run_id,
+                "investigation.model_settled",
+                {
+                    "helper_id": helper_id,
+                    "model_turn_id": turn_id,
+                    "usage": usage.model_dump(),
+                    "error_code": error_code,
+                },
+            )
+
+    def start_helper_tool(self, run_id: str, helper_id: str, call: ToolCall) -> None:
+        with self.transaction():
+            run = self.read_run(run_id)
+            if run.cancel_requested:
+                raise CancellationRequested()
+            if run.status != RunStatus.RUNNING:
+                raise ValueError("Inactive investigation controller")
+            owner = self.db.execute(
+                "SELECT json_extract(data,'$.helper_id'), json_extract(data,'$.status') "
+                "FROM model_requests WHERE run_id=? AND model_turn_id=?",
+                (run_id, call.model_turn_id),
+            ).fetchone()
+            if owner != (helper_id, "SETTLED"):
+                raise ValueError("Helper tool call has no settled originating turn")
+            duplicate = self.db.execute(
+                "SELECT 1 FROM events WHERE run_id=? AND json_extract(data,'$.kind')=? "
+                "AND json_extract(data,'$.payload.model_turn_id')=? "
+                "AND json_extract(data,'$.payload.tool_call_id')=? LIMIT 1",
+                (run_id, "investigation.tool_started", call.model_turn_id, call.tool_call_id),
+            ).fetchone()
+            if duplicate:
+                raise ValueError("Investigation tool call has already been charged")
+            if run.tool_calls + 1 + 2 > run.budget.max_tool_calls:
+                raise HarnessError(
+                    ErrorInfo(
+                        code="TOOL_CALL_BUDGET",
+                        layer="budget",
+                        message="Remaining tool slots are reserved for the parent",
+                    )
+                )
+            self._save_run(run.model_copy(update={"tool_calls": run.tool_calls + 1}))
+            self._event(
+                run_id,
+                "investigation.tool_started",
+                {
+                    "helper_id": helper_id,
+                    "model_turn_id": call.model_turn_id,
+                    "tool_call_id": call.tool_call_id,
+                    "tool_name": call.tool_name,
+                    "arguments": call.arguments,
+                },
+            )
 
     def model_requests(self, run_id: str) -> list[ModelRequestRecord]:
         return [
@@ -812,7 +914,11 @@ class SQLiteStore:
 
     @staticmethod
     def _check_model_budget(
-        run: Run, records: list[ModelRequestRecord], next_profile: ModelBudgetProfile | None = None
+        run: Run,
+        records: list[ModelRequestRecord],
+        next_profile: ModelBudgetProfile | None = None,
+        *,
+        follow_up_room: tuple[int, int] | None = None,
     ) -> None:
         profiles = [r.reservation.profile for r in records]
         costs = [r.accounted_cost_usd for r in records]
@@ -820,7 +926,7 @@ class SQLiteStore:
         if next_profile is not None:
             profiles.append(next_profile)
             # Recovery has no built request yet. The actual reservation is checked at dispatch.
-            inputs, outputs = (
+            inputs, outputs = follow_up_room or (
                 (1, 1)
                 if next_profile.max_input_tokens is not None
                 else (next_profile.input_reservation, next_profile.max_output_tokens)
@@ -858,12 +964,13 @@ class SQLiteStore:
         *,
         completed: bool,
         error_code: str | None = None,
+        helper_id: str | None = None,
     ) -> Usage:
         records = self.model_requests(run_id)
-        if not records:
+        if not records and helper_id is None:
             return usage  # Scripted/offline providers have no paid reservation.
         record = next((row for row in records if row.model_turn_id == turn_id), None)
-        if record is None or record.status != "RESERVED":
+        if record is None or record.status != "RESERVED" or record.helper_id != helper_id:
             raise ValueError("Missing or already settled model reservation")
         updated = settle(record, usage, completed=completed, error_code=error_code)
         self.db.execute(

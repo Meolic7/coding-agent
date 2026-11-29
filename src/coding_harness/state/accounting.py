@@ -5,6 +5,30 @@ from decimal import Decimal, localcontext
 from coding_harness.contracts.types import ModelBudgetProfile, ModelRequestRecord, Usage
 
 
+def parent_follow_up_room(
+    profile: ModelBudgetProfile, records: list[ModelRequestRecord]
+) -> tuple[int, int]:
+    """Leave two parent requests for implementing a finding and reviewing the result."""
+    if profile.max_input_tokens is None:
+        return 2 * profile.input_reservation, 2 * profile.max_output_tokens
+    parent = next((r for r in reversed(records) if r.helper_id is None), None)
+    last_input = 0
+    if parent:
+        if parent.reservation.input_upper_bound is not None:
+            return 2 * (parent.reservation.reserved_inputs + 2048), 2 * min(
+                profile.max_output_tokens, 2048
+            )
+        last_input = (
+            parent.usage.input_tokens
+            if parent.usage and parent.usage.input_tokens is not None
+            else parent.reservation.inputs
+        )
+    return (
+        2 * min(profile.input_reservation, last_input + 2048),
+        2 * min(profile.max_output_tokens, 2048),
+    )
+
+
 def money(value: Decimal) -> str:
     text = format(value, "f")
     return text.rstrip("0").rstrip(".") if "." in text else text
@@ -76,7 +100,7 @@ def settle(
         else:
             worst = maximum_cost(
                 profile,
-                max(record.reservation.inputs, usage.input_tokens or 0),
+                max(record.reservation.reserved_inputs, usage.input_tokens or 0),
                 max(record.reservation.outputs, usage.output_tokens or 0),
             )
             accounted_cost = (

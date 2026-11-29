@@ -27,6 +27,8 @@ _MODEL_EVENTS = {
     "model.accounted",
     "model.completed",
     "model.failed",
+    "investigation.model_started",
+    "investigation.model_settled",
 }
 _TOOL_TERMINALS = {
     "tool.completed",
@@ -195,13 +197,22 @@ def _model_span(
         (
             e
             for e in reversed(events)
-            if e.kind in {"model.completed", "model.failed", "context.compacted"}
+            if e.kind
+            in {
+                "model.completed",
+                "model.failed",
+                "context.compacted",
+                "investigation.model_settled",
+            }
         ),
         None,
     )
     fields: Attributes = {"harness.model.turn_id": turn_id, "gen_ai.provider.name": provider}
     if turn_id.startswith("summary_"):
         fields["harness.model.purpose"] = "context_summary"
+    if ledger is not None and ledger.helper_id is not None:
+        fields["harness.model.purpose"] = "investigation"
+        fields["harness.helper.id"] = _match(ledger.helper_id, r"helper_[a-f0-9]{32}")
     usage = (
         Usage.model_validate(terminal.payload["usage"])
         if terminal and "usage" in terminal.payload
@@ -220,11 +231,18 @@ def _model_span(
         )
         usage = ledger.usage or usage
     _usage(fields, usage)
-    if terminal and terminal.kind == "model.failed":
+    failed = terminal is not None and (
+        terminal.kind == "model.failed"
+        or terminal.kind == "investigation.model_settled"
+        and terminal.payload.get("error_code") is not None
+    )
+    if failed and terminal is not None:
         code = terminal.payload.get("error_code")
         _error(fields, code if isinstance(code, str) else None)
-    outcome = 0 if terminal is None else 2 if terminal.kind == "model.failed" else 1
-    started = any(event.kind == "model.started" for event in events)
+    outcome = 0 if terminal is None else 2 if failed else 1
+    started = any(
+        event.kind in {"model.started", "investigation.model_started"} for event in events
+    )
     return Span(
         "model.request", turn_id, events, fields, outcome, open=not started or terminal is None
     )
@@ -275,6 +293,7 @@ def _operation_spans(
     tool_turns = {call.tool_call_id: m.model_turn_id for m in messages for call in m.tool_calls}
     model_events: dict[str, list[Event]] = defaultdict(list)
     tool_events: dict[str, list[Event]] = defaultdict(list)
+    helper_reads: dict[tuple[str, str], list[Event]] = defaultdict(list)
     started_workspace: Event | None = None
     prepared_workspace: Event | None = None
     policy: list[tuple[Event, Event | None]] = []
@@ -294,6 +313,11 @@ def _operation_spans(
                 identifier := _match(event.payload.get("attempt_id"), r"attempt_[a-f0-9]{32}")
             ) is not None:
                 tool_events[identifier].append(event)
+        elif event.kind in {"investigation.tool_started", "investigation.tool"}:
+            helper = _match(event.payload.get("helper_id"), r"helper_[a-f0-9]{32}")
+            call = _match(event.payload.get("tool_call_id"), r"call_[a-f0-9]{32}")
+            if helper is not None and call is not None:
+                helper_reads[(helper, call)].append(event)
         elif event.kind in {"policy.decided", "policy.revalidated"}:
             policy.append((event, previous))
         elif event.kind == "model.configured" and event.payload.get("provider") in (
@@ -317,6 +341,30 @@ def _operation_spans(
     spans = [
         _model_span(key, group, by_turn.get(key), provider) for key, group in model_events.items()
     ]
+    for (helper, call), group in helper_reads.items():
+        first, last = group[0], group[-1]
+        if first.kind != "investigation.tool_started":
+            continue
+        origin = _match(first.payload.get("model_turn_id"), r"turn_[a-f0-9]{32}")
+        name = first.payload.get("tool_name")
+        finished = last.kind == "investigation.tool"
+        spans.append(
+            Span(
+                "investigation.read",
+                f"{helper}:{call}",
+                group,
+                {
+                    "harness.helper.id": helper,
+                    "harness.tool.call_id": call,
+                    "harness.tool.name": name
+                    if isinstance(name, str) and name in SCHEMAS
+                    else None,
+                },
+                0 if not finished else 1 if last.payload.get("status") == "succeeded" else 2,
+                link=origin if origin in model_events else None,
+                open=not finished,
+            )
+        )
     for attempt in attempts:
         if attempt.attempt_id not in tool_events or attempt.run_id != run.run_id:
             continue

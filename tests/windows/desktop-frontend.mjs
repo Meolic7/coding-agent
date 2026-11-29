@@ -29,6 +29,9 @@ function installFixture() {
     steps: [
       { key: 'm1', parent: '', title: '第 1 轮模型请求', status: '已结算' },
       { key: 'r1', parent: 'm1', title: 'read_file', status: '成功' },
+      { key: 'delegation', parent: 'm1', title: '并行调查', status: '成功' },
+      { key: 'helper', parent: 'delegation', title: '只读助手 · 检查导入入口', status: '已完成' },
+      { key: 'lookup', parent: 'helper', title: 'search', status: '成功' },
       { key: 'm2', parent: '', title: '第 2 轮模型请求', status: '已结算' },
       { key: 'e2', parent: 'm2', title: 'edit_file', status: '失败' },
       { key: 'm3', parent: '', title: '第 3 轮模型请求', status: '已结算' },
@@ -243,6 +246,10 @@ try {
   await click('#traceBody [data-key="m2"]>summary');
   await click('#traceBody [data-key="e2"]>summary');
   await eventually(() => evaluate("document.querySelector('[data-key=e2] pre').textContent.includes('替换片段不匹配')"), 'failed tool details');
+  for (const key of ['m1', 'delegation', 'helper', 'lookup']) {
+    await click(`#traceBody [data-key="${key}"]>summary`);
+  }
+  await eventually(() => evaluate("document.querySelector('[data-key=delegation] [data-key=helper] [data-key=lookup] pre').textContent.includes('ledger/importer.py')"), 'nested read-only investigator evidence');
   assert.ok(await evaluate("[...document.styleSheets].some(sheet => sheet.href?.endsWith('/console.css')) && getComputedStyle(document.querySelector('.app-frame')).display==='grid'"), 'Swiss console stylesheet is loaded');
   for (const scheme of ['dark', 'light']) {
     await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }, { name: 'prefers-reduced-motion', value: 'reduce' }] });

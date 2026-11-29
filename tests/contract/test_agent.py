@@ -374,6 +374,31 @@ async def test_model_timeout_records_unknown_usage_and_budget_stop(system):
     assert not runner.executions
 
 
+@pytest.mark.parametrize("stop_confirmed", [True, False])
+async def test_investigation_timeout_depends_on_confirmed_reader_cleanup(system, stop_confirmed):
+    from coding_harness.contracts.errors import ExecutionUncertain
+
+    class BlockedInvestigation:
+        async def execute(self, call, context):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                if not stop_confirmed:
+                    raise ExecutionUncertain("Reader cleanup unconfirmed") from None
+                raise
+
+    app, _, _, run = system(
+        [tool_turn("investigate", {"questions": ["Find the caller"]})],
+        budget=Budget(max_active_seconds=1),
+    )
+    app.loop.tools.investigations = BlockedInvestigation()
+    summary = await app.execute(run.run_id)
+    assert summary.run.status == (
+        RunStatus.BUDGET_EXCEEDED if stop_confirmed else RunStatus.RECOVERY_REQUIRED
+    )
+    assert summary.attempts[0].status == ("CANCELLED" if stop_confirmed else "STARTED")
+
+
 async def test_tool_timeout_preserves_uncertainty_instead_of_claiming_stop(system):
     class HangingRunner(InMemoryRunner):
         async def execute(self, request):

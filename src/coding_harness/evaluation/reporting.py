@@ -210,7 +210,9 @@ def _trial(
     provider = configured[0].payload.get("provider") if len(configured) == 1 else "unknown"
     records = store.model_requests(run.run_id)
     started = max(
-        run.model_turns, len(records), sum(event.kind == "model.started" for event in events)
+        run.model_turns,
+        len(records),
+        sum(event.kind in {"model.started", "investigation.model_started"} for event in events),
     )
     if isinstance(provider, str) and provider in {"scripted", "openai_compatible"}:
         report = report.model_copy(update={"provider": provider})

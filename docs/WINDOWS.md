@@ -50,6 +50,14 @@ powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\deepseek.ps1 -Projec
 Docker 镜像，模型与工具调用上限取自配置文件。加上 `-Json` 可获得结构化结果；使用输出中的
 `run_id` 执行 `.\harness.cmd diff RUN_ID` 可审查补丁。[模型参数与预算](../model.deepseek.toml)
 
+## 并行调查
+
+桌面版的 DeepSeek 配置默认开启并行调查。主 agent 可以直接完成简单任务，也可以调用 `investigate`，将可独立查证的问题分给助手。每个任务最多派出两名；一次派出两名时会并行调查。助手读取 Docker 中当前任务的工作区，包括主 agent 尚未写回的改动。助手可以列目录、搜索和读取文件。主 agent 收到简短结论后，负责编辑、运行命令和生成最终补丁。
+
+在右侧「执行轨迹」展开模型轮次下的「并行调查」，可分别查看每个助手的问题、模型用量、查询参数、结果节选和结论。助手有独立的调查上下文，所有模型请求和工具调用都记入当前任务的同一份预算。额度紧张时会优先给主 agent 留出后续处理空间。
+
+要使用单 agent，可把配置文件 [model.deepseek.toml](../model.deepseek.toml) 开头的 `parallel_investigation` 改为 `false`。配置在下一次提交任务时生效。
+
 ## PowerShell 验收记录
 
 2026-11-18 在 Windows 11 build 26300、Python 3.12.16、PowerShell 7.6.9 上，

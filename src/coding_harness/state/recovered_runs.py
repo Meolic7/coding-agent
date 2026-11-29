@@ -14,10 +14,12 @@ from coding_harness.contracts.types import (
     Event,
     ExecutionIdentity,
     ModelBudgetProfile,
+    ModelRequestRecord,
     RecoveryReport,
     Run,
     RunStatus,
     ToolAttempt,
+    Usage,
     content_hash,
 )
 from coding_harness.contracts.workspace import EXPORT_ATTEMPT_LAYOUT
@@ -56,6 +58,64 @@ class RecoveredRun:
 
 _CONTROLLER_START = {"run.started", "run.approval_continuing", "run.recovery_continuing"}
 _INTERRUPTION = {"recovery.started", "recovery.observed", "run.recovery_required"}
+
+
+def _parent_ledger(
+    events: list[Event],
+    requests: list[ModelRequestRecord],
+    usages: list[Usage],
+    run_id: str,
+    profile: ModelBudgetProfile | None,
+) -> tuple[list[ModelRequestRecord], list[Usage]]:
+    """Validate helper receipts by turn id. Parallel siblings may settle in reverse order."""
+    helpers = {r.model_turn_id: r for r in requests if r.helper_id is not None}
+    if not helpers and not any(e.kind.startswith("investigation.model_") for e in events):
+        return requests, usages
+    started: set[str] = set()
+    finished: set[str] = set()
+    ordinary: list[Usage] = []
+    index = 0
+    for event in events:
+        if event.kind in {"investigation.model_started", "investigation.model_settled"}:
+            tid = event.payload.get("model_turn_id")
+            record = helpers.get(tid) if isinstance(tid, str) else None
+            if (
+                not isinstance(tid, str)
+                or record is None
+                or record.helper_id != event.payload.get("helper_id")
+                or record.run_id != run_id
+                or record.reservation.profile != profile
+            ):
+                raise RecoveredRunRejected("RECOVERY_MODEL_HISTORY_UNSETTLED")
+            if event.kind == "investigation.model_started":
+                if tid in started:
+                    raise RecoveredRunRejected("RECOVERY_MODEL_HISTORY_UNSETTLED")
+                started.add(tid)
+                continue
+            error = event.payload.get("error_code")
+            if (
+                tid not in started
+                or tid in finished
+                or index >= len(usages)
+                or record.status != ("FAILED" if error else "SETTLED")
+                or record.error_code != error
+                or record.usage != usages[index]
+                or event.payload.get("usage") != usages[index].model_dump(mode="json")
+            ):
+                raise RecoveredRunRejected("RECOVERY_MODEL_HISTORY_UNSETTLED")
+            finished.add(tid)
+        elif event.kind in {"model.completed", "model.failed"} or (
+            event.kind == "context.compacted" and "model_turn_id" in event.payload
+        ):
+            if index >= len(usages):
+                raise RecoveredRunRejected("RECOVERY_MODEL_HISTORY_UNSETTLED")
+            ordinary.append(usages[index])
+        else:
+            continue
+        index += 1
+    if started != helpers.keys() or finished != started or index != len(usages):
+        raise RecoveredRunRejected("RECOVERY_MODEL_HISTORY_UNSETTLED")
+    return [r for r in requests if r.helper_id is None], ordinary
 
 
 def _recovered_elapsed(
@@ -345,6 +405,9 @@ class RecoveredRuns:
             ]
             usages = self.store.usages(run_id)
             requests = self.store.model_requests(run_id)
+            main_requests, main_usages = _parent_ledger(
+                events, requests, usages, run_id, self.model_profile
+            )
             message_turns = {message.message_id: message.model_turn_id for message in assistants}
             settled_turns: list[str | None] = []
             corrections = {
@@ -396,7 +459,7 @@ class RecoveredRuns:
             if (
                 (not assistants and not rejected_turns)
                 or rejected_turns.keys() != corrections.keys()
-                or len(assistants) + len(summaries) + len(rejected_turns) != run.model_turns
+                or len(assistants) + len(summaries) + len(rejected_turns) != len(main_usages)
                 or len(usages) != run.model_turns
                 or started != settled_turns
                 or completed != [(m.message_id, len(m.tool_calls)) for m in assistants]
@@ -440,7 +503,9 @@ class RecoveredRuns:
                         or linked.usage != request.usage
                     )
                 )
-                for request, turn_id, usage in zip(requests, settled_turns, usages, strict=True)
+                for request, turn_id, usage in zip(
+                    main_requests, settled_turns, main_usages, strict=True
+                )
             ):
                 raise RecoveredRunRejected("RECOVERY_MODEL_HISTORY_UNSETTLED")
             next_profile = self.model_profile if final is None else None
