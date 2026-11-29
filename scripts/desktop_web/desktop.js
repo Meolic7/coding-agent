@@ -448,6 +448,7 @@ function render() {
   $('#model-name').textContent = state.settings.model;
   $('#mode-name').textContent = state.settings.mode;
   message($('#notice'),state.notice);
+  message($('#progress-hint'),state.progressHint);
   document.querySelectorAll('button[data-tab]').forEach(b => b.setAttribute('aria-pressed',b.dataset.tab === tab));
   if (changed('turns',state.turns)) {
     $('#turn').replaceChildren(...state.turns.map((row,i)=>new Option('第 '+(state.turns.length-i)+' 次 · '+row.title,row.id)));

@@ -102,6 +102,7 @@ class Trace:
     exported: bool
     can_reexport: bool = False
     verification: str = ""
+    progress_hint: str = ""
     dependency_request: dict[str, JsonValue] | None = None
 
     @property
@@ -442,7 +443,20 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                         str(reason),
                     )
                 )
+            if result and (hint := result.data.get("progress_hint")):
+                steps.append(
+                    Step(
+                        call.tool_call_id + "_progress",
+                        tid,
+                        "调查进度提示",
+                        "结果重复",
+                        str(hint)
+                        + "\n上次相同观察："
+                        + str(result.data.get("previous_observation", "")),
+                    )
+                )
     notes = verification_notes(attempts.values())
+    latest = next(reversed(attempts.values())).result if attempts else None
     if run.status not in {"CREATED", "RUNNING"}:
         detail = run.final_output or (run.error.message if run.error else run.status)
         if run.error and run.error.code == "MODEL_TOKEN_BUDGET":
@@ -474,5 +488,8 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
         and any(e.kind == "workspace.prepared" for e in events)
         and not any(e.kind in {"workspace.exported", "workspace.cleaned"} for e in events),
         verification=notes,
+        progress_hint=str(latest.data.get("progress_hint", ""))
+        if latest and run.status == "RUNNING"
+        else "",
         dependency_request=dict(pending.payload) if pending else None,
     )

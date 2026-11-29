@@ -33,6 +33,7 @@ from coding_harness.contracts.types import (
     tool_operation_id,
 )
 from coding_harness.policy.approvals import ApprovalService
+from coding_harness.tools.progress import ToolProgress
 from coding_harness.tools.schema import SCHEMAS, definitions, normalize, validation_feedback
 from coding_harness.tools.verification import (
     GUIDANCE,
@@ -82,12 +83,14 @@ def _budget_feedback(store: StateStore, run_id: str, result: ToolResult) -> Tool
             balance = run.budget.max_total_tokens - sum(r.accounted_tokens for r in records)
             available["tokens_remaining"] = max(0, balance)
             near_limit |= balance <= 3 * records[-1].accounted_tokens
-    if not near_limit:
+    if not near_limit and "progress_hint" not in result.data:
         return result
-    available["guidance"] = (
-        "Prioritize the smallest check that demonstrates the requested behavior. "
-        "When the result is supported, finish. Report any incomplete work or blocked verification."
-    )
+    if near_limit:
+        available["guidance"] = (
+            "Prioritize the smallest check that demonstrates the requested behavior. "
+            "When the result is supported, finish. "
+            "Report any incomplete work or blocked verification."
+        )
     return result.model_copy(update={"data": {**result.data, "run_budget": available}})
 
 
@@ -146,6 +149,7 @@ class Gateway:
         self.runner = runner
         self.policy = policy
         self.store = store
+        self.progress = ToolProgress()
         self.guard = guard
         self.approval_binder = approval_binder
         self.result_capture = result_capture
@@ -440,6 +444,7 @@ class Gateway:
                     }
                 }
             )
+        result = self.progress.observe(context.run_id, call.model_turn_id, action, result)
         result = _budget_feedback(self.store, context.run_id, result)
         if dependencies is not None:
             result = dependencies.feedback(action, result)

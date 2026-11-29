@@ -697,6 +697,7 @@ class DesktopController:
                 if self._control_id
                 else None,
                 notice=self.notice,
+                progressHint=trace.progress_hint if trace else "",
                 result=result,
                 status=status,
                 choices=self.choices,

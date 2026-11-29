@@ -52,6 +52,7 @@ select,input { color:var(--ink); background:var(--paper); border:1px solid var(-
 #fields input,#fields select { width:100%; min-width:0; padding:6px }
 #notice,#problem,#settings-error { font-size:13px; text-align:start; white-space:pre-line; overflow-wrap:anywhere; max-height:14vh; overflow:auto; margin-top:6px }
 #notice { color:var(--muted) }
+#progress-hint { margin-top:6px; font-size:13px; color:var(--ink); border-inline-start:2px solid var(--control); padding-inline-start:8px }
 #confirmation-body,.result-text { white-space:pre-wrap; overflow-wrap:anywhere }
 #confirmation-body { max-width:48ch }
 @media(max-width:500px){ #project { margin-left:auto; padding:4px } .brand { flex-shrink:0 } }
