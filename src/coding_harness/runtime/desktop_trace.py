@@ -233,6 +233,23 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
     }
     skill_reads = {e.payload["tool_call_id"]: e for e in events if e.kind == "skill.loaded"}
     for event in events:
+        if event.kind in {"user.instruction_queued", "user.instruction_delivered"}:
+            delivered = event.kind == "user.instruction_delivered"
+            mid = str(event.payload["message_id"])
+            detail = (
+                by_id[mid].content
+                if delivered and mid in by_id
+                else str(event.payload.get("text", ""))
+            )
+            steps.append(
+                Step(
+                    event.event_id,
+                    "",
+                    "补充指令",
+                    "已加入上下文" if delivered else "已排队",
+                    detail,
+                )
+            )
         if event.kind == "run.cancel_requested":
             steps.append(Step(event.event_id, "", "用户请求停止", "已请求", "等待执行器确认停止。"))
         if event.kind == "cancel.observed":

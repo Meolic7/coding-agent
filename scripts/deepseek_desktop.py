@@ -449,6 +449,22 @@ class DesktopController:
         for turn in conversation_turns(store, store.read_run(head)):
             status = LABELS.get(turn.status, turn.status)
             messages.append(dict(role="user", text=turn.task_text, status=""))
+            events = store.events(turn.run_id)
+            delivered = {
+                e.payload["message_id"] for e in events if e.kind == "user.instruction_delivered"
+            }
+            for e in events:
+                if e.kind == "user.instruction_queued":
+                    sent = e.payload["message_id"] in delivered
+                    pending = turn.status in {"CREATED", "RUNNING", "WAITING_APPROVAL"}
+                    status_note = (
+                        "已加入上下文" if sent else "等待送达" if pending else "本次运行未送达"
+                    )
+                    messages.append(
+                        dict(
+                            role="user", text=e.payload["text"], status="补充指令 · " + status_note
+                        )
+                    )
             messages.append(
                 dict(
                     role="assistant",
@@ -665,7 +681,19 @@ class DesktopController:
                     warning=patch.warning(),
                 ),
                 busy=self._job is not None,
-                control=dict(id=self._control_id, stopping=self._stopping)
+                control=dict(
+                    id=self._control_id,
+                    stopping=self._stopping,
+                    canSteer=bool(
+                        self._active_run
+                        and not self._stopping
+                        and (
+                            not run
+                            or run.status in {"CREATED", "RUNNING"}
+                            and run.phase != "finalizing"
+                        )
+                    ),
+                )
                 if self._control_id
                 else None,
                 notice=self.notice,
@@ -703,6 +731,16 @@ class DesktopController:
                 if name == "stop":
                     self._require_control(data)
                     self._request_stop()
+                    self.revision += 1
+                    return dict(ok=True)
+                if name == "steer":
+                    self._require_control(data)
+                    if not self._active_run or self._stopping:
+                        raise ValueError("当前运行无法接收补充指令。")
+                    with closing(SQLiteStore(STATE / "state.sqlite3")) as store:
+                        store.queue_instruction(
+                            self._active_run, data.get("text"), data.get("nonce", "")
+                        )
                     self.revision += 1
                     return dict(ok=True)
                 if self._job:

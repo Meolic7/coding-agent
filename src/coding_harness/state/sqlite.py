@@ -548,6 +548,76 @@ class SQLiteStore:
         with self.transaction():
             self._message(message)
 
+    def queue_instruction(self, run_id: str, text: str, nonce: str) -> None:
+        if (
+            not isinstance(text, str)
+            or not text.strip()
+            or not isinstance(nonce, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", nonce)
+        ):
+            raise ValueError("补充指令或发送编号无效。")
+        message_id = f"instruction_{run_id}_{nonce}"
+        with self.transaction():
+            existing = self.db.execute(
+                "SELECT json_extract(data,'$.payload.text') FROM events WHERE run_id=? "
+                "AND json_extract(data,'$.kind')='user.instruction_queued' "
+                "AND json_extract(data,'$.payload.message_id')=?",
+                (run_id, message_id),
+            ).fetchone()
+            if existing:
+                if existing[0] != text.strip():
+                    raise ValueError("发送编号已被另一条补充指令使用。")
+                return
+            run = self.read_run(run_id)
+            if (
+                run.cancel_requested
+                or run.status not in {"CREATED", "RUNNING"}
+                or run.phase == "finalizing"
+            ):
+                raise ValueError("此次运行正在收尾或已结束，请在对话中发送下一条消息。")
+            self._event(
+                run_id, "user.instruction_queued", {"message_id": message_id, "text": text.strip()}
+            )
+
+    def pending_instructions(self, run_id: str) -> list[Message]:
+        rows = self.db.execute(
+            "SELECT e.data FROM events e LEFT JOIN messages m "
+            "ON m.message_id=json_extract(e.data,'$.payload.message_id') "
+            "WHERE e.run_id=? AND json_extract(e.data,'$.kind')='user.instruction_queued' "
+            "AND m.message_id IS NULL ORDER BY e.seq",
+            (run_id,),
+        )
+        pending = []
+        for (data,) in rows:
+            event = Event.model_validate_json(data)
+            pending.append(
+                Message(
+                    run_id=run_id,
+                    message_id=str(event.payload["message_id"]),
+                    role="user",
+                    content=str(event.payload["text"]),
+                    created_at=event.timestamp,
+                )
+            )
+        return pending
+
+    def take_instructions(self, run_id: str, *, finishing: bool = False) -> bool:
+        """At a complete tool boundary, deliver all waiting messages or close the queue atomically."""
+        with self.transaction():
+            run = self.read_run(run_id)
+            if run.cancel_requested:
+                raise CancellationRequested()
+            pending = self.pending_instructions(run_id)
+            for message in pending:
+                self._message(message)
+                self._event(
+                    run_id, "user.instruction_delivered", {"message_id": message.message_id}
+                )
+            if finishing and not pending:
+                self._save_run(run.model_copy(update={"phase": "finalizing"}))
+                self._event(run_id, "run.phase_changed", {"phase": "finalizing"})
+            return bool(pending)
+
     def messages(self, run_id: str) -> list[Message]:
         return [
             Message.model_validate_json(row[0])

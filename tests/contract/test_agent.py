@@ -34,6 +34,39 @@ def final_turn(text="done"):
     return [TextDelta(text=text), TurnCompleted(stop_reason=StopReason.END)]
 
 
+async def test_steering_preserves_tool_batch_pairing_and_closes_at_finalization(system, store):
+    first = tool_turn()
+    second = first[0].model_copy(update={"index": 1})
+    app, runner, model, run = system([[first[0], second, first[-1]], final_turn()])
+    execute = runner.execute
+    count = 0
+
+    async def during_batch(request):
+        nonlocal count
+        count += 1
+        if count == 1:
+            store.queue_instruction(run.run_id, "keep both results", "1" * 32)
+        return await execute(request)
+
+    class Finalizer:
+        async def finalize(self, rid, output):
+            with pytest.raises(ValueError, match="收尾"):
+                store.queue_instruction(rid, "too late", "2" * 32)
+
+    runner.execute = during_batch
+    app.loop.finalizer = Finalizer()
+    assert (await app.execute(run.run_id)).run.status == RunStatus.COMPLETED
+    assert [m.role for m in model.requests[1].messages] == [
+        "user",
+        "assistant",
+        "tool",
+        "tool",
+        "user",
+    ]
+    assert model.requests[1].messages[-1].content == "keep both results"
+    assert not store.pending_instructions(run.run_id)
+
+
 async def test_read_edit_preset_test_final_are_observable_and_paired(system, store):
     rendered = []
     app, runner, model, run = system(demo_turns("success"), sink=rendered.append)

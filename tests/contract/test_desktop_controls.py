@@ -10,7 +10,13 @@ import pytest
 
 from coding_harness.bootstrap import build_demo
 from coding_harness.config import Config
-from coding_harness.contracts.types import Budget, StopReason, TurnCompleted, content_hash
+from coding_harness.contracts.types import (
+    Budget,
+    StopReason,
+    TextDelta,
+    TurnCompleted,
+    content_hash,
+)
 from coding_harness.state.sqlite import SQLiteStore
 
 pytestmark = pytest.mark.contract
@@ -74,3 +80,52 @@ def test_stop_before_announcement_or_during_model(desktop, monkeypatch, during_m
     assert state["usage"]["turns"] == int(during_model)
     assert {"用户请求停止", "执行器停止确认"} <= {s["title"] for s in state["steps"]}
     assert not controller.action("stop", {"control": ticket})["ok"]
+
+
+def test_steer_while_model_is_finishing(desktop, monkeypatch):
+    ui, controller = desktop
+    started, release = Event(), Event()
+    requests = []
+
+    class TwoAnswers:
+        async def stream(self, request):
+            requests.append(request)
+            if len(requests) == 1:
+                started.set()
+                assert await asyncio.to_thread(release.wait, 5)
+            yield TextDelta(text="first" if len(requests) == 1 else "updated")
+            yield TurnCompleted(stop_reason=StopReason.END)
+
+    def launch(project, task, budget, announce, *, model_options):
+        with closing(SQLiteStore(ui.STATE / "state.sqlite3")) as store:
+            app, _ = build_demo(ui.STATE, Config(), "success", lambda _: None, store)
+            app.loop.model = TwoAnswers()
+            run = app.create_demo(task, Budget(), content_hash("test"))
+            announce(run.run_id)
+            asyncio.run(app.execute(run.run_id))
+            return run.run_id, ""
+
+    monkeypatch.setattr(ui, "launch_task", launch)
+    assert controller.action("send", {"text": "阅读代码"})["ok"]
+    try:
+        assert started.wait(5)
+        state = wait_state(controller, lambda s: s["control"]["canSteer"])
+        base = {"control": state["control"]["id"], "nonce": "a" * 32, "text": "请用中文"}
+        assert controller.action("steer", base)["ok"]
+        assert controller.action("steer", base)["ok"]
+        assert controller.action("steer", base | {"nonce": "b" * 32, "text": "附文件名"})["ok"]
+        assert not controller.action("steer", base | {"text": "另一条"})["ok"]
+        wait_state(
+            controller, lambda s: any(m["status"].endswith("等待送达") for m in s["messages"])
+        )
+    finally:
+        release.set()
+    state = wait_state(controller, lambda s: s["status"] == "已完成" and not s["busy"])
+    assert [m.content for m in requests[1].messages[-2:]] == ["请用中文", "附文件名"]
+    assert [m["text"] for m in state["messages"]] == ["阅读代码", "请用中文", "附文件名", "updated"]
+    assert [s["status"] for s in state["steps"] if s["title"] == "补充指令"] == [
+        "已排队",
+        "已排队",
+        "已加入上下文",
+        "已加入上下文",
+    ]

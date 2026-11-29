@@ -42,7 +42,7 @@ function installFixture() {
   window.recordedActions = [];
   window.showProgress = live => {
     state.live = live; state.busy = !!live;
-    state.control = live ? {id:'active-job',stopping:false} : null;
+    state.control = live ? {id:'active-job',stopping:false,canSteer:true} : null;
     state.revision++;
   };
   window.pywebview = { api: {
@@ -55,7 +55,7 @@ function installFixture() {
       if (name === 'load_patch') return { ok: true, hash: 'test-hash', diff: '--- a/ledger/importer.py\n+++ b/ledger/importer.py\n+    if not row: continue\n' };
       if (name === 'detail') return { ok: true, text: payload.key === 'e2' ? '替换片段不匹配。' : 'ledger/importer.py' };
       if (name === 'apply') state.notice = '已写入 1 个文件。';
-      if (name === 'stop') state.control.stopping = true;
+      if (name === 'stop') { state.control.stopping = true; state.control.canSteer = false; }
       state.revision++;
       return { ok: true };
     },
@@ -206,6 +206,9 @@ try {
   await eventually(() => evaluate("document.querySelector('#live-text')?.textContent === '第一段'"), 'first text while busy');
   await evaluate("window.firstBody=document.querySelector('#live-text'); showProgress({turn:'m4',phase:'text',text:'第一段\\n第二段'})");
   await eventually(() => evaluate("firstBody === document.querySelector('#live-text') && firstBody.textContent.endsWith('第二段')"), 'update in place');
+  await evaluate("document.querySelector('#message').value='补充要求'; document.querySelector('#message').dispatchEvent(new Event('input'))");
+  await click('#send');
+  await eventually(() => evaluate("recordedActions.some(a => a.name==='steer' && a.payload.text==='补充要求' && a.payload.nonce.length===32)"), 'steer the current run');
   await click('#stop');
   await eventually(() => evaluate("document.querySelector('#stop').disabled && recordedActions.some(a => a.name==='stop' && a.payload.control==='active-job')"), 'stop the active job');
   await evaluate("showProgress(null)");

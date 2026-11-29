@@ -106,7 +106,8 @@ class AgentLoop:
             async with active_timeout(remaining) as clock:
                 if saved_final is not None:
                     self.store.check_model_budget(run_id)
-                    return await self._complete(run_id, saved_final, elapsed, failures)
+                    if not self.store.take_instructions(run_id, finishing=True):
+                        return await self._complete(run_id, saved_final, elapsed, failures)
                 while True:
                     run = self.store.read_run(run_id)
                     if run.cancel_requested:
@@ -115,6 +116,7 @@ class AgentLoop:
                         if run.model_turns >= run.budget.max_model_turns:
                             raise self._budget("MODEL_TURN_BUDGET")
                         self.store.set_phase(run_id, "model")
+                        self.store.take_instructions(run_id)
                         messages = await self.context.build(run_id)
                         # Synchronous context work can finish before asyncio delivers a timeout.
                         if elapsed() >= run.budget.max_active_seconds:
@@ -190,6 +192,8 @@ class AgentLoop:
                         if self.store.read_run(run_id).cancel_requested:
                             raise CancellationRequested()
                         if reason == StopReason.END:
+                            if self.store.take_instructions(run_id, finishing=True):
+                                continue
                             return await self._complete(run_id, message.content, elapsed, failures)
                     self.store.set_phase(run_id, "tools")
                     while pending:
@@ -318,7 +322,6 @@ class AgentLoop:
         run = self.store.read_run(run_id)
         if run.cancel_requested:
             raise CancellationRequested()
-        self.store.set_phase(run_id, "finalizing")
         if self.finalizer is not None:
             await self.finalizer.finalize(run_id, output)
         elif run.execution_mode == "docker":

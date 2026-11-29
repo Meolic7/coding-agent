@@ -36,6 +36,10 @@ def session_prefix(store: StateStore, run: Run) -> list[Message]:
                 if not head.content and not head.tool_calls:
                     continue
             prefix.extend(m.model_copy(update={"run_id": run.run_id}) for m in (head, *results))
+        prefix.extend(
+            m.model_copy(update={"run_id": run.run_id})
+            for m in store.pending_instructions(ancestor.run_id)
+        )
         if ancestor.status != "COMPLETED":
             reason = ancestor.error.message if ancestor.error else ancestor.status
             prefix.append(

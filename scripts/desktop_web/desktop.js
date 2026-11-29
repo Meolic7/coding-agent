@@ -11,6 +11,7 @@ let patchRead = null;
 let confirmation = null;
 let working = false;
 let attached = false;
+let pendingInstruction = null;
 
 function el(tag, cls = '', text = '') {
   const node = document.createElement(tag);
@@ -109,7 +110,9 @@ async function refresh() {
   if (!previous || previous.sessionId !== state.sessionId) {
     tab = 'chat';
     followChat = true;
-    $('#message').value = drafts.get(state.sessionId ?? '') || '';
+    if (!previous?.control || previous.control.id !== state.control?.id) {
+      $('#message').value = drafts.get(state.sessionId ?? '') || '';
+    }
     $('#view').scrollTop = 0;
     signatures.clear();
   }
@@ -135,7 +138,11 @@ async function mutate(name, payload = {}, after) {
 
 function controls() {
   const busy = !state || state.busy || working;
-  $('#send').disabled = busy || !$('#message').value.trim();
+  const steering = !!state?.control?.canSteer;
+  $('#send').disabled = working || (busy && !steering) || !$('#message').value.trim();
+  $('#send').textContent = steering ? '补充指令 ↑' : '发送 ↑';
+  $('label[for="message"]').textContent = steering ? '补充当前任务' : '继续对话';
+  $('#message').placeholder = steering ? '在下一轮告诉 agent 要求或修正…' : '输入下一步要求…';
   $('#stop').hidden = !state?.control;
   $('#stop').disabled = working || !!state?.control?.stopping;
   $('#stop').textContent = state?.control?.stopping ? '正在停止…' : '停止运行';
@@ -187,7 +194,7 @@ function chat() {
       body.id = 'live-text';
       entry.append(head,body);
     } else {
-      if (!user && msg.status) head.append(el('small','',msg.status));
+      if (msg.status) head.append(el('small','',msg.status));
       entry.append(head,user ? el('p','',msg.text) : markdown(msg.text || '…'));
     }
     content.append(entry);
@@ -513,8 +520,14 @@ $('#message').addEventListener('keydown',event=>{
 $('#form').addEventListener('submit',async event=>{
   event.preventDefault();
   const text = $('#message').value.trim(), key = state?.sessionId ?? '';
-  if (!text || !state || state.busy || working) return;
-  await mutate('send',{text},()=>{
+  if (!state || $('#send').disabled) return;
+  const steering = state.busy && state.control?.canSteer;
+  if (steering && (pendingInstruction?.control !== state.control.id || pendingInstruction.text !== text)) {
+    pendingInstruction = {control:state.control.id, text, nonce:crypto.randomUUID().replaceAll('-','')};
+  }
+  await mutate(steering ? 'steer' : 'send',steering ? pendingInstruction : {text},()=>{
+    if (steering) pendingInstruction = null;
+    if ($('#message').value.trim() !== text) return;
     drafts.delete(key);
     $('#message').value=''; selectTab('chat'); $('#message').focus();
   });
