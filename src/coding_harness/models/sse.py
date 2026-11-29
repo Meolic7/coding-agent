@@ -17,7 +17,9 @@ def wire_error(code: str) -> HarnessError:
     )
 
 
-async def sse_data(chunks: AsyncIterator[bytes]) -> AsyncIterator[str]:
+async def sse_data(
+    chunks: AsyncIterator[bytes], *, max_mib: int = 2, max_frames: int = 10000
+) -> AsyncIterator[str]:
     pending = bytearray()
     data: list[str] = []
     event_type = ""
@@ -26,7 +28,7 @@ async def sse_data(chunks: AsyncIterator[bytes]) -> AsyncIterator[str]:
     async for chunk in chunks:
         await asyncio.sleep(0)  # Even a busy/empty source must allow cancellation/deadline checks.
         total += len(chunk)
-        if total > 2 * 1024 * 1024:
+        if total > max_mib * 1024 * 1024:
             raise wire_error("PROVIDER_WIRE_LIMIT")
         pending.extend(chunk)
         position = 0
@@ -61,7 +63,7 @@ async def sse_data(chunks: AsyncIterator[bytes]) -> AsyncIterator[str]:
                     if event_type not in {"", "message"}:
                         raise wire_error("PROVIDER_EVENT_UNSUPPORTED")
                     frames += 1
-                    if frames > 10000:
+                    if frames > max_frames:
                         raise wire_error("PROVIDER_EVENT_LIMIT")
                     yield "\n".join(data)
                 data, event_type, frame_bytes = [], "", 0

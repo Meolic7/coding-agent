@@ -124,6 +124,13 @@ async def test_invalid_calls_return_denial_without_runner_execution(system, name
             "MODEL_STOP_LENGTH",
         ),
         (
+            [
+                ToolCallDelta(index=0, tool_name="edit_file", arguments_json='{"content":"<svg'),
+                TurnCompleted(stop_reason=StopReason.LENGTH),
+            ],
+            "MODEL_STOP_LENGTH",
+        ),
+        (
             [TextDelta(text="done"), TurnCompleted(stop_reason=StopReason.UNKNOWN)],
             "MODEL_STOP_UNKNOWN",
         ),
@@ -146,13 +153,78 @@ async def test_invalid_calls_return_denial_without_runner_execution(system, name
     ],
 )
 async def test_bad_model_turn_never_executes_partial_calls(system, events, code):
-    app, runner, _, run = system([events])
+    # With no repair attempts left, preserve the terminal error for the rejected batch.
+    app, runner, _, run = system([events], budget=Budget(max_repeated_failures=1))
     summary = await app.execute(run.run_id)
     assert summary.run.status == RunStatus.FAILED
     assert summary.run.error.code == code
     assert summary.run.model_turns == 1
     assert len(summary.usage) == 1 and summary.usage[0].source == "unknown"
     assert runner.executions == []
+
+
+@pytest.mark.parametrize(
+    "arguments,diagnostic",
+    [
+        ('{"path":\n}', "第 2 行，第 1 列"),
+        ('{"path":1,"path":2}', "字段 path 重复"),
+        ('{"n":NaN}', "NaN"),
+        ("[]", "JSON 对象"),
+    ],
+)
+async def test_repair_tool_json_discards_entire_batch_and_shows_the_retry(
+    system, store, tmp_path, arguments, diagnostic
+):
+    from coding_harness.runtime.desktop_trace import read_trace
+
+    malformed = [
+        tool_turn()[0],
+        ToolCallDelta(index=1, tool_name="read_file", arguments_json=arguments),
+        TurnCompleted(stop_reason=StopReason.TOOLS),
+    ]
+    app, runner, model, run = system([malformed, tool_turn(), final_turn()])
+    result = await app.execute(run.run_id)
+    assert result.run.status == RunStatus.COMPLETED and result.run.model_turns == 3
+    assert len(runner.executions) == 1 and result.run.tool_calls == 1
+    feedback = model.requests[1].messages[-1]
+    assert feedback.role == "user" and "2/2" in feedback.content and diagnostic in feedback.content
+    assert not model.requests[0].messages[-1].model_turn_id
+    assert feedback in store.messages(run.run_id)
+    trace = read_trace(tmp_path / "control", run.run_id)
+    assert any(s.title == "JSON 参数校验反馈" and s.detail == feedback.content for s in trace.steps)
+    assert any("重试第 1 轮" in s.title and s.status == "SETTLED" for s in trace.steps)
+
+
+async def test_json_repair_respects_model_turn_budget(system):
+    bad = [
+        ToolCallDelta(index=0, tool_name="read_file", arguments_json="{"),
+        TurnCompleted(stop_reason=StopReason.TOOLS),
+    ]
+    app, runner, model, run = system([bad, tool_turn()], budget=Budget(max_model_turns=1))
+    result = await app.execute(run.run_id)
+    assert result.run.error.code == "MODEL_TURN_BUDGET"
+    assert len(model.requests) == 1 and not runner.executions
+
+
+async def test_truncated_edit_recovers_without_replaying_previous_tools(system):
+    truncated = [
+        ToolCallDelta(index=0, tool_name="edit_file", arguments_json='{"content":"'),
+        TurnCompleted(stop_reason=StopReason.LENGTH),
+    ]
+    app, runner, model, run = system(
+        [
+            tool_turn(),
+            truncated,
+            tool_turn(
+                "edit_file", {"operation": "create", "path": "result.txt", "content": "done"}
+            ),
+            final_turn(),
+        ]
+    )
+    summary = await app.execute(run.run_id)
+    assert summary.run.status == RunStatus.COMPLETED
+    assert [x.action.tool_name for x in runner.executions] == ["read_file", "edit_file"]
+    assert "MODEL_STOP_LENGTH" in model.requests[2].messages[-1].content
 
 
 async def test_budget_stops_mid_batch_and_preserves_every_result_pair(system):

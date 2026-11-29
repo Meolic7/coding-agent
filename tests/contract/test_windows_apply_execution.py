@@ -222,6 +222,25 @@ def update_fixture(tmp_path):
     )
 
 
+async def test_approved_creates_supply_shared_nested_parents(tmp_path, windows_host):
+    proposed = {
+        "examples/one.csv": b"1\n",
+        "examples/nested/two.csv": b"2\n",
+        "examples/nested/three.csv": b"3\n",
+    }
+    state, run, project, _ = source(tmp_path, original={}, proposed=proposed)
+    view = await prepare.prepare_apply(state, run.run_id, project)
+    key = view.operation.operation_id
+    with pytest.raises(ApplyOperationRejected, match="WAITING_APPROVAL"):
+        await apply_in_worker(state, key)
+    assert not (project / "examples").exists()
+    approve(state, view)
+    result = await apply_in_worker(state, key)
+    assert result.status == "APPLIED" and result.files_written == len(proposed)
+    assert {path: (project / path).read_bytes() for path in proposed} == proposed
+    assert await apply_in_worker(state, key) == result
+
+
 class SimulatedExchange:
     def __init__(self, files):
         self.files = files

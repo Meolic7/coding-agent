@@ -34,6 +34,7 @@ from coding_harness.contracts.types import (
     new_id,
 )
 from coding_harness.models.scripted import ScriptedModel
+from coding_harness.runtime.desktop_trace import read_trace
 
 pytestmark = pytest.mark.contract
 
@@ -95,6 +96,17 @@ async def test_cited_digest_preserves_all_users_latest_group_and_complete_source
     )
 
 
+async def test_desktop_trace_shows_when_compaction_triggered_and_what_fit(store, tmp_path):
+    run, _, _, _, context = setup(store)
+    await context.build(run.run_id)
+    trace = read_trace(tmp_path / "control", run.run_id)
+    titles = [step.title for step in trace.steps]
+    assert titles == ["用户任务", "触发上下文压缩", "已生成压缩上下文"]
+    assert "第 1 轮" in trace.steps[1].detail
+    assert "evidence_summary" in trace.steps[1].detail
+    assert "派生消息 1 条" in trace.steps[2].detail
+
+
 async def test_history_below_threshold_is_not_truncated_or_summarized(store):
     run = initialize(store)
     for _ in range(4):
@@ -106,7 +118,10 @@ async def test_history_below_threshold_is_not_truncated_or_summarized(store):
         "trusted",
     )
     assert await context.build(run.run_id) == store.messages(run.run_id)
-    assert not any(e.kind == "context.compacted" for e in store.events(run.run_id))
+    assert not any(
+        e.kind in {"context.compacted", "context.compression_triggered"}
+        for e in store.events(run.run_id)
+    )
 
 
 @pytest.mark.parametrize("budget", [128, 2048, 4096])

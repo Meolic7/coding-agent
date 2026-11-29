@@ -1,19 +1,24 @@
 import asyncio
 import json
+from pathlib import Path
 
 import httpx
 import pytest
 
-from coding_harness.config import OpenAIModelConfig
+from coding_harness.config import OpenAIModelConfig, load_config
 from coding_harness.contracts.errors import HarnessError
 from coding_harness.contracts.types import (
     Message,
     ModelRequest,
+    ModelRequestRecord,
     RunStatus,
+    content_hash,
 )
 from coding_harness.core.stream import collect_turn
-from coding_harness.models.configuration import resolve_model
+from coding_harness.models.budget import ModelBudgetPlanner
+from coding_harness.models.configuration import ResolvedModel, resolve_model
 from coding_harness.models.openai_compatible import OpenAICompatibleModel, request_body
+from coding_harness.runtime.desktop_trace import turn_context
 from coding_harness.tools.schema import definitions
 
 pytestmark = pytest.mark.contract
@@ -129,6 +134,18 @@ def tool_frames():
     ]
 
 
+def test_thinking_tools_receive_client_digest_as_context():
+    req = request()
+    digest = Message(run_id=req.run_id, role="assistant", content="Earlier tool observations")
+    req = req.model_copy(update={"messages": [*req.messages, digest]})
+    active = json.loads(request_body(req, settings(deepseek_thinking="enabled")))
+    record = active["messages"][-1]
+    assert record["role"] == "user" and record["content"].endswith(digest.content)
+    assert "reasoning_content" not in record
+    ordinary = json.loads(request_body(req, settings()))
+    assert ordinary["messages"][-1] == {"role": "assistant", "content": digest.content}
+
+
 def test_deepseek_non_thinking_mode_is_opt_in_and_bound_to_profile():
     default = settings()
     flash = settings(deepseek_thinking="disabled")
@@ -138,7 +155,62 @@ def test_deepseek_non_thinking_mode_is_opt_in_and_bound_to_profile():
     assert json.loads(request_body(request(), flash))["thinking"] == {"type": "disabled"}
 
 
-async def test_split_tool_name_arguments_usage_and_internal_ids_roundtrip(system, store):
+def test_saved_prompt_version_preserves_historical_deepseek_request_hashes():
+    previous = settings(deepseek_thinking="disabled")
+    current = settings(deepseek_thinking="disabled", system_prompt_version=2)
+    previous_prompt = json.loads(request_body(request(), previous))["messages"][0]["content"]
+    current_prompt = json.loads(request_body(request(), current))["messages"][0]["content"]
+    assert (
+        content_hash(previous_prompt)
+        == "1d7e9c16b10a63e559c24c2d6f79e0e48a1545c898ed001928c3a46b9621bb00"
+    )
+    assert "system_prompt_version" not in previous.config.model_dump()
+    assert current.identity_hash != previous.identity_hash
+    assert (
+        content_hash(current_prompt)
+        == "6dc6864158394548b2f4059f3e88a5d250d26d9a77d86f81fc9fd84a9c2f4f7d"
+    )
+
+
+def test_desktop_profile_sends_general_guidance_and_can_replay_v4():
+    path = Path(__file__).resolve().parents[2] / "model.deepseek.toml"
+    config = load_config(path, path).model
+    assert config is not None
+    model = ResolvedModel(config, "", "deepseek-flash", None)
+    body = json.loads(request_body(request(), model))
+    prompt = body["messages"][0]["content"]
+    assert "operation=create" in prompt
+    assert "user's instructions" in prompt
+    assert all(
+        term not in prompt.lower()
+        for term in ("html", "svg", "animation", "2,000 to 4,000", "skip testing", "skip read-back")
+    )
+    old = settings(deepseek_thinking="disabled", system_prompt_version=4)
+    old_prompt = json.loads(request_body(request(), old))["messages"][0]["content"]
+    assert content_hash(old_prompt) == (
+        "8dabf7d6ca7acfedf1ae9f303e15683a4c4b07887311c220e6a4283454136ca7"
+    )
+
+
+def test_desktop_context_is_verified_only_for_the_recorded_request():
+    profile, req = settings(), request()
+    reservation = ModelBudgetPlanner(profile, None).prepare(req)
+    record = ModelRequestRecord(
+        run_id=req.run_id,
+        model_turn_id=req.model_turn_id,
+        reservation=reservation,
+        accounted_tokens=reservation.tokens,
+        accounted_cost_usd=None,
+    )
+    original = turn_context(req.run_id, req.model_turn_id, req.messages, record, profile.config)
+    assert "已核对请求哈希" in original and "[system]" in original and SECRET not in original
+    changed = [req.messages[0].model_copy(update={"content": "different task"})]
+    reconstructed = turn_context(req.run_id, req.model_turn_id, changed, record, profile.config)
+    assert "无法核实" in reconstructed and "已核对请求哈希" not in reconstructed
+
+
+@pytest.mark.parametrize("effort", [None, "low", "high", "max"])
+async def test_split_tool_name_arguments_usage_and_internal_ids_roundtrip(system, store, effort):
     received, streams = [], []
 
     def handler(http_request):
@@ -147,14 +219,26 @@ async def test_split_tool_name_arguments_usage_and_internal_ids_roundtrip(system
         assert http_request.headers["authorization"] == "Bearer " + SECRET
         assert http_request.headers["accept-encoding"] == "identity"
         assert body["max_tokens"] == 64 and body["stream_options"] == {"include_usage": True}
+        if effort:
+            assert body["thinking"] == {"type": "enabled"} and body["reasoning_effort"] == effort
         if len(received) == 1:
-            raw = wire(*tool_frames(), usage())
+            raw = wire(
+                choice({"reasoning_content": "part1"}),
+                choice({"reasoning_content": "part2"}),
+                *tool_frames(),
+                usage(),
+            )
         else:
             assistant = next(
                 message for message in body["messages"] if message["role"] == "assistant"
             )
             result = next(message for message in body["messages"] if message["role"] == "tool")
             local_id = assistant["tool_calls"][0]["id"]
+            if effort:
+                assert assistant["reasoning_content"] == "part1part2"
+                assert "part1" not in assistant["content"]
+            else:
+                assert "reasoning_content" not in assistant
             assert local_id.startswith("call_") and local_id != "vendor-original"
             assert result["tool_call_id"] == local_id
             assert json.loads(result["content"])["status"] == "succeeded"
@@ -164,7 +248,8 @@ async def test_split_tool_name_arguments_usage_and_internal_ids_roundtrip(system
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=stream)
 
     model = OpenAICompatibleModel(
-        settings(), transport_factory=lambda: httpx.MockTransport(handler)
+        settings(deepseek_thinking="enabled", reasoning_effort=effort) if effort else settings(),
+        transport_factory=lambda: httpx.MockTransport(handler),
     )
     application, runner, _, run = system([], model=model)
     summary = await application.execute(run.run_id)
@@ -208,7 +293,11 @@ async def test_incomplete_or_invalid_response_never_dispatches_tools_and_preserv
     application, runner, _, run = system([], model=model)
     summary = await application.execute(run.run_id)
     assert summary.run.status == RunStatus.FAILED and not runner.executions
-    assert len(observed) == 1 and streams[0].closed
+    assert len(observed) == (1 if kind == "oversized_usage" else run.budget.max_repeated_failures)
+    assert all(s.closed for s in streams)
+    if kind == "bad_arguments":
+        retry = json.loads(observed[1].content)["messages"][-1]
+        assert retry["role"] == "user" and "INVALID_TOOL_JSON" in retry["content"]
     assert summary.usage[0].input_tokens == 10 and summary.usage[0].output_tokens == 2
     assert SECRET not in str(summary.run.error)
 
@@ -464,15 +553,3 @@ async def test_actual_loopback_http_stream_uses_control_plane_protocol_without_e
     finally:
         server.close()
         await server.wait_closed()
-
-
-def test_thinking_tools_receive_client_digest_as_context():
-    req = request()
-    digest = Message(run_id=req.run_id, role="assistant", content="Earlier tool observations")
-    req = req.model_copy(update={"messages": [*req.messages, digest]})
-    active = json.loads(request_body(req, settings(deepseek_thinking="enabled")))
-    record = active["messages"][-1]
-    assert record["role"] == "user" and record["content"].endswith(digest.content)
-    assert "reasoning_content" not in record
-    ordinary = json.loads(request_body(req, settings()))
-    assert ordinary["messages"][-1] == {"role": "assistant", "content": digest.content}

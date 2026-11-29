@@ -1,10 +1,13 @@
 """Conservative pre-dispatch reservations using explicit capacity and dated price profiles."""
 
 import hashlib
+import json
 from datetime import date
 from decimal import Decimal
 
+from coding_harness.context.tokens import text_tokens
 from coding_harness.contracts.errors import HarnessError
+from coding_harness.contracts.interfaces import StateStore
 from coding_harness.contracts.types import (
     Budget,
     ErrorInfo,
@@ -36,10 +39,18 @@ def validate_profile_budget(profile: ModelBudgetProfile, budget: Budget) -> None
     if budget.max_total_tokens is None:
         raise invalid("MODEL_TOKEN_BUDGET_REQUIRED")
     code = None
-    if profile.context_window_tokens + profile.max_output_tokens > budget.max_total_tokens:
+    if (
+        profile.max_input_tokens is None
+        and profile.input_reservation + profile.max_output_tokens > budget.max_total_tokens
+    ):
         code = "MODEL_TOKEN_BUDGET"
     if budget.max_cost_usd is not None:
-        cost = maximum_cost(profile, profile.context_window_tokens, profile.max_output_tokens)
+        inputs, outputs = (
+            (1, 1)
+            if profile.max_input_tokens is not None
+            else (profile.input_reservation, profile.max_output_tokens)
+        )
+        cost = maximum_cost(profile, inputs, outputs)
         if cost is None:
             raise invalid("MODEL_PRICE_REQUIRED")
         if Decimal(cost) > Decimal(budget.max_cost_usd):
@@ -61,6 +72,7 @@ class ModelBudgetPlanner:
             configuration_hash=settings.identity_hash,
             context_window_tokens=settings.config.context_window_tokens,
             max_output_tokens=settings.config.max_output_tokens,
+            max_input_tokens=settings.config.max_input_tokens,
             output_token_field=settings.config.output_token_field,
             price=price,
         )
@@ -76,3 +88,44 @@ class ModelBudgetPlanner:
         self._validate_price()
         body = request_body(request, self.settings)
         return ModelReservation(profile=self.profile, prompt_hash=hashlib.sha256(body).hexdigest())
+
+    def plan_turn(
+        self, request: ModelRequest, store: StateStore, estimate: int | None
+    ) -> tuple[ModelRequest, ModelReservation]:
+        if self.profile.max_input_tokens is None:
+            return request, self.prepare(request)
+        self._validate_price()
+        if estimate is None:
+            body = json.loads(request_body(request, self.settings))
+            estimate = 64 + text_tokens(
+                json.dumps([body["messages"], body.get("tools", [])], ensure_ascii=False)
+            )
+        limit = store.read_run(request.run_id).budget.max_total_tokens
+        if limit is None:
+            raise invalid("MODEL_TOKEN_BUDGET_REQUIRED")
+        remaining = limit - sum(r.accounted_tokens for r in store.model_requests(request.run_id))
+        output_limit = min(self.profile.max_output_tokens, remaining - estimate)
+        if estimate > self.profile.input_reservation:
+            raise HarnessError(
+                ErrorInfo(
+                    code="CONTEXT_BUDGET_EXCEEDED",
+                    layer="budget",
+                    message=f"Input requires {estimate} tokens, above the configured cap",
+                )
+            )
+        if output_limit < 1:
+            raise HarnessError(
+                ErrorInfo(
+                    code="MODEL_TOKEN_BUDGET",
+                    layer="budget",
+                    message=f"Estimated input {estimate} tokens, balance {remaining} tokens",
+                )
+            )
+        request = request.model_copy(update={"output_limit": output_limit})
+        body = request_body(request, self.settings)
+        return request, ModelReservation(
+            profile=self.profile,
+            prompt_hash=hashlib.sha256(body).hexdigest(),
+            estimated_input=estimate,
+            output_limit=output_limit,
+        )

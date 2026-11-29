@@ -46,3 +46,18 @@ async def test_invalid_or_unbounded_frames_stop_with_fixed_errors(raw, code):
     with pytest.raises(HarnessError, match=code) as failed:
         _ = [data async for data in sse_data(chunks(raw, len(raw)))]
     assert "secret" not in failed.value.error.message
+
+
+async def test_long_stream_with_small_frames_respects_configured_wire_limit():
+    frame = b"data: " + b"x" * 4096 + b"\n\n"
+    raw = frame * 550
+    with pytest.raises(HarnessError, match="PROVIDER_WIRE_LIMIT"):
+        _ = [data async for data in sse_data(chunks(raw, 16384))]
+    assert len([data async for data in sse_data(chunks(raw, 16384), max_mib=8)]) == 550
+
+
+async def test_long_generation_can_cross_the_default_frame_limit():
+    raw = b"data: x\n\n" * 10002
+    assert len([v async for v in sse_data(chunks(raw, 4096), max_frames=10002)]) == 10002
+    with pytest.raises(HarnessError, match="PROVIDER_EVENT_LIMIT"):
+        _ = [v async for v in sse_data(chunks(raw, 4096), max_frames=10001)]

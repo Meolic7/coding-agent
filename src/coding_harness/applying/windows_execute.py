@@ -112,18 +112,54 @@ def perform_windows(
         except WindowsReplaceUnsupported:
             raise ApplyOperationRejected("APPLY_WINDOWS_ATOMIC_REPLACE_UNSUPPORTED") from None
     observed = []
+    missing_parents = {}
     for index, entry in enumerate(plan.entries):
         with reader.observe(entry.path) as item:
             if (item.digest, item.size) != (entry.current_hash, entry.current_size):
                 raise ApplyOperationRejected("APPLY_PRECONDITION_CHANGED")
             _check_resume_path(plan, index, reader, item, unchanged=True)
-            observed.append(_stamp(item))
+            if (
+                item.missing_directory
+                and entry.operation == "create"
+                and entry.current_hash is None
+            ):
+                missing_parents[entry.path.rpartition("/")[0]] = item.missing_directory
+                observed.append(None)
+            else:
+                observed.append(_stamp(item))
 
     with (
         ExitStack() as slots,
         EvaluationDirectory(state / "runs" / plan.source_run_id / "changes/blobs") as blobs,
     ):
         operations.begin(key)
+        # Create each missing component exclusively, relative to a verified, pinned parent.
+        # Share these handles across siblings and keep them pinned through the final review.
+        directories = {}
+        for parent_path, (first_missing, ancestor_id) in missing_parents.items():
+            if operations.cancel_at_boundary(key):
+                return
+            if first_missing not in directories:
+                probe = WindowsProjectReader(files, reader.root)
+                anchor = slots.enter_context(probe.observe(first_missing))
+                if (
+                    anchor.parent_version is None
+                    or anchor.parent is None
+                    or anchor.version is not None
+                    or windows_identity(anchor.parent_version) != ancestor_id
+                ):
+                    raise ApplyOperationRejected("APPLY_PRECONDITION_CHANGED")
+                directories[first_missing] = slots.enter_context(
+                    files.directory(anchor.parent, anchor.name, create=True)
+                )
+            path = first_missing
+            for component in parent_path.split("/")[len(first_missing.split("/")) :]:
+                child_path = f"{path}/{component}"
+                if child_path not in directories:
+                    directories[child_path] = slots.enter_context(
+                        files.directory(directories[path], component, create=True)
+                    )
+                path = child_path
         private: dict[str, int] = {}
         for index, entry in enumerate(plan.entries):
             if operations.cancel_at_boundary(key):
@@ -137,7 +173,11 @@ def perform_windows(
                 entry.path, move=slot_path is not None and not updating, pin_file=not updating
             ) as target:
                 current = _stamp(target)
-                if current != observed[index]:
+                expected = observed[index]
+                if expected is None:
+                    parent_handle = directories[entry.path.rpartition("/")[0]]
+                    expected = (windows_identity(files.version(parent_handle)), None, None, 0)
+                if current != expected:
                     raise ApplyOperationRejected("APPLY_PRECONDITION_CHANGED")
                 _check_resume_path(plan, index, walk, target, unchanged=True)
                 parent_id = current[0]

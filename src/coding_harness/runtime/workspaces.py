@@ -92,6 +92,15 @@ def _canonical_hash(value: object) -> str:
     return content_hash(json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":")))
 
 
+def _control_io_path(path: Path) -> Path:
+    """Use extended-length I/O for generated files on local Windows drives."""
+    if sys.platform == "win32":
+        absolute = Path(os.path.abspath(path))
+        if len(absolute.drive) == 2 and absolute.drive.endswith(":"):
+            return Path("\\\\?\\" + str(absolute))
+    return path
+
+
 def _write_json(path: Path, value: object) -> None:
     # Destinations are control-plane generated names, never target/archive file names.
     with path.open("x", encoding="utf-8", newline="\n") as stream:
@@ -234,6 +243,7 @@ def _snapshot_destination(project: Path, output: Path) -> tuple[Path, Path]:
     output = output.resolve()
     if output.is_relative_to(project) or project.is_relative_to(output):
         raise WorkspaceError("CONTROL_DIRECTORY_OVERLAPS_PROJECT")
+    output = _control_io_path(output)
     output.mkdir(parents=True, exist_ok=False, mode=0o700)
     blobs = output / "blobs"
     blobs.mkdir(mode=0o700)
@@ -256,7 +266,7 @@ def _save_snapshot(
 
 
 def load_snapshot(directory: Path) -> WorkspaceSnapshot:
-    manifest = directory / "manifest.json"
+    manifest = _control_io_path(directory) / "manifest.json"
     if manifest.stat().st_size > 8 * 1024 * 1024:
         raise WorkspaceError("MANIFEST_SIZE_LIMIT")
     snapshot = WorkspaceSnapshot.model_validate_json(manifest.read_bytes())
@@ -268,7 +278,7 @@ def load_snapshot(directory: Path) -> WorkspaceSnapshot:
 def _read_blob(directory: Path, item: FileEntry, limits: WorkspaceLimits) -> bytes:
     if item.size > limits.max_file_bytes:
         raise WorkspaceError("BASELINE_FILE_SIZE_LIMIT")
-    path = directory / "blobs" / item.content_hash
+    path = _control_io_path(directory) / "blobs" / item.content_hash
     if path.is_symlink() or path.stat().st_size != item.size:
         raise WorkspaceError("BASELINE_BLOB_INVALID")
     with path.open("rb") as stream:
@@ -287,14 +297,21 @@ def write_snapshot_archive(
 ) -> None:
     """Build a deterministic import stream from validated byte blobs."""
     snapshot = load_snapshot(snapshot_dir)
-    if (
-        len(snapshot.files) > limits.max_entries
-        or sum(item.size for item in snapshot.files) > limits.max_total_bytes
-    ):
+    _write_import(
+        snapshot.files,
+        destination,
+        limits,
+        for_task_volume,
+        lambda item: _read_blob(snapshot_dir, item, limits),
+    )
+
+
+def _write_import(files, destination, limits, for_task_volume, read_blob):
+    if len(files) > limits.max_entries or sum(item.size for item in files) > limits.max_total_bytes:
         raise WorkspaceError("BASELINE_SIZE_LIMIT")
     inventory = PathInventory()
     directories = {"."}
-    for item in snapshot.files:
+    for item in files:
         path = relative_path(item.path)
         if excluded(path):
             raise WorkspaceError("BASELINE_EXCLUDED_PATH")
@@ -307,8 +324,8 @@ def write_snapshot_archive(
             )
             member.type, member.mode, member.uid, member.gid = tarfile.DIRTYPE, 0o755, 10001, 10001
             archive.addfile(member)
-        for item in snapshot.files:
-            data = _read_blob(snapshot_dir, item, limits)
+        for item in files:
+            data = read_blob(item)
             member = tarfile.TarInfo(f"project/{item.path}" if for_task_volume else item.path)
             member.mode, member.uid, member.gid = 0o755 if item.executable else 0o644, 10001, 10001
             member.size = len(data)
@@ -332,6 +349,7 @@ class BoundedReader(io.RawIOBase):
 def blocked_changeset(snapshot_dir: Path, output: Path, reason: str) -> ChangeSet:
     """Retain an incomplete result without enumerating an unsafe volume."""
     snapshot = load_snapshot(snapshot_dir)
+    output = _control_io_path(output)
     output.mkdir(parents=True, exist_ok=False, mode=0o700)
     result = ChangeSet(
         snapshot_id=snapshot.snapshot_id,
@@ -449,6 +467,7 @@ def snapshot_archive(
     if source.read(1024) != b"\0" * 1024:
         raise WorkspaceError("ARCHIVE_TRUNCATED")
     source.seek(0)
+    output = _control_io_path(output)
     candidates, reasons = _archive_contents(source, output, limits)
     if reasons:
         raise WorkspaceError(reasons[0])
@@ -469,6 +488,7 @@ def export_archive(
 ) -> ChangeSet:
     """Consume a project-root tar stream into generated hash names. Never call extract()."""
     snapshot = load_snapshot(snapshot_dir)
+    output = _control_io_path(output)
     candidates, reasons = _archive_contents(source, output, limits)
     original = {item.path: item for item in snapshot.files}
     # Deletions can only be inferred from a fully consumed, valid enumeration.

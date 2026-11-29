@@ -46,6 +46,7 @@ class LiveTrialInput(Contract):
             profile.configuration_hash
             != content_hash(json.dumps(descriptor, sort_keys=True, ensure_ascii=True))
             or profile.context_window_tokens != model.context_window_tokens
+            or profile.max_input_tokens != model.max_input_tokens
             or profile.max_output_tokens != model.max_output_tokens
             or profile.output_token_field != model.output_token_field
             or profile.price != self.config.pricing

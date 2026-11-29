@@ -37,6 +37,21 @@ pytestmark = pytest.mark.contract
 CRLF = "value = '中文'\r\n".encode()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows path length regression")
+def test_native_windows_long_blob_paths(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "file.txt").write_bytes(CRLF)
+    snapshot_dir = tmp_path / ("a" * 75) / ("b" * 75) / ("c" * 75) / "snapshot"
+    snapshot = create_snapshot(project, snapshot_dir)
+    assert load_snapshot(snapshot_dir) == snapshot
+    archive = io.BytesIO()
+    write_snapshot_archive(snapshot_dir, archive)
+    archive.seek(0)
+    with tarfile.open(fileobj=archive) as imported:
+        assert imported.extractfile("file.txt").read() == CRLF
+
+
 def directory_record(name, *, next_offset=0, file_id=b"f" * 16):
     encoded = name.encode("utf-16-le")
     record = bytearray(next_offset or 88 + len(encoded))

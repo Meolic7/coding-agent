@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pydantic import JsonValue
 
 from coding_harness.config import ContextConfig
+from coding_harness.context.tokens import message_tokens
 from coding_harness.contracts.compaction import (
     CompactionRecord,
     EvidenceGroup,
@@ -266,6 +267,8 @@ def verify_compaction(
     derived = render_compaction(record)
     if derived is None:
         added = 0
+    elif config.estimate_mode == "provider_usage":
+        added = message_tokens(derived)
     else:
         rendered = [selected[0], derived, *selected[1:]]
         added = len(

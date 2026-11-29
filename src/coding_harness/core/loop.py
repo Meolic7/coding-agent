@@ -3,6 +3,7 @@ import time
 from collections.abc import Callable
 
 from coding_harness.contracts.errors import (
+    MODEL_REPAIR_HINTS,
     ApprovalRejected,
     CancellationRequested,
     ExecutionUncertain,
@@ -23,6 +24,7 @@ from coding_harness.contracts.interfaces import (
 from coding_harness.contracts.tool_failures import ToolFailureStreak
 from coding_harness.contracts.types import (
     ErrorInfo,
+    Message,
     ModelRequest,
     PolicyContext,
     Run,
@@ -32,7 +34,7 @@ from coding_harness.contracts.types import (
     new_id,
 )
 from coding_harness.core.active_clock import ActiveClock, active_timeout
-from coding_harness.core.stream import collect_turn
+from coding_harness.core.stream import InvalidToolJSON, collect_turn
 
 
 class AgentLoop:
@@ -84,11 +86,17 @@ class AgentLoop:
         active_model: str | None = None
         active_call: ToolCall | None = None
         saved_final: str | None = None
+        model_failures = 0
         try:
             if approval_continuation:
                 _, pending = pending_tool_calls(self.store.messages(run_id), run_id)
             elif recovery_continuation:
-                groups, pending = partition_history(self.store.messages(run_id), run_id)
+                history = self.store.messages(run_id)
+                groups, pending = partition_history(history, run_id)
+                for previous in reversed(history):
+                    if previous.role != "user" or previous.model_turn_id is None:
+                        break
+                    model_failures += 1
                 last = groups[-1][0]
                 if last.role == "assistant" and not last.tool_calls:
                     saved_final = last.content
@@ -119,23 +127,63 @@ class AgentLoop:
                             messages=messages,
                             tools=self.tools.definitions(),
                         )
+                        output_cap = 0
                         if self.model_budget is None:
                             self.store.start_model(run_id, request.model_turn_id)
                         else:
-                            reservation = self.model_budget.prepare(request)
+                            plan_turn = getattr(self.model_budget, "plan_turn", None)
+                            if plan_turn is None:
+                                reservation = self.model_budget.prepare(request)
+                            else:
+                                request, reservation = plan_turn(
+                                    request,
+                                    self.store,
+                                    getattr(self.context, "last_input_tokens", None),
+                                )
+                            output_cap = reservation.outputs
                             self.store.start_model(run_id, request.model_turn_id, reservation)
                         try:
                             active_model = request.model_turn_id
                             message, usage, reason = await collect_turn(
-                                self.model, request, self.sink
+                                self.model, request, self.sink, max_output_tokens=output_cap
                             )
                         except HarnessError as exc:
+                            correction = None
+                            if isinstance(exc, InvalidToolJSON) or (
+                                exc.error.code in MODEL_REPAIR_HINTS
+                                and (
+                                    exc.error.retryable
+                                    or exc.error.code == "PROVIDER_STREAM_INTERRUPTED"
+                                )
+                            ):
+                                model_failures += 1
+                                if model_failures < run.budget.max_repeated_failures:
+                                    if isinstance(exc, InvalidToolJSON):
+                                        correction = exc.feedback(request)
+                                    else:
+                                        hint = MODEL_REPAIR_HINTS[exc.error.code]
+                                        correction = Message(
+                                            run_id=run_id,
+                                            role="user",
+                                            model_turn_id=request.model_turn_id,
+                                            content=f"运行反馈（{exc.error.code}）：{hint}\n"
+                                            "上一轮的工具调用均未执行。保留更早已完成的工作。",
+                                        )
                             self.store.record_model_failure(
-                                run_id, request.model_turn_id, exc.error.code, exc.usage
+                                run_id,
+                                request.model_turn_id,
+                                exc.error.code,
+                                exc.usage,
+                                correction=correction,
                             )
                             active_model = None
+                            if correction is not None:
+                                if exc.error.layer == "model":
+                                    await asyncio.sleep(min(2 ** (model_failures - 1), 8))
+                                continue
                             raise
                         active_model = None
+                        model_failures = 0
                         self.store.record_turn(message, usage)
                         pending = list(message.tool_calls)
                         self.store.check_model_budget(run_id)

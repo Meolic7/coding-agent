@@ -4,10 +4,18 @@ import hashlib
 import json
 from datetime import UTC, date, datetime
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 
 def new_id(prefix: str) -> str:
@@ -113,9 +121,16 @@ class ModelBudgetProfile(Contract):
     endpoint_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     configuration_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     context_window_tokens: int = Field(ge=128, le=2000000)
-    max_output_tokens: int = Field(ge=1, le=65536)
+    max_input_tokens: int | None = Field(
+        default=None, ge=128, le=2000000, exclude_if=lambda v: v is None
+    )
+    max_output_tokens: int = Field(ge=1, le=384000)
     output_token_field: Literal["max_tokens", "max_completion_tokens"]
     price: ModelPrice | None = None
+
+    @property
+    def input_reservation(self) -> int:
+        return self.max_input_tokens or self.context_window_tokens
 
     @property
     def identity_hash(self) -> str:
@@ -125,6 +140,11 @@ class ModelBudgetProfile(Contract):
     def bound_price(self) -> ModelBudgetProfile:
         if self.price is not None and self.price.model != self.model:
             raise ValueError("Price model mismatch")
+        if (
+            self.max_input_tokens
+            and self.max_input_tokens + self.max_output_tokens > self.context_window_tokens
+        ):
+            raise ValueError("Combined token limits exceed the model window")
         if self.max_output_tokens >= self.context_window_tokens:
             raise ValueError("Invalid model capacity")
         return self
@@ -133,10 +153,31 @@ class ModelBudgetProfile(Contract):
 class ModelReservation(Contract):
     profile: ModelBudgetProfile
     prompt_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    estimated_input: int | None = Field(default=None, ge=1, exclude_if=lambda x: x is None)
+    output_limit: int | None = Field(default=None, ge=1, exclude_if=lambda x: x is None)
+
+    @model_validator(mode="after")
+    def validate_bounds(self) -> ModelReservation:
+        if (self.estimated_input is None) != (self.output_limit is None):
+            raise ValueError("Incomplete per-request token reservation")
+        if (
+            self.inputs > self.profile.input_reservation
+            or self.outputs > self.profile.max_output_tokens
+        ):
+            raise ValueError("Reservation exceeds configured limits")
+        return self
+
+    @property
+    def inputs(self) -> int:
+        return self.estimated_input or self.profile.input_reservation
+
+    @property
+    def outputs(self) -> int:
+        return self.output_limit or self.profile.max_output_tokens
 
     @property
     def tokens(self) -> int:
-        return self.profile.context_window_tokens + self.profile.max_output_tokens
+        return self.inputs + self.outputs
 
 
 class ModelRequestRecord(Contract):
@@ -152,12 +193,15 @@ class ModelRequestRecord(Contract):
 
 class Session(Contract):
     session_id: str
+    deleted_at: datetime | None = Field(default=None, exclude_if=lambda value: value is None)
     project_id: str
     created_at: datetime = Field(default_factory=utc_now)
     schema_version: int = 1
 
 
 class Run(Contract):
+    parent_run_id: str | None = Field(default=None, pattern=r"^run_[0-9a-f]{32}$")
+    inherit_session_history: bool = Field(default=False, exclude_if=lambda value: not value)
     run_id: str
     session_id: str
     task_text: str
@@ -207,9 +251,17 @@ class Message(Contract):
     model_turn_id: str | None = None
     role: Literal["user", "assistant", "tool"]
     content: str = ""
+    reasoning_content: str | None = None
     tool_calls: list[ToolCall] = Field(default_factory=list)
     tool_result: ToolResult | None = None
     created_at: datetime = Field(default_factory=utc_now)
+
+    @model_serializer(mode="wrap")
+    def serialize_message(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.reasoning_content is None:
+            data.pop("reasoning_content", None)
+        return data
 
 
 class ProposedAction(Contract):
@@ -356,6 +408,7 @@ class ToolDefinition(Contract):
 
 
 class ModelRequest(Contract):
+    output_limit: int | None = Field(default=None, ge=1, exclude_if=lambda x: x is None)
     run_id: str
     model_turn_id: str
     messages: list[Message]
@@ -365,6 +418,11 @@ class ModelRequest(Contract):
 
 class TextDelta(Contract):
     kind: Literal["text_delta"] = "text_delta"
+    text: str
+
+
+class ReasoningDelta(Contract):
+    kind: Literal["reasoning_delta"] = "reasoning_delta"
     text: str
 
 
@@ -390,7 +448,9 @@ class ModelError(Contract):
     error: ErrorInfo
 
 
-type ModelEvent = TextDelta | ToolCallDelta | TurnCompleted | UsageEvent | ModelError
+type ModelEvent = (
+    TextDelta | ReasoningDelta | ToolCallDelta | TurnCompleted | UsageEvent | ModelError
+)
 
 
 class ExecutionRequest(Contract):

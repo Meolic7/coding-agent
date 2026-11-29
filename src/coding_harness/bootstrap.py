@@ -36,7 +36,7 @@ from coding_harness.core.recovery import RecoveryCoordinator
 from coding_harness.evaluation.files import write_new_control_file
 from coding_harness.models.budget import ModelBudgetPlanner
 from coding_harness.models.configuration import invalid, resolve_model
-from coding_harness.models.openai_compatible import SYSTEM_PROMPT, OpenAICompatibleModel
+from coding_harness.models.openai_compatible import OpenAICompatibleModel, system_prompt
 from coding_harness.models.scripted import ScriptedModel
 from coding_harness.models.scripts import ScriptDefinition
 from coding_harness.policy.workspace import WorkspacePolicy
@@ -224,6 +224,7 @@ def _initialize_agent(
     project: Path,
     report: DockerReport,
     trial: TrialReference | None,
+    parent: Run | None = None,
 ) -> Run:
     if trial is not None and config.memory is not None:
         raise RegistryRejected("EVALUATION_MEMORY_DISABLED")
@@ -248,6 +249,7 @@ def _initialize_agent(
         project_id,
         "docker",
         policy_revision=config.policy_revision,
+        parent=parent,
     )
 
 
@@ -463,8 +465,19 @@ def build_live_run(
     client: DockerTransport | None = None,
     trial: TrialReference | None = None,
     on_created: Callable[[str], None] | None = None,
+    continue_from: str | None = None,
 ) -> tuple[Application, Run, DockerWorkspace]:
     validate_run_preflight(config, report)
+    parent = store.read_run(continue_from) if continue_from else None
+    if parent:
+        if (
+            trial
+            or parent.purpose != "agent"
+            or parent.status not in {"COMPLETED", "FAILED", "BUDGET_EXCEEDED", "CANCELLED"}
+        ):
+            raise ValueError("SESSION_PARENT_UNAVAILABLE")
+        if not any(e.kind == "workspace.exported" for e in store.events(parent.run_id)):
+            raise ValueError("SESSION_PARENT_HAS_NO_EXPORT")
     planner = setup.planner
     if config.model != planner.settings.config or config.pricing != planner.profile.price:
         raise ValueError("Live model setup configuration mismatch")
@@ -477,6 +490,7 @@ def build_live_run(
         project,
         report,
         trial,
+        parent,
     )
     if on_created is not None:
         on_created(run.run_id)
@@ -744,10 +758,20 @@ def _build_context(
         store,
         config.context,
         gateway.definitions(),
-        SYSTEM_PROMPT,
+        system_prompt(config.model),
         context_window_tokens=context_window_tokens,
         max_output_tokens=max_output_tokens,
-        augmenter=ProjectMemoryContext(store, state_dir, config.memory)
+        max_input_tokens=config.model.max_input_tokens if config.model else None,
+        augmenter=ProjectMemoryContext(
+            store,
+            state_dir,
+            config.memory,
+            estimate_source=(
+                "token_heuristic"
+                if config.context.estimate_mode == "provider_usage"
+                else "utf8_json_bytes_estimated"
+            ),
+        )
         if config.memory is not None and state_dir is not None
         else None,
         summarizer=summarizer,

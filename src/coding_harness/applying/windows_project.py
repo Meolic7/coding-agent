@@ -32,6 +32,7 @@ class WindowsObservation:
     version: WindowsVersion | None = None
     digest: str | None = None
     size: int = 0
+    missing_directory: tuple[str, str] | None = None
 
 
 def windows_version_observation(
@@ -153,6 +154,16 @@ class WindowsProjectReader:
                     if entry is None:
                         if not directory:
                             observation = WindowsObservation(parent, version, name)
+                        else:
+                            observation = WindowsObservation(
+                                None,
+                                None,
+                                parts[-1],
+                                missing_directory=(
+                                    "/".join(parts[: index + 1]),
+                                    windows_identity(version),
+                                ),
+                            )
                         break
                     if entry.unsafe or entry.directory != directory:
                         raise ApplyReviewRejected("APPLY_REVIEW_TARGET_TYPE_INVALID")

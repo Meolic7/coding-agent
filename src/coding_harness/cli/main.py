@@ -54,7 +54,7 @@ from coding_harness.bootstrap import (
     prepare_live_model,
     validate_run_preflight,
 )
-from coding_harness.config import Config, load_config
+from coding_harness.config import Config, ContextConfig, load_config
 from coding_harness.contracts.apply_recovery import ApplyRecoveryChoice
 from coding_harness.contracts.checkpoint import (
     CheckpointRejected,
@@ -2838,13 +2838,82 @@ def run(
     registered_plan: Annotated[str | None, typer.Option(help="Registered plan ID.")] = None,
     trial_id: Annotated[str | None, typer.Option(help="Registered trial slot ID.")] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
+    continue_from: Annotated[
+        str | None, typer.Option(help="Continue a previous live conversation turn.")
+    ] = None,
+    announce_run: Annotated[
+        bool, typer.Option(help="Print a JSON run ID before execution.")
+    ] = False,
     stream_events: Annotated[
         bool, typer.Option(envvar="HARNESS_DESKTOP_STREAM", help="Emit live progress with --json.")
     ] = False,
+    max_total_tokens: Annotated[int | None, typer.Option(min=1, max=10**12)] = None,
+    max_model_turns: Annotated[int | None, typer.Option(min=1, max=1000)] = None,
+    max_tool_calls: Annotated[int | None, typer.Option(min=1, max=10000)] = None,
+    deepseek_effort: Annotated[Literal["off", "low", "high", "max"] | None, typer.Option()] = None,
+    model_input_limit: Annotated[int | None, typer.Option(min=128, max=2000000)] = None,
+    model_output_limit: Annotated[int | None, typer.Option(min=1, max=384000)] = None,
+    context_strategy: Annotated[
+        Literal["none", "recent_only", "evidence_summary", "structured_summary"] | None,
+        typer.Option(),
+    ] = None,
 ) -> None:
     """Run the explicitly configured model or JSON script in Docker and export a frozen diff."""
+    if continue_from and (script or registered_plan or trial_id):
+        raise typer.BadParameter("--continue-from requires a live project run")
     settings = options(ctx)
     config = settings.config()
+    if any(value is not None for value in (deepseek_effort, model_input_limit, model_output_limit)):
+        if config.model is None or (
+            deepseek_effort is not None and config.model.deepseek_thinking is None
+        ):
+            output(
+                {"status": "INVALID_INPUT", "error_code": "MODEL_PROFILE_REQUIRED"}, as_json=as_json
+            )
+            raise typer.Exit(2)
+        profile = config.model.model_dump()
+        if deepseek_effort is not None:
+            profile["deepseek_thinking"] = "disabled" if deepseek_effort == "off" else "enabled"
+            profile["reasoning_effort"] = None if deepseek_effort == "off" else deepseek_effort
+        if model_input_limit is not None:
+            key = (
+                "max_input_tokens"
+                if config.model.max_input_tokens is not None
+                else "context_window_tokens"
+            )
+            profile[key] = model_input_limit
+        if model_output_limit is not None:
+            profile["max_output_tokens"] = model_output_limit
+        try:
+            config = config.model_copy(update={"model": type(config.model).model_validate(profile)})
+        except ValueError:
+            output(
+                {"status": "INVALID_INPUT", "error_code": "MODEL_LIMITS_INVALID"}, as_json=as_json
+            )
+            raise typer.Exit(2) from None
+    if context_strategy is not None:
+        if config.model is None and config.context is None:
+            raise typer.BadParameter("A context input limit or model profile is required")
+        values = (
+            config.context.model_dump()
+            if config.context
+            else {"max_input_tokens": config.model.context_window_tokens}
+        )
+        values["strategy"] = context_strategy
+        if context_strategy in {"none", "recent_only"}:
+            values["summary_max_input_tokens"] = None
+        config = config.model_copy(update={"context": ContextConfig.model_validate(values)})
+    run_limits = {
+        key: value
+        for key, value in {
+            "max_total_tokens": max_total_tokens,
+            "max_model_turns": max_model_turns,
+            "max_tool_calls": max_tool_calls,
+        }.items()
+        if value is not None
+    }
+    if run_limits:
+        config = config.model_copy(update={"run": config.run.model_copy(update=run_limits)})
     if image is not None:
         config = config.model_copy(
             update={"sandbox": config.sandbox.model_copy(update={"image": image})}
@@ -2943,6 +3012,7 @@ def run(
                 store,
                 report,
                 trial=reference,
+                continue_from=continue_from,
             )
         current_run_id = created.run_id
         if as_json and stream_events:
@@ -2951,6 +3021,8 @@ def run(
             application.loop.model = ProgressModel(
                 application.loop.model, lambda event: typer.echo(json.dumps(event))
             )
+        if announce_run:
+            typer.echo(json.dumps({"event": "run.created", "run_id": created.run_id}))
         summary = asyncio.run(execute_cli_run(application, created.run_id))
         artifacts = {}
         if any(event.kind == "workspace.exported" for event in store.events(created.run_id)):

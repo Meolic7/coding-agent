@@ -1,0 +1,31 @@
+"""Build the desktop from the shipped profile and assets in a fresh Windows checkout."""
+
+import importlib
+import sys
+from pathlib import Path
+
+import pytest
+
+from coding_harness.config import load_config
+
+
+@pytest.mark.contract
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher")
+def test_desktop_distribution(tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parents[2]
+    for name in ("启动 Coding Agent.cmd", "deepseek.ps1", "harness.cmd", "scripts/windows_env.cmd"):
+        assert (root / name).is_file(), name
+    scripts = root / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    desktop = importlib.import_module("deepseek_desktop")
+    monkeypatch.setattr(desktop, "STATE", tmp_path)
+    profile = load_config(root / "model.deepseek.toml", tmp_path / "unused.toml")
+    app = desktop.DesktopController()
+    try:
+        state = app.state()
+        assert not state["sessions"] and not state["busy"]
+        assert state["settings"]["total"] == profile.run.max_total_tokens
+        assert app.study_notebook(None, None)
+        assert importlib.import_module("desktop_webview").APP_URL.endswith("/index.html")
+    finally:
+        app.close()

@@ -16,6 +16,7 @@ from coding_harness.config import Config
 from coding_harness.contracts.types import StopReason, TextDelta, TurnCompleted, content_hash
 from coding_harness.models.scripts import ScriptDefinition
 from coding_harness.runtime import host_paths
+from coding_harness.runtime.desktop_trace import read_trace
 from coding_harness.runtime.windows_files import WindowsReparsePoint
 
 pytestmark = [
@@ -96,6 +97,40 @@ def test_cli_run_uses_docker_bootstrap_and_freezes_diff_without_touching_source(
     assert [item["path"] for item in changes["changes"]] == ["code.py"]
     assert (state / output["run"]["run_id"] / "run-script.json").is_file()
     assert result.stderr == ""
+
+
+def test_desktop_run_announcement_budget_and_trace(tmp_path, monkeypatch):
+    project, script, _ = scenario(tmp_path)
+    ready(monkeypatch)
+    state = tmp_path / "desktop"
+    result = CliRunner().invoke(
+        app,
+        [
+            "--state-dir",
+            str(state),
+            "run",
+            "--project",
+            str(project),
+            "--task",
+            "repair",
+            "--script",
+            str(script),
+            "--json",
+            "--announce-run",
+            "--max-total-tokens",
+            "131072",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    notice, summary = map(json.loads, result.stdout.splitlines())
+    rid = summary["run"]["run_id"]
+    assert notice == {"event": "run.created", "run_id": rid}
+    trace = read_trace(state, rid)
+    assert trace.exported and trace.run.budget.max_total_tokens == 131072
+    tools = [step for step in trace.steps if step.parent]
+    assert [tool.title for tool in tools] == ["read_file", "edit_file", "run_command"]
+    assert all("调用参数" in tool.detail and "工具结果" in tool.detail for tool in tools)
+    assert read_trace(state, rid, trace.seq) is None
 
 
 @pytest.mark.parametrize("invalid", ["missing", "overlap", "unknown_field"])

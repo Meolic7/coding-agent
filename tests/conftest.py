@@ -12,6 +12,15 @@ from coding_harness.testing import InMemoryRunner
 from coding_harness.tools.executor import Gateway
 
 
+@pytest.fixture(autouse=True)
+def isolated_cli_config(request, tmp_path_factory, monkeypatch):
+    # CLI fixtures have their own daemon identity. Never load a developer's live model profile.
+    if request.node.get_closest_marker("docker") or request.node.get_closest_marker("live_llm"):
+        return
+    directory = tmp_path_factory.getbasetemp() / "empty-user-config"
+    monkeypatch.setattr("coding_harness.cli.main.user_config_path", lambda _: directory)
+
+
 @pytest.fixture
 def store(tmp_path):
     instance = SQLiteStore(tmp_path / "control" / "state.sqlite3")

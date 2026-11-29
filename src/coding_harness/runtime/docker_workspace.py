@@ -145,7 +145,18 @@ class DockerWorkspace:
     ) -> None:
         self.cancel_checkpoint()
         with self._prep_stage("打包待导入工作区"):
-            await run_job("volume-archive", self.root / "snapshot", self.root / "import.tar")
+            parent = self.store.read_run(self.runner.run_id).parent_run_id
+            if parent:
+                from coding_harness.runtime.frozen_export import write_conversation_import
+
+                await asyncio.to_thread(
+                    write_conversation_import,
+                    self.root,
+                    self.root.parent / parent,
+                    self.root / "import.tar",
+                )
+            else:
+                await run_job("volume-archive", self.root / "snapshot", self.root / "import.tar")
         self.cancel_checkpoint()
         await self._provision_volume(request.attempt_id)
         self.volume_created = True

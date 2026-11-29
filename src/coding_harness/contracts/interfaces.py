@@ -118,7 +118,13 @@ class StateStore(Protocol):
     def messages(self, run_id: str) -> list[Message]: ...
     def record_turn(self, message: Message, usage: Usage) -> None: ...
     def record_model_failure(
-        self, run_id: str, turn_id: str, error_code: str, usage: Usage | None = None
+        self,
+        run_id: str,
+        turn_id: str,
+        error_code: str,
+        usage: Usage | None = None,
+        *,
+        correction: Message | None = None,
     ) -> None: ...
     def start_model(
         self, run_id: str, turn_id: str, reservation: ModelReservation | None = None

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from coding_harness.contracts.compaction import StructuredCompactionRecord
 from coding_harness.contracts.errors import (
+    REPAIRABLE_MODEL_CODES,
     ApprovalRejected,
     CancellationRequested,
     ExecutionUncertain,
@@ -281,6 +282,8 @@ class SQLiteStore:
 
     def create_run(self, run: Run) -> None:
         with self.transaction():
+            if self.read_session(run.session_id).deleted_at is not None:
+                raise ValueError("会话已删除，请新建对话。")
             self.db.execute(
                 "INSERT INTO runs VALUES(?, ?, ?)",
                 (
@@ -290,6 +293,22 @@ class SQLiteStore:
                 ),
             )
             self._event(run.run_id, "run.created", {"execution_mode": run.execution_mode})
+
+    def delete_session(self, session_id: str) -> None:
+        with self.transaction():
+            session = self.read_session(session_id)
+            active = self.db.execute(
+                "SELECT 1 FROM runs WHERE session_id=? AND json_extract(data,'$.status') "
+                "IN ('CREATED','RUNNING','WAITING_APPROVAL') LIMIT 1",
+                (session_id,),
+            ).fetchone()
+            if active:
+                raise ValueError("会话还有进行中或等待审批的任务，请结束后再删除。")
+            session = session.model_copy(update={"deleted_at": utc_now()})
+            self.db.execute(
+                "UPDATE sessions SET data=? WHERE session_id=?",
+                (session.model_dump_json(), session_id),
+            )
 
     def read_run(self, run_id: str) -> Run:
         row = self.db.execute("SELECT data FROM runs WHERE run_id=?", (run_id,)).fetchone()
@@ -561,7 +580,13 @@ class SQLiteStore:
             )
 
     def record_model_failure(
-        self, run_id: str, turn_id: str, error_code: str, usage: Usage | None = None
+        self,
+        run_id: str,
+        turn_id: str,
+        error_code: str,
+        usage: Usage | None = None,
+        *,
+        correction: Message | None = None,
     ) -> None:
         with self.transaction():
             run = self.read_run(run_id)
@@ -574,12 +599,22 @@ class SQLiteStore:
             )
 
             self._save_run(run.model_copy(update={"model_turns": run.model_turns + 1}))
+            if correction is not None:
+                if (
+                    correction.role != "user"
+                    or correction.model_turn_id != turn_id
+                    or correction.run_id != run_id
+                    or error_code not in REPAIRABLE_MODEL_CODES
+                ):
+                    raise ValueError("Invalid tool JSON correction binding")
+                self._message(correction)
             self._event(
                 run_id,
                 "model.failed",
                 {
                     "model_turn_id": turn_id,
                     "error_code": error_code,
+                    **({"correction_id": correction.message_id} if correction else {}),
                     "usage": usage.model_dump(),
                 },
             )
@@ -661,9 +696,7 @@ class SQLiteStore:
                     raise ValueError("Model price expired or not yet valid")
                 if run.budget.max_cost_usd is not None and price is None:
                     raise ValueError("Money budget requires model prices")
-                cost = maximum_cost(
-                    profile, profile.context_window_tokens, profile.max_output_tokens
-                )
+                cost = maximum_cost(profile, reservation.inputs, reservation.outputs)
                 record = ModelRequestRecord(
                     run_id=run_id,
                     model_turn_id=turn_id,
@@ -674,7 +707,7 @@ class SQLiteStore:
                 self._check_model_budget(
                     run,
                     [*self.model_requests(run_id), record],
-                    profile if reserve_follow_up else None,
+                    profile if reserve_follow_up and reservation.estimated_input is None else None,
                 )
                 self.db.execute(
                     "INSERT INTO model_requests VALUES(?, ?, ?)",
@@ -712,12 +745,14 @@ class SQLiteStore:
         tokens = sum(r.accounted_tokens for r in records)
         if next_profile is not None:
             profiles.append(next_profile)
-            tokens += next_profile.context_window_tokens + next_profile.max_output_tokens
-            costs.append(
-                maximum_cost(
-                    next_profile, next_profile.context_window_tokens, next_profile.max_output_tokens
-                )
+            # Recovery has no built request yet. The actual reservation is checked at dispatch.
+            inputs, outputs = (
+                (1, 1)
+                if next_profile.max_input_tokens is not None
+                else (next_profile.input_reservation, next_profile.max_output_tokens)
             )
+            tokens += inputs + outputs
+            costs.append(maximum_cost(next_profile, inputs, outputs))
         if any(profile.identity_hash != run.model_config_hash for profile in profiles):
             raise ValueError("Model ledger configuration mismatch")
         code = None

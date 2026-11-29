@@ -4,8 +4,9 @@ import json
 import re
 from dataclasses import dataclass
 
+from coding_harness.context.history import session_prefix
 from coding_harness.contracts.compaction import StructuredCompactionRecord
-from coding_harness.contracts.errors import ExecutionUncertain, HarnessError
+from coding_harness.contracts.errors import REPAIRABLE_MODEL_CODES, ExecutionUncertain, HarnessError
 from coding_harness.contracts.history import history_hash, partition_history
 from coding_harness.contracts.recovery import attempts_hash, observation_hash
 from coding_harness.contracts.tool_failures import ToolFailureStreak
@@ -346,9 +347,30 @@ class RecoveredRuns:
             requests = self.store.model_requests(run_id)
             message_turns = {message.message_id: message.model_turn_id for message in assistants}
             settled_turns: list[str | None] = []
+            corrections = {
+                m.model_turn_id: m.message_id
+                for m in messages
+                if m.role == "user" and m.model_turn_id is not None
+            }
+            rejected_turns: dict[str, str] = {}
             summaries: dict[str, StructuredCompactionRecord] = {}
             previous_summary: str | None = None
+            context_messages = session_prefix(self.store, run) + messages
             for event in events:
+                if event.kind == "model.failed":
+                    tid = event.payload.get("model_turn_id")
+                    code = event.payload.get("error_code")
+                    if (
+                        not isinstance(tid, str)
+                        or tid not in corrections
+                        or tid in rejected_turns
+                        or not isinstance(code, str)
+                        or code not in REPAIRABLE_MODEL_CODES
+                        or corrections[tid] != event.payload.get("correction_id")
+                    ):
+                        raise RecoveredRunRejected("RECOVERY_MODEL_HISTORY_UNSETTLED")
+                    rejected_turns[tid] = code
+                    settled_turns.append(tid)
                 if event.kind == "model.completed":
                     message_id = event.payload.get("message_id")
                     settled_turns.append(
@@ -357,7 +379,7 @@ class RecoveredRuns:
                 if event.kind != "context.compacted" or "model_turn_id" not in event.payload:
                     continue
                 summary = StructuredCompactionRecord.model_validate(event.payload.get("record"))
-                source = messages[: summary.source_messages]
+                source = context_messages[: summary.source_messages]
                 if (
                     summary.run_id != run_id
                     or summary.model_turn_id != event.payload["model_turn_id"]
@@ -372,14 +394,15 @@ class RecoveredRuns:
                 summaries[summary.model_turn_id] = summary
                 settled_turns.append(summary.model_turn_id)
             if (
-                not assistants
-                or len(assistants) + len(summaries) != run.model_turns
+                (not assistants and not rejected_turns)
+                or rejected_turns.keys() != corrections.keys()
+                or len(assistants) + len(summaries) + len(rejected_turns) != run.model_turns
                 or len(usages) != run.model_turns
                 or started != settled_turns
                 or completed != [(m.message_id, len(m.tool_calls)) for m in assistants]
             ):
                 raise RecoveredRunRejected("RECOVERY_MODEL_HISTORY_UNSETTLED")
-            final = assistants[-1] if not assistants[-1].tool_calls else None
+            final = assistants[-1] if assistants and not assistants[-1].tool_calls else None
             if final is not None and (
                 messages[-1] != final or pending or not final.content.strip()
             ):
@@ -400,8 +423,12 @@ class RecoveredRuns:
             elif len(requests) != run.model_turns or any(
                 request.run_id != run_id
                 or request.model_turn_id != turn_id
-                or request.status != "SETTLED"
-                or request.error_code is not None
+                or (request.status, request.error_code)
+                != (
+                    ("FAILED", rejected_turns[turn_id])
+                    if turn_id in rejected_turns
+                    else ("SETTLED", None)
+                )
                 or request.reservation.profile != self.model_profile
                 or request.usage != usage
                 or (

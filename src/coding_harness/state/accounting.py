@@ -62,21 +62,22 @@ def settle(
         if usage.input_tokens is not None and usage.output_tokens is not None
         else None
     )
+    metered = usage.source == "provider" and (completed or error_code == "MODEL_STOP_LENGTH")
     accounted_tokens = (
         known_tokens
-        if completed and usage.source == "provider" and known_tokens is not None
+        if metered and known_tokens is not None
         else max(record.reservation.tokens, (usage.input_tokens or 0) + (usage.output_tokens or 0))
     )
     with localcontext() as context:
         context.prec = 60
         accounted_cost: str | None
-        if completed and usage.source == "provider" and reported.cost_usd is not None:
+        if metered and reported.cost_usd is not None:
             accounted_cost = reported.cost_usd
         else:
             worst = maximum_cost(
                 profile,
-                max(profile.context_window_tokens, usage.input_tokens or 0),
-                max(profile.max_output_tokens, usage.output_tokens or 0),
+                max(record.reservation.inputs, usage.input_tokens or 0),
+                max(record.reservation.outputs, usage.output_tokens or 0),
             )
             accounted_cost = (
                 money(

@@ -1,2 +1,3 @@
 evals/local10/** text eol=lf
+*.cmd text eol=crlf
 evals/fixtures/f01/agent_visible/calculator.py text eol=lf

@@ -1,5 +1,57 @@
 # Windows PowerShell 验收
 
+## 运行第一个真实任务
+
+在仓库根目录打开 PowerShell。安装并启动 Docker Desktop，选择 WSL 2 后端和 Linux 容器。
+可以用 `winget install --id Docker.DockerDesktop --exact` 安装桌面端。
+等 `docker info --format '{{.OSType}}'` 输出 `linux` 后，使用仓库记录的基础镜像和依赖构建执行镜像：
+
+```powershell
+.\harness.cmd --help
+uv build --wheel
+if ($LASTEXITCODE -ne 0) { throw '构建 wheel 失败' }
+$base = (Get-Content .\docker\base-image.json -Raw | ConvertFrom-Json).reference
+$build = .\.venv\Scripts\python.exe .\scripts\build_image.py --base-image $base
+if ($LASTEXITCODE -ne 0) { throw '构建执行镜像失败' }
+$image = ($build | ConvertFrom-Json).image_id
+```
+
+运行自带的计算器修复脚本。它在容器内修改文件、执行 pytest 并导出补丁。PowerShell 中用同一个
+`$image` 传入刚构建的镜像，用返回的运行编号查看变更：
+
+```powershell
+$result = .\harness.cmd run --project .\evals\fixtures\f01\agent_visible --task "Fix calculator.add and run the public tests" --script .\examples\f01-script.json --image $image --json
+if ($LASTEXITCODE -ne 0) { $result; throw '任务未完成' }
+$runId = ($result | ConvertFrom-Json).run.run_id
+.\harness.cmd diff $runId
+```
+
+查看自己的项目时，将 `--project` 指向该项目。使用实时模型时，按[模型配置说明](MODELS.md)
+设置模型、接口地址、密钥和预算，在 `run` 前提供 `--config`，并省略计算器示例的 `--script`。
+
+## 用 DeepSeek 运行自然语言任务
+
+在仓库根目录打开 PowerShell。首次运行以下命令，在本机窗口填写 API Key：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\deepseek.ps1 -SetKey
+```
+
+密钥由 Windows DPAPI 为当前用户加密，保存在
+`%LOCALAPPDATA%\coding-harness\coding-harness\deepseek-key.dpapi`。再次执行同一命令可更新密钥。
+已有 `DEEPSEEK_API_KEY` 会话环境变量时，运行入口优先使用该变量。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\deepseek.ps1 -Project .\evals\fixtures\f01\agent_visible -Task "修复计算器加法，运行现有测试并汇报结果。"
+```
+
+把 `-Project` 换成自己的项目路径，`-Task` 换成要完成的任务。DeepSeek Flash 通过官方 API
+处理任务描述和工具返回的项目内容，按实际用量计费。入口沿用当前用户配置中已通过预检的
+Docker 镜像，模型与工具调用上限取自配置文件。加上 `-Json` 可获得结构化结果；使用输出中的
+`run_id` 执行 `.\harness.cmd diff RUN_ID` 可审查补丁。[模型参数与预算](../model.deepseek.toml)
+
+## PowerShell 验收记录
+
 2026-11-18 在 Windows 11 build 26300、Python 3.12.16、PowerShell 7.6.9 上，
 `Offline` 的 help、doctor、demo、status、trace 五步均返回 0。该次本机离线回归为
 785 passed、878 skipped、33 deselected（含终端中断回归）。local10 十题静态检查通过。随后在 Docker Desktop

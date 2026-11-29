@@ -167,6 +167,54 @@ def read_frozen_export(
         return snapshot, changes, [files[path] for path in sorted(files)]
 
 
+def write_conversation_import(root: Path, parent: Path, destination: Path) -> None:
+    from coding_harness.contracts.errors import HarnessError
+    from coding_harness.contracts.types import ErrorInfo
+    from coding_harness.runtime.workspaces import WorkspaceError, _write_import, load_snapshot
+
+    baseline = load_snapshot(root / "snapshot")
+    previous, changes, final = read_frozen_export(parent, require_default_exclusions=False)
+    if previous.source_root_ref != baseline.source_root_ref:
+        raise WorkspaceError("SESSION_PROJECT_MISMATCH")
+    old = {entry.path: entry for entry in previous.files}
+    result = {entry.path: entry for entry in final}
+    files = {entry.path: entry for entry in baseline.files}
+    inherited = set()
+    for change in changes.changes:
+        path = change.path
+        current, desired = files.get(path), result.get(path)
+        if current == desired:
+            continue
+        if current != old.get(path) or any(
+            path == e.path or path.startswith(e.path + "/") for e in baseline.exclusions
+        ):
+            raise HarnessError(
+                ErrorInfo(
+                    code="SESSION_FILE_CONFLICT",
+                    layer="environment",
+                    message=f"无法继承补丁：原项目中的 {path} 已变化或无法安全读取。",
+                )
+            )
+        if desired is None:
+            files.pop(path)
+        else:
+            files[path] = desired
+            inherited.add(path)
+    limits = WorkspaceLimits()
+    with (
+        EvaluationDirectory(root / "snapshot/blobs") as original,
+        EvaluationDirectory(parent / "changes/blobs") as updated,
+        destination.open("xb") as stream,
+    ):
+        _write_import(
+            [files[p] for p in sorted(files)],
+            stream,
+            limits,
+            True,
+            lambda item: _blob(updated if item.path in inherited else original, item, limits),
+        )
+
+
 def _verify_patch(
     root: Path, snapshot: WorkspaceSnapshot, changes: ChangeSet, patch: bytes
 ) -> None:

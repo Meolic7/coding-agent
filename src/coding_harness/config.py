@@ -26,24 +26,43 @@ class OpenAIModelConfig(Contract):
     )
     model_env: str = Field(default="HARNESS_MODEL_ID", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
     context_window_tokens: int = Field(ge=128, le=2000000)
-    max_output_tokens: int = Field(ge=1, le=65536)
+    max_input_tokens: int | None = Field(
+        default=None, ge=128, le=2000000, exclude_if=lambda v: v is None
+    )
+    max_output_tokens: int = Field(ge=1, le=384000)
     output_token_field: Literal["max_tokens", "max_completion_tokens"]
     supports_tools: Literal[True]
     stream_usage: bool = True
-    deepseek_thinking: Literal["disabled"] | None = None
+    deepseek_thinking: Literal["disabled", "enabled"] | None = None
+    reasoning_effort: Literal["low", "high", "max"] | None = None
+    system_prompt_version: Literal[1, 2, 3, 4, 5] = 1
     temperature: float | None = Field(default=None, ge=0, le=2, allow_inf_nan=False)
     request_timeout_seconds: int = Field(default=60, ge=1, le=300)
+    max_stream_mib: int = Field(default=2, ge=1, le=256)
 
     @model_serializer(mode="wrap")
     def serialize_profile(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         profile: dict[str, Any] = handler(self)
+        if self.system_prompt_version == 1:
+            profile.pop("system_prompt_version", None)
+        if self.reasoning_effort is None:
+            profile.pop("reasoning_effort", None)
         if self.deepseek_thinking is None:
             # Preserve saved configuration hashes for profiles predating this option.
             profile.pop("deepseek_thinking", None)
+        if self.max_stream_mib == 2:
+            profile.pop("max_stream_mib", None)
         return profile
 
     @model_validator(mode="after")
     def explicit_limits(self) -> "OpenAIModelConfig":
+        if self.reasoning_effort is not None and self.deepseek_thinking != "enabled":
+            raise ValueError("Reasoning effort requires DeepSeek thinking mode")
+        if (
+            self.max_input_tokens
+            and self.max_input_tokens + self.max_output_tokens > self.context_window_tokens
+        ):
+            raise ValueError("Combined token limits exceed the model window")
         if self.max_output_tokens >= self.context_window_tokens:
             raise ValueError("Output limit must leave room for input")
         references = [self.base_url_env, self.model_env]
@@ -55,6 +74,9 @@ class OpenAIModelConfig(Contract):
 
 
 class ContextConfig(Contract):
+    estimate_mode: Literal["json_bytes", "provider_usage"] = Field(
+        default="json_bytes", exclude_if=lambda mode: mode == "json_bytes"
+    )
     strategy: Literal["none", "recent_only", "evidence_summary", "structured_summary"]
     max_input_tokens: int = Field(ge=128, le=2000000)
     keep_recent_rounds: int = Field(default=4, ge=1, le=1000)

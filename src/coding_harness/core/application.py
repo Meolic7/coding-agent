@@ -74,12 +74,20 @@ class Application:
         execution_mode: Literal["simulated", "docker"],
         purpose: Literal["agent", "grader"] = "agent",
         policy_revision: str = "m0-workspace-v1",
+        parent: Run | None = None,
     ) -> Run:
-        session = Session(session_id=new_id("session"), project_id=project_id)
-        store.create_session(session)
+        if parent:
+            session = store.read_session(parent.session_id)
+            if session.project_id != project_id:
+                raise ValueError("SESSION_PROJECT_MISMATCH")
+        else:
+            session = Session(session_id=new_id("session"), project_id=project_id)
+            store.create_session(session)
         run = Run(
             run_id=new_id("run"),
             session_id=session.session_id,
+            parent_run_id=parent.run_id if parent else None,
+            inherit_session_history=parent is not None,
             task_text=task,
             execution_mode=execution_mode,
             purpose=purpose,

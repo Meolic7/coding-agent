@@ -1,5 +1,6 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from threading import Barrier
 
 import pytest
@@ -113,6 +114,44 @@ def test_known_receipt_releases_reservation_then_next_request_is_denied_atomical
     assert store.events(run.run_id) == before
     assert [r.accounted_tokens for r in store.model_requests(run.run_id)] == [12, 12]
     assert store.read_run(run.run_id).model_turns == 2
+
+
+def test_per_turn_reservation_caps_wire_output_and_refunds_metered_truncation(store):
+    settings = planner().settings
+    model = settings.config.model_copy(
+        update={
+            "context_window_tokens": 1000000,
+            "max_input_tokens": 500000,
+            "max_output_tokens": 192000,
+        }
+    )
+    plan = ModelBudgetPlanner(replace(settings, config=model), None)
+    budget = Budget(max_total_tokens=200000)
+    plan.validate_budget(budget)
+    run = active(store, plan, budget)
+    request = ModelRequest(
+        run_id=run.run_id, model_turn_id="turn_1", messages=store.messages(run.run_id), tools=[]
+    )
+    first, reserved = plan.plan_turn(request, store, 1000)
+    assert first.output_limit == 192000
+    assert reserved.tokens == 193000
+    store.start_model(run.run_id, first.model_turn_id, reserved)
+    store.record_model_failure(
+        run.run_id,
+        first.model_turn_id,
+        "MODEL_STOP_LENGTH",
+        Usage(source="provider", input_tokens=1010, output_tokens=100000),
+    )
+    assert store.model_requests(run.run_id)[0].accounted_tokens == 101010
+    next_request = request.model_copy(update={"model_turn_id": "turn_2"})
+    retry, reserved = plan.plan_turn(next_request, store, 10000)
+    assert retry.output_limit == 88990
+    assert plan.prepare(retry).prompt_hash == reserved.prompt_hash
+    store.start_model(run.run_id, retry.model_turn_id, reserved)
+    store.record_model_failure(run.run_id, retry.model_turn_id, "MODEL_STOP_LENGTH")
+    assert store.model_requests(run.run_id)[1].accounted_tokens == 98990
+    with pytest.raises(HarnessError, match="MODEL_TOKEN_BUDGET"):
+        plan.plan_turn(next_request, store, 10000)
 
 
 @pytest.mark.parametrize("failed", [False, True])

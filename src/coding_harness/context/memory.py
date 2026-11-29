@@ -41,8 +41,16 @@ _CONSTRAINT_LABEL = (
 
 
 class ProjectMemoryContext:
-    def __init__(self, store: SQLiteStore, state_dir: Path, config: MemoryConfig) -> None:
+    def __init__(
+        self,
+        store: SQLiteStore,
+        state_dir: Path,
+        config: MemoryConfig,
+        *,
+        estimate_source: str = "utf8_json_bytes_estimated",
+    ) -> None:
         self.store, self.state_dir, self.config = store, state_dir, config
+        self.estimate_source = estimate_source
 
     async def augment(
         self,
@@ -157,7 +165,7 @@ class ProjectMemoryContext:
                 ),
                 "input_estimate": estimate(selected),
                 "input_limit": limit,
-                "estimate_source": "utf8_json_bytes_estimated",
+                "estimate_source": self.estimate_source,
             },
         )
         return selected

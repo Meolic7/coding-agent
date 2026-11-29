@@ -7,7 +7,9 @@ from typing import Protocol
 from coding_harness.config import ContextConfig
 from coding_harness.context.evidence import compact_evidence
 from coding_harness.context.groups import message_groups
+from coding_harness.context.history import session_prefix
 from coding_harness.context.structured import StructuredSummarizer
+from coding_harness.context.tokens import message_tokens, metered_prefix, text_tokens
 from coding_harness.contracts.errors import HarnessError
 from coding_harness.contracts.interfaces import StateStore
 from coding_harness.contracts.types import ErrorInfo, Message, ToolDefinition, content_hash
@@ -33,13 +35,14 @@ class BoundedHistoryContext:
         *,
         context_window_tokens: int | None = None,
         max_output_tokens: int = 0,
+        max_input_tokens: int | None = None,
         augmenter: ContextAugmenter | None = None,
         summarizer: StructuredSummarizer | None = None,
     ) -> None:
         self.store, self.config = store, config
         self.augmenter = augmenter
         self.summarizer = summarizer
-        self.limit = config.max_input_tokens
+        self.limit = min(config.max_input_tokens, max_input_tokens or config.max_input_tokens)
         if context_window_tokens is not None:
             self.limit = min(
                 self.limit,
@@ -64,8 +67,17 @@ class BoundedHistoryContext:
             ensure_ascii=True,
         )
         self.envelope_hash = content_hash(self.envelope)
+        self.envelope_tokens = (
+            text_tokens(
+                trusted_prompt
+                + json.dumps([tool.model_dump(mode="json") for tool in tools], ensure_ascii=False)
+            )
+            + 64
+        )
 
     def estimate(self, messages: list[Message]) -> int:
+        if self.config.estimate_mode == "provider_usage":
+            return self.envelope_tokens + sum(map(message_tokens, messages))
         payload = json.dumps(
             [message.model_dump(mode="json") for message in messages],
             sort_keys=True,
@@ -106,7 +118,9 @@ class BoundedHistoryContext:
 
     async def build(self, run_id: str) -> list[Message]:
         limit = self._turn_limit(run_id)
-        original = self.store.messages(run_id)
+        original = session_prefix(self.store, self.store.read_run(run_id)) + self.store.messages(
+            run_id
+        )
         groups = message_groups(original, run_id)  # Never hide unresolved older calls by pruning.
         source_hash = content_hash(
             json.dumps(
@@ -116,7 +130,32 @@ class BoundedHistoryContext:
             )
         )
         compression = self.config.strategy in {"evidence_summary", "structured_summary"}
-        summarize = compression and self.estimate(original) > limit
+        source_estimate = self.estimate(original)
+        estimate_source = "utf8_json_bytes_estimated"
+        if self.config.estimate_mode == "provider_usage":
+            estimate_source = "token_heuristic"
+            anchor = metered_prefix(self.store, run_id, original, self.envelope_hash)
+            if anchor is not None:
+                boundary, tokens = anchor
+                source_estimate = tokens + sum(map(message_tokens, original[boundary:]))
+                estimate_source = "provider_usage_plus_tail"
+
+        def estimate_view(messages: list[Message]) -> int:
+            return source_estimate if messages == original else self.estimate(messages)
+
+        summarize = compression and source_estimate > limit
+        if summarize:
+            self.store.event(
+                run_id,
+                "context.compression_triggered",
+                {
+                    "strategy": self.config.strategy,
+                    "input_estimate": source_estimate,
+                    "estimate_source": estimate_source,
+                    "input_limit": limit,
+                    "source_messages": len(original),
+                },
+            )
         if self.config.strategy == "none" or compression and not summarize:
             selected = original
         else:
@@ -139,21 +178,28 @@ class BoundedHistoryContext:
                 # Reserve digest space only after the user messages and latest complete group.
                 reserved = min(
                     self.config.summary_max_input_tokens or 2048,
-                    max(0, limit - self.estimate(selected)),
+                    max(0, limit - estimate_view(selected)),
                 )
                 recent_limit -= reserved
             recent_count = 1 if rounds else 0
-            if self.estimate(selected) <= limit:
+            if estimate_view(selected) <= limit:
                 for index in reversed(rounds[:-1]):
-                    if recent_count >= self.config.keep_recent_rounds:
+                    if (not summarize or self.config.estimate_mode != "provider_usage") and (
+                        recent_count >= self.config.keep_recent_rounds
+                    ):
                         break
                     attempt = flatten(keep | {index})
-                    if self.estimate(attempt) > recent_limit:
+                    if estimate_view(attempt) > recent_limit:
                         break
                     keep.add(index)
                     selected = attempt
                     recent_count += 1
-        estimated = self.estimate(selected)
+        estimated = estimate_view(selected)
+        fallback_source = (
+            "token_heuristic"
+            if self.config.estimate_mode == "provider_usage"
+            else "utf8_json_bytes_estimated"
+        )
         if estimated > limit:
             self.store.event(
                 run_id,
@@ -167,7 +213,7 @@ class BoundedHistoryContext:
                     "source_messages": len(original),
                     "input_estimate": estimated,
                     "input_limit": limit,
-                    "estimate_source": "utf8_json_bytes_estimated",
+                    "estimate_source": estimate_source if selected == original else fallback_source,
                 },
             )
             raise HarnessError(
@@ -189,7 +235,7 @@ class BoundedHistoryContext:
             selected = await self.summarizer.compact(
                 original, groups, selected, self.envelope_hash, self.estimate, limit
             )
-            estimated = self.estimate(selected)
+            estimated = estimate_view(selected)
         elif summarize:
             record, selected = compact_evidence(
                 original, selected, self.config, self.envelope_hash, self.estimate, limit
@@ -203,7 +249,7 @@ class BoundedHistoryContext:
         if self.augmenter is not None:
             selected = await self.augmenter.augment(run_id, selected, self.estimate, limit)
             message_groups(selected, run_id)
-            estimated = self.estimate(selected)
+            estimated = estimate_view(selected)
             if estimated > limit:
                 raise HarnessError(
                     ErrorInfo(
@@ -232,8 +278,11 @@ class BoundedHistoryContext:
                 ],
                 "input_estimate": estimated,
                 "input_limit": limit,
-                "estimate_source": "utf8_json_bytes_estimated",
+                "estimate_source": estimate_source if selected == original else fallback_source,
                 "envelope_hash": self.envelope_hash,
             },
+        )
+        self.last_input_tokens = (
+            estimated if self.config.estimate_mode == "provider_usage" else None
         )
         return selected

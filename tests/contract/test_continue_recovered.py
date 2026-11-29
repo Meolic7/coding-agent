@@ -85,7 +85,9 @@ class ReopenDocker(VolumeDocker):
         return result
 
 
-def interrupted_run(tmp_path, monkeypatch, store, *, pending=True, failed=False, committed=False):
+def interrupted_run(
+    tmp_path, monkeypatch, store, *, pending=True, failed=False, committed=False, repair_json=False
+):
     state = tmp_path / "control"
     project = tmp_path / "source"
     project.mkdir()
@@ -100,15 +102,17 @@ def interrupted_run(tmp_path, monkeypatch, store, *, pending=True, failed=False,
             ],
             proposed[-1],
         ]
-    script = ScriptDefinition(
-        turns=[
-            proposed,
-            [
-                TextDelta(text="Resumed from saved results."),
-                TurnCompleted(stop_reason=StopReason.END),
-            ],
-        ]
-    )
+    turns = [
+        proposed,
+        [
+            TextDelta(text="Resumed from saved results."),
+            TurnCompleted(stop_reason=StopReason.END),
+        ],
+    ]
+    if repair_json:
+        rejected = proposed[0].model_copy(update={"arguments_json": "{"})
+        turns.insert(0, [rejected, proposed[-1]])
+    script = ScriptDefinition(turns=turns)
     client = ReopenDocker()
     if failed:
         client.command_exit = 1
@@ -173,6 +177,15 @@ def continue_run(state, run_id, observed, *, live=False):
             *(["--live"] if live else []),
         ],
     )
+
+
+def test_recovered_tool_after_json_retry_keeps_its_result(tmp_path, monkeypatch, store):
+    state, rid, _, client = interrupted_run(tmp_path, monkeypatch, store, repair_json=True)
+    observed = reconcile(state, rid)
+    result = continue_run(state, rid, observed["observation_hash"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert store.read_run(rid).status == RunStatus.COMPLETED
+    assert store.read_run(rid).model_turns == 3 and client.volume["marker.txt"] == b"M"
 
 
 @pytest.mark.parametrize(("pending", "committed"), [(True, False), (False, False), (True, True)])

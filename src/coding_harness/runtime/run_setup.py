@@ -22,7 +22,7 @@ from coding_harness.evaluation.files import (
     parse_control_json,
     write_new_control_file,
 )
-from coding_harness.models.openai_compatible import SYSTEM_PROMPT
+from coding_harness.models.openai_compatible import system_prompt
 from coding_harness.models.scripts import ScriptDefinition
 from coding_harness.runtime.dependency_images import desktop_enabled
 from coding_harness.runtime.workspaces import PathInventory, excluded
@@ -96,7 +96,7 @@ def save_setup(
         model_profile=model_profile,
         image_id=image_id,
         policy_revision=run.policy_revision,
-        system_prompt_hash=content_hash(SYSTEM_PROMPT),
+        system_prompt_hash=content_hash(system_prompt(config.model)),
         tool_schema_hash=tool_schema_hash(
             desktop_checks=desktop_enabled() and provider == "openai_compatible"
         ),
@@ -143,7 +143,7 @@ def load_setup(store: StateStore, state_dir: Path, run_id: str) -> RunSetup:
             or setup.policy_revision != run.policy_revision
             or setup.config.policy_revision != run.policy_revision
             or setup.package_version != __version__
-            or setup.system_prompt_hash != content_hash(SYSTEM_PROMPT)
+            or setup.system_prompt_hash != content_hash(system_prompt(setup.config.model))
             or setup.tool_schema_hash
             not in {tool_schema_hash(), tool_schema_hash(desktop_checks=True)}
             or len(saved) != 1
