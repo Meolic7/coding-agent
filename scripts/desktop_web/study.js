@@ -216,14 +216,22 @@
       if (version!==readVersion) return;
       reading={source,page,pages:data.pages};
       get('paging').hidden=get('annotation').hidden=false;
-      get('page-prev').disabled=page<=1; get('page-next').disabled=page>=data.pages;
+      const pageUnit=unit(data.kind);
+      for (const btn of get('paging').querySelectorAll('[data-offset]')) {
+        const offset=Number(btn.dataset.offset);
+        btn.disabled=offset<0 ? page<=1 : page>=data.pages;
+        btn.title=(offset<0?'后退':'前进')+Math.abs(offset)+pageUnit;
+        btn.setAttribute('aria-label',btn.title);
+      }
       const key=source+'/'+page;
       get('page-note').value=notes.get(key) ?? data.note ?? '';
       get('note-status').textContent=notes.has(key)?'草稿':'';
       for (const node of get('study-sources').children) node.setAttribute('aria-current',String(Number(node.dataset.source)===source));
       get('reader-title').textContent=data.title;
-      get('page-count').textContent=page+' / '+data.pages+' '+unit(data.kind);
-      get('page-prev').textContent='上一'+unit(data.kind); get('page-next').textContent='下一'+unit(data.kind);
+      get('page-number').max=data.pages;
+      get('page-number').value=page;
+      get('page-number').setAttribute('aria-label',pageUnit==='页'?'页码':'段号');
+      get('page-count').textContent='/ '+data.pages+' '+pageUnit;
       const node=data.image?el('img'):el('pre','',data.text || '此页无可提取的文字。');
       if (data.image) { node.src='data:image/png;base64,'+data.image; node.alt=data.title+' 第 '+page+' 页'; }
       get('page-body').replaceChildren(node);
@@ -242,8 +250,17 @@
       if (version===readVersion && get('page-note').value===note) get('note-status').textContent='已保存';
     } catch(error) { if (version===readVersion) get('note-status').textContent=error.message; }
   };
-  get('page-prev').onclick=()=>read(reading.source,reading.page-1);
-  get('page-next').onclick=()=>read(reading.source,reading.page+1);
+  get('paging').onsubmit=e=>{
+    e.preventDefault();
+    if (reading && get('paging').reportValidity()) read(reading.source,get('page-number').valueAsNumber);
+  };
+  for (const btn of get('paging').querySelectorAll('[data-offset]')) {
+    btn.onclick=()=>{
+      if (!reading) return;
+      const target=Math.max(1,Math.min(reading.pages,reading.page+Number(btn.dataset.offset)));
+      read(reading.source,target);
+    };
+  }
   get('lesson-question').oninput=()=>draft.set(notebook.book,get('lesson-question').value);
   get('lesson-form').onsubmit=e=>{
     e.preventDefault();

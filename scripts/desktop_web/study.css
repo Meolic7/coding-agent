@@ -38,6 +38,9 @@ body.studying .bar .crumb,body.studying #project,body.studying .mobile,body.stud
 #reader { min-width:0; overflow:auto; padding:0 16px 16px }
 #reader .tabs { position:sticky; top:0; z-index:1; background:var(--paper); margin:0 0 16px }
 #reader-title { overflow-wrap:anywhere }
+#paging { gap:5px }
+#paging label { white-space:nowrap }
+#page-number { width:7ch; text-align:center; font-variant-numeric:tabular-nums }
 #page-body img { display:block; width:100%; height:auto; border:1px solid var(--line) }
 #page-body pre { font:inherit }
 #passage { margin:10px 0; padding:8px 14px; border-left:2px solid var(--ink); background:var(--wash) }

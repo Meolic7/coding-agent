@@ -78,7 +78,12 @@
     <aside class="source-rail" id="reader" aria-label="预览">
       <nav class="tabs" aria-label="预览内容"><button id="source-tab" aria-pressed="true">资料原文</button><button id="output-tab" aria-pressed="false">输出预览</button></nav>
       <section id="source-preview"><h2 id="reader-title">资料原文</h2>
-        <div class="study-actions" id="paging" hidden><button id="page-prev">上一页</button><span id="page-count"></span><button id="page-next">下一页</button></div>
+        <form class="study-actions" id="paging" aria-label="预览导航" hidden>
+          <button type="button" data-offset="-10">−10</button><button type="button" data-offset="-1">−1</button>
+          <label><input id="page-number" type="number" min="1" step="1" required inputmode="numeric" aria-label="页码"> <span id="page-count"></span></label>
+          <button type="submit">跳转</button>
+          <button type="button" data-offset="1">+1</button><button type="button" data-offset="10">+10</button>
+        </form>
         <blockquote id="passage" hidden></blockquote><div id="page-body">选择资料即可预览。</div>
         <form id="annotation" hidden><label for="page-note">本页阅读笔记</label><textarea id="page-note" rows="3" maxlength="16000"></textarea><button>保存笔记</button><small id="note-status" role="status"></small></form>
       </section>
