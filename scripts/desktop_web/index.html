@@ -84,6 +84,11 @@
           <button type="submit">跳转</button>
           <button type="button" data-offset="1">+1</button><button type="button" data-offset="10">+10</button>
         </form>
+        <div id="pdf-zoom" class="study-actions" role="group" aria-label="PDF 缩放" hidden>
+          <button id="zoom-out" type="button" aria-label="缩小">−</button><output id="zoom-level">100%</output>
+          <button id="zoom-in" type="button" aria-label="放大">+</button><button id="zoom-fit" type="button">适应宽度</button>
+          <small id="zoom-error" role="status"></small>
+        </div>
         <blockquote id="passage" hidden></blockquote><div id="page-body">选择资料即可预览。</div>
         <form id="annotation" hidden><label for="page-note">本页阅读笔记</label><textarea id="page-note" rows="3" maxlength="16000"></textarea><button>保存笔记</button><small id="note-status" role="status"></small></form>
       </section>

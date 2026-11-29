@@ -41,7 +41,9 @@ class StudyDesktop:
             with self._preview_lock:
                 return {"text": self._preview}
         if name == "read" and self._library is not None:
-            return self._library.read(data["book"], data["source"], data["page"])
+            return self._library.read(
+                data["book"], data["source"], data["page"], data.get("pixelWidth")
+            )
         if name == "annotate" and self._library is not None:
             self._library.annotate(data["book"], data["source"], data["page"], data["note"])
             return {}
@@ -96,7 +98,7 @@ class StudyDesktop:
                 "arXiv:" + identifier,
             )
         elif name == "read":
-            return lib.read(book, data["source"], data["page"])
+            return lib.read(book, data["source"], data["page"], data.get("pixelWidth"))
         elif name == "ask":
             self._ask(
                 lib, book, data["question"].strip(), data.get("source"), data.get("sources", [])

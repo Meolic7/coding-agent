@@ -4,6 +4,9 @@
   let notebook, busy = false, reading = null, askToken = null;
   let readVersion = 0, output = '';
   const notes = new Map();
+  const zoomBySource = new Map();
+  const zoomSteps = [50,75,100,125,150,200,250,300];
+  let rasterTimer, rasterBusy = false;
   const draft = new Map();
   const get = id => document.getElementById(id);
   const unit = kind => ['pdf','pptx'].includes(kind) ? '页' : '段';
@@ -105,7 +108,7 @@
       get('lesson-question').value = draft.get(notebook.book) || '';
       readVersion++; reading=null;
       get('reader-title').textContent='资料原文'; get('page-body').textContent='选择资料即可预览。';
-      get('paging').hidden=get('annotation').hidden=true; message(get('passage'),'');
+      get('pdf-zoom').hidden=get('paging').hidden=get('annotation').hidden=true; message(get('passage'),'');
       setOutput(''); previewTab(false);
     }
     if (!book) { get('lessons').replaceChildren(); return; }
@@ -204,17 +207,70 @@
   }
   get('source-tab').onclick=()=>previewTab(false);
   get('output-tab').onclick=()=>previewTab(true);
+  function pixelWidth(source) {
+    const width=get('page-body').clientWidth;
+    return Math.min(4096, Math.ceil(width * (zoomBySource.get(source) || 100) / 100 * window.devicePixelRatio));
+  }
+  function queueRaster() {
+    clearTimeout(rasterTimer);
+    rasterTimer=setTimeout(refreshRaster,160);
+  }
+  async function refreshRaster() {
+    const page=reading;
+    if (!page?.pdf || rasterBusy) return;
+    const width=pixelWidth(page.source);
+    if (!width || width===page.pixelWidth) return;
+    rasterBusy=true;
+    try {
+      const data=await api('read',{book:notebook.book,source:page.source,page:page.page,pixelWidth:width});
+      if (page===reading && width===pixelWidth(page.source)) {
+        get('page-body').querySelector('img').src='data:image/png;base64,'+data.image;
+        get('zoom-error').textContent='';
+        page.pixelWidth=width;
+      }
+    } catch(error) { if (page===reading) get('zoom-error').textContent=error.message; }
+    finally {
+      rasterBusy=false;
+      if (page!==reading || width!==pixelWidth(page.source)) queueRaster();
+    }
+  }
+  function displayZoom(source) {
+    const zoom=zoomBySource.get(source) || 100;
+    get('page-body').style.setProperty('--pdf-width',zoom+'%');
+    get('zoom-level').value=zoom+'%';
+    get('zoom-out').disabled=zoom===zoomSteps[0];
+    get('zoom-in').disabled=zoom===zoomSteps.at(-1);
+  }
+  function changeZoom(step) {
+    if (!reading?.pdf) return;
+    const old=zoomBySource.get(reading.source) || 100;
+    const zoom=step ? zoomSteps[zoomSteps.indexOf(old)+step] : 100;
+    if (!zoom) return;
+    const pane=get('page-body');
+    const centerY=(pane.scrollTop+pane.clientHeight/2)/Math.max(1,pane.scrollHeight);
+    const centerX=(pane.scrollLeft+pane.clientWidth/2)/Math.max(1,pane.scrollWidth);
+    zoomBySource.set(reading.source,zoom);
+    displayZoom(reading.source);
+    pane.scrollTop=centerY*pane.scrollHeight-pane.clientHeight/2;
+    pane.scrollLeft=centerX*pane.scrollWidth-pane.clientWidth/2;
+    queueRaster();
+  }
+  get('zoom-out').onclick=()=>changeZoom(-1);
+  get('zoom-in').onclick=()=>changeZoom(1);
+  get('zoom-fit').onclick=()=>changeZoom(0);
+  new ResizeObserver(queueRaster).observe(get('page-body'));
   async function read(source,page,excerpt='') {
     const version=++readVersion;
     previewTab(false,!!excerpt);
     reading=null;
-    get('paging').hidden=get('annotation').hidden=true;
+    get('pdf-zoom').hidden=get('paging').hidden=get('annotation').hidden=true;
     get('page-body').textContent='正在加载…'; message(get('passage'),'');
     get('reader-title').textContent=notebook.sources.find(s=>s.id===source)?.title || '资料原文';
     try {
-      const data=await api('read',{book:notebook.book,source,page});
+      const width=pixelWidth(source) || 1024;
+      const data=await api('read',{book:notebook.book,source,page,pixelWidth:width});
       if (version!==readVersion) return;
-      reading={source,page,pages:data.pages};
+      reading={source,page,pages:data.pages,pdf:!!data.image,pixelWidth:width};
       get('paging').hidden=get('annotation').hidden=false;
       const pageUnit=unit(data.kind);
       for (const btn of get('paging').querySelectorAll('[data-offset]')) {
@@ -233,8 +289,12 @@
       get('page-number').setAttribute('aria-label',pageUnit==='页'?'页码':'段号');
       get('page-count').textContent='/ '+data.pages+' '+pageUnit;
       const node=data.image?el('img'):el('pre','',data.text || '此页无可提取的文字。');
-      if (data.image) { node.src='data:image/png;base64,'+data.image; node.alt=data.title+' 第 '+page+' 页'; }
+      if (data.image) {
+        displayZoom(source); get('pdf-zoom').hidden=false; get('zoom-error').textContent='';
+        node.src='data:image/png;base64,'+data.image; node.alt=data.title+' 第 '+page+' 页';
+      }
       get('page-body').replaceChildren(node);
+      get('page-body').scrollTo(0,0);
       message(get('passage'),excerpt);
     } catch (error) { if (version===readVersion) get('page-body').textContent=error.message; }
   }

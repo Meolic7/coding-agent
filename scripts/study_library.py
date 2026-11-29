@@ -205,7 +205,7 @@ class Library:
                         )
             return source
 
-    def read(self, book, source, number):
+    def read(self, book, source, number, pixel_width=None):
         with self.db() as db:
             row = db.execute(
                 """SELECT title,kind,pages,text FROM sources s JOIN pages p
@@ -222,7 +222,17 @@ class Library:
             if row["kind"] == "pdf":
                 data = db.execute("SELECT data FROM sources WHERE id=?", (source,)).fetchone()[0]
                 with PDF_LOCK, pdfium.PdfDocument(data) as doc, closing(doc[number - 1]) as page:
-                    scale = min(2.5, 1800 / max(page.get_size()))
+                    width, height = page.get_size()
+                    if pixel_width is None:
+                        scale = min(2.5, 1800 / max(width, height))
+                    else:
+                        if type(pixel_width) is not int or pixel_width < 1:
+                            raise ValueError("预览宽度无效。")
+                        scale = min(
+                            pixel_width / width,
+                            4096 / max(width, height),
+                            (10_000_000 / (width * height)) ** 0.5,
+                        )
                     with closing(page.render(scale=scale)) as bitmap:
                         output = io.BytesIO()
                         bitmap.to_pil().convert("RGB").save(output, format="PNG")

@@ -41,7 +41,10 @@ body.studying .bar .crumb,body.studying #project,body.studying .mobile,body.stud
 #paging { gap:5px }
 #paging label { white-space:nowrap }
 #page-number { width:7ch; text-align:center; font-variant-numeric:tabular-nums }
-#page-body img { display:block; width:100%; height:auto; border:1px solid var(--line) }
+#page-body:has(img) { overflow:auto; max-height:68dvh; scrollbar-gutter:stable; background:var(--wash) }
+#page-body img { display:block; width:var(--pdf-width,100%); max-width:none; height:auto; margin-inline:auto }
+#pdf-zoom { gap:6px }
+#zoom-level { min-width:4ch; text-align:center; font-variant-numeric:tabular-nums }
 #page-body pre { font:inherit }
 #passage { margin:10px 0; padding:8px 14px; border-left:2px solid var(--ink); background:var(--wash) }
 #paper-form { margin:14px 0 }
