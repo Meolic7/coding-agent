@@ -64,6 +64,9 @@ try {
         } finally { $secret.Dispose() }
     }
     $arguments = @('--config', $profilePath, 'run', '--project', $projectPath, '--task', $Task, '--image', $image)
+    if ($InputJson -and $request.state_dir) {
+        $arguments = @('--state-dir', [string]$request.state_dir) + $arguments
+    }
     if ($InputJson -and $request.continue_from) { $arguments += @('--continue-from', [string]$request.continue_from) }
     if ($InputJson -and $request.context_strategy) { $arguments += @('--context-strategy', [string]$request.context_strategy) }
     if ($Json) { $arguments += '--json' }

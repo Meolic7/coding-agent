@@ -87,7 +87,9 @@ ERRORS = {
 
 def launch_task(project, task, budget, announce, *, model_options=None):
     powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    request = dict(project=project, task=task, max_total_tokens=budget, announce_run=True)
+    request = dict(
+        project=project, task=task, max_total_tokens=budget, announce_run=True, state_dir=str(STATE)
+    )
     if model_options:
         request.update(model_options)
     with (
@@ -365,6 +367,10 @@ class DesktopController:
     def __init__(self):
         self._lock = RLock()
         self._pool = ThreadPoolExecutor(max_workers=2)
+        self._preference_pool = ThreadPoolExecutor(max_workers=1)
+        self._preference_jobs = {}
+        self.rule_suggestion = None
+        self._suggestion_notice = ""
         self._created_id = None
         self._control_id = self._active_run = None
         self._stopping = False
@@ -497,21 +503,64 @@ class DesktopController:
                 (turns[-1][0],),
             ).fetchone()
         self.project = row[0] if row and row[0] else (self.project if self._pending else "")
+        if self.sid != sid:
+            self._suggestion_notice = ""
         self.sid, self.rid, self.messages = sid, rid, messages
         self.trace = self.patch = None
         self.notice = ""
+        self._load_suggestion()
         self.revision += 1
 
     def _new(self):
         self.sid = self.rid = self.trace = self.patch = None
         self.messages = []
         self.notice = ""
+        self.rule_suggestion = None
+        self._suggestion_notice = ""
+
+    def _load_suggestion(self):
+        self.rule_suggestion = None
+        try:
+            if self.sid:
+                self.rule_suggestion = SavedRules(STATE).pending(self.sid)
+        except (sqlite3.Error, OSError):
+            self._suggestion_notice = "暂时无法读取待确认的偏好。"
+
+    def _extract_preference(self, sid, origin, text, history, live_text=""):
+        from preference_extraction import extract_preference
+
+        index = next((i for i, msg in enumerate(history) if msg.get("origin") == origin), None)
+        if index is None:
+            return
+        recent = [
+            dict(role=m["role"], text=m["text"])
+            for m in history[max(0, index - 8) : index]
+            if m.get("origin")
+        ]
+        if live_text:
+            recent.append(dict(role="assistant", text=live_text))
+        model = MODELS[self.settings["model"]]
+        rules = SavedRules(STATE)
+        self._suggestion_notice = ""
+
+        def extract():
+            candidate = extract_preference(model, recent, text)
+            if candidate:
+                rules.propose(sid, origin, candidate)
+            return bool(candidate)
+
+        self._preference_jobs[self._preference_pool.submit(extract)] = sid
 
     def _follow(self, rid):
         self.sessions = session_history(STATE)
         sid = next((sid for sid, turns in self.sessions.items() if turns[0][0] == rid), None)
         if sid:
             self._open(sid, rid)
+            if self._kind == "send" and self._pending:
+                from preference_extraction import may_request_preference
+
+                if may_request_preference(self._pending):
+                    self._extract_preference(sid, rid + "/user", self._pending, self.messages)
             self._pending = ""
 
     def _on_event(self, event):
@@ -570,6 +619,21 @@ class DesktopController:
             self._control_id = self._active_run = None
             self._stopping = False
             self.revision += 1
+        for job, sid in list(self._preference_jobs.items()):
+            if job.done():
+                del self._preference_jobs[job]
+                if self.sid == sid:
+                    self._load_suggestion()
+                    try:
+                        if not job.result():
+                            self._suggestion_notice = (
+                                "未能确定具体偏好。可以补充说明或点消息旁的「记住这条」。"
+                            )
+                    except Exception:
+                        self._suggestion_notice = (
+                            "本次偏好提炼失败。可以点消息旁的「记住这条」手动保存。"
+                        )
+                    self.revision += 1
         if self._reader and self._reader[1].done():
             rid, future = self._reader
             self._reader = None
@@ -635,6 +699,9 @@ class DesktopController:
                     dict(role="user", text=self._pending, status=""),
                     dict(role="assistant", text="正在创建运行…", status="准备中"),
                 ]
+            preference_notice = self._suggestion_notice
+            if self.sid in self._preference_jobs.values():
+                preference_notice = "正在从本次对话提炼偏好，完成后可选择保存范围。"
             return dict(
                 revision=self.revision,
                 sessionId=self.sid,
@@ -705,7 +772,8 @@ class DesktopController:
                 )
                 if self._control_id
                 else None,
-                notice=self.notice,
+                notice="\n".join(filter(None, [self.notice, preference_notice])),
+                ruleSuggestion=self.rule_suggestion,
                 progressHint=trace.progress_hint if trace else "",
                 result=result,
                 acceptance=trace.acceptance.model_dump(mode="json")
@@ -725,6 +793,15 @@ class DesktopController:
                 return self._load_patch(data.get("id"))
             with self._lock:
                 self._poll()
+                if name == "dismiss_rule_suggestion":
+                    if not self.sid or data.get("session") != self.sid:
+                        raise ValueError("当前会话已切换，请重新选择。")
+                    try:
+                        SavedRules(STATE).dismiss(self.sid, data.get("id"))
+                    finally:
+                        self._load_suggestion()
+                        self.revision += 1
+                    return dict(ok=True)
                 if name in {"list_rules", "save_rule", "forget_rule"}:
                     return self._rules_action(name, data)
                 if name == "refresh_result":
@@ -754,13 +831,24 @@ class DesktopController:
                     self.revision += 1
                     return dict(ok=True)
                 if name == "steer":
+                    from preference_extraction import may_request_preference
+
                     self._require_control(data)
                     if not self._active_run or self._stopping:
                         raise ValueError("当前运行无法接收补充指令。")
                     with closing(SQLiteStore(STATE / "state.sqlite3")) as store:
-                        store.queue_instruction(
+                        queued = store.queue_instruction(
                             self._active_run, data.get("text"), data.get("nonce", "")
                         )
+                        if queued and may_request_preference(data["text"]):
+                            origin = f"instruction_{self._active_run}_{data['nonce']}"
+                            self._extract_preference(
+                                store.read_run(self._active_run).session_id,
+                                origin,
+                                data["text"],
+                                self._chat_messages(store, self._active_run),
+                                self._live["text"] if self._live else "",
+                            )
                     self.revision += 1
                     return dict(ok=True)
                 if self._job:
@@ -793,16 +881,29 @@ class DesktopController:
             self.notice = "已忘记这条规则。"
         else:
             origin = data.get("origin", "")
-            if origin and not any(m.get("origin") == origin for m in self.messages):
+            suggestion_id = data.get("suggestionId", "")
+            if (
+                not suggestion_id
+                and origin
+                and not any(m.get("origin") == origin for m in self.messages)
+            ):
                 raise ValueError("来源消息已切换，请重新选择。")
-            rules.save(
-                project_id,
-                data.get("scope"),
-                data.get("text"),
-                rule_id=key,
-                version=version,
-                origin=origin,
-            )
+            try:
+                rules.save(
+                    project_id,
+                    data.get("scope"),
+                    data.get("text"),
+                    rule_id=key,
+                    version=version,
+                    origin=origin,
+                    suggestion_id=suggestion_id,
+                    session=self.sid or "",
+                )
+            finally:
+                if suggestion_id:
+                    self._load_suggestion()
+                    self.revision += 1
+            self._suggestion_notice = ""
             self.notice = "规则已保存，下次发送任务时生效。"
         self.revision += 1
         return dict(ok=True)
@@ -913,6 +1014,7 @@ class DesktopController:
 
     def close(self):
         self._pool.shutdown(wait=True, cancel_futures=True)
+        self._preference_pool.shutdown(wait=True)
 
     def study_notebook(self, choose, save):
         from study_desktop import StudyDesktop

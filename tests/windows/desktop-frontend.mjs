@@ -48,6 +48,7 @@ function installFixture() {
   };
   window.recordedActions = [];
   let rules = [];
+  window.showRuleSuggestion = suggestion => { state.ruleSuggestion = suggestion; state.revision++; };
   window.showProgress = live => {
     state.live = live; state.busy = !!live;
     state.control = live ? {id:'active-job',stopping:false,canSteer:true} : null;
@@ -62,10 +63,19 @@ function installFixture() {
       window.recordedActions.push({ name, payload });
       if (name === 'list_rules') return {ok:true,rules:structuredClone(rules),canProject:true,maxChars:2048};
       if (name === 'save_rule') {
+        if (payload.suggestionId) {
+          if (payload.suggestionId !== state.ruleSuggestion?.id || payload.origin !== state.ruleSuggestion.origin) {
+            return {ok:false,error:'偏好建议已失效'};
+          }
+          state.ruleSuggestion = null;
+        }
         const rule = {id:payload.ruleId || 'rule-1',scope:payload.scope,text:payload.text,origin:payload.origin,version:payload.version+1};
         rules = [...rules.filter(r => r.id !== rule.id),rule];
       }
       if (name === 'forget_rule') rules = rules.filter(r=>r.id!==payload.ruleId);
+      if (name === 'dismiss_rule_suggestion' && payload.id === state.ruleSuggestion?.id && payload.session === state.sessionId) {
+        state.ruleSuggestion = null;
+      }
       if (name === 'load_patch') return { ok: true, hash: 'test-hash', diff: '--- a/ledger/importer.py\n+++ b/ledger/importer.py\n+    if not row: continue\n' };
       if (name === 'detail') return { ok: true, text: payload.key === 'e2' ? '替换片段不匹配。' : 'ledger/importer.py' };
       if (name === 'apply') state.notice = '已写入 1 个文件。';
@@ -239,6 +249,27 @@ try {
   await eventually(() => evaluate("document.querySelector('#live-text')?.textContent === '第一段'"), 'first text while busy');
   await evaluate("window.firstBody=document.querySelector('#live-text'); showProgress({turn:'m4',phase:'text',text:'第一段\\n第二段'})");
   await eventually(() => evaluate("firstBody === document.querySelector('#live-text') && firstBody.textContent.endsWith('第二段')"), 'update in place');
+  await evaluate("showRuleSuggestion({id:'pref-1', origin:'task-source', text:'交付时说明测试结果。'})");
+  await eventually(() => visible('#rule-suggestion'), 'pending preference in running chat');
+  assert.ok(await evaluate("firstBody === document.querySelector('#live-text')"), 'suggestion preserves the live stream');
+  assert.equal(await evaluate("recordedActions.filter(a=>a.payload.suggestionId).length"),0);
+  await click('#rule-suggestion .send');
+  await eventually(() => visible('#rules[open]'), 'preference review dialog');
+  assert.equal(await evaluate("document.querySelector('#rule-text').value"), '交付时说明测试结果。');
+  assert.equal(await evaluate("document.querySelector('#rule-scope').value"), 'project');
+  await click('#rules-cancel');
+  assert.ok(await visible('#rule-suggestion'), 'cancel keeps a pending proposal');
+  assert.equal(await evaluate("recordedActions.filter(a=>a.payload.suggestionId).length"),0);
+  await click('#rule-suggestion .send');
+  await eventually(() => visible('#rules[open]'), 'reopen preference');
+  await evaluate("document.querySelector('#rule-text').value='交付时附测试命令。'; document.querySelector('#rule-text').dispatchEvent(new Event('input')); document.querySelector('#rule-scope').value='global'");
+  await click('#rule-save');
+  await eventually(() => evaluate("!document.querySelector('#rule-suggestion') && recordedActions.some(a=>a.name==='save_rule' && a.payload.suggestionId==='pref-1' && a.payload.scope==='global' && a.payload.origin==='task-source' && a.payload.text==='交付时附测试命令。')"), 'save confirmed edited suggestion globally');
+  await evaluate("showRuleSuggestion({id:'pref-2', origin:'answer-source', text:'使用编号列清单。'})");
+  await eventually(() => visible('#rule-suggestion'), 'second suggestion');
+  await click('#rule-suggestion button:first-child');
+  await eventually(() => evaluate("!document.querySelector('#rule-suggestion') && recordedActions.some(a=>a.name==='dismiss_rule_suggestion' && a.payload.id==='pref-2' && a.payload.session==='session-1')"), 'dismiss without saving');
+  assert.ok(await evaluate("!recordedActions.some(a=>a.name==='save_rule' && a.payload.suggestionId==='pref-2')"));
   await evaluate("document.querySelector('#message').value='补充要求'; document.querySelector('#message').dispatchEvent(new Event('input'))");
   await click('#send');
   await eventually(() => evaluate("recordedActions.some(a => a.name==='steer' && a.payload.text==='补充要求' && a.payload.nonce.length===32)"), 'steer the current run');

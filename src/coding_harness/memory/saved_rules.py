@@ -16,6 +16,11 @@ CREATE TABLE IF NOT EXISTS rules (
     origin TEXT NOT NULL, UNIQUE(namespace, text)
 )
 """
+_SUGGESTIONS = """
+CREATE TABLE IF NOT EXISTS suggestions (
+    id TEXT PRIMARY KEY, session TEXT NOT NULL, origin TEXT NOT NULL UNIQUE, text TEXT NOT NULL
+)
+"""
 
 
 @dataclass(frozen=True)
@@ -52,7 +57,36 @@ class SavedRules:
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute(_SCHEMA)
+            db.execute(_SUGGESTIONS)
             yield db
+
+    def propose(self, session: str, origin: str, text: str) -> None:
+        if not 1 <= len(text.strip()) <= MAX_RULE_CHARS or "\0" in text:
+            raise ValueError("提炼的规则内容无效。")
+        with self._write() as db:
+            db.execute(
+                "INSERT INTO suggestions VALUES(?,?,?,?) ON CONFLICT(origin) DO NOTHING",
+                (new_id("proposal"), session, origin, text.strip()),
+            )
+
+    def pending(self, session: str) -> dict[str, str] | None:
+        if not self.path.is_file():
+            return None
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='suggestions'").fetchone():
+                return None
+            row = db.execute(
+                "SELECT id,origin,text FROM suggestions WHERE session=? ORDER BY rowid LIMIT 1",
+                (session,),
+            ).fetchone()
+        return dict(id=row[0], origin=row[1], text=row[2]) if row else None
+
+    def dismiss(self, session: str, suggestion_id: str) -> None:
+        with self._write() as db:
+            if not db.execute(
+                "DELETE FROM suggestions WHERE session=? AND id=?", (session, suggestion_id)
+            ).rowcount:
+                raise ValueError("这条建议已处理或已切换会话。")
 
     def save(
         self,
@@ -63,6 +97,8 @@ class SavedRules:
         rule_id: str = "",
         version: int = 0,
         origin: str = "",
+        suggestion_id: str = "",
+        session: str = "",
     ) -> None:
         if scope not in {"global", "project"} or scope == "project" and not project_id:
             raise ValueError("请先选择项目或使用「所有项目」。")
@@ -75,6 +111,14 @@ class SavedRules:
         namespace = _GLOBAL if scope == "global" else project_id
         text = text.strip()
         with self._write() as db:
+            if (
+                suggestion_id
+                and not db.execute(
+                    "DELETE FROM suggestions WHERE id=? AND session=? AND origin=?",
+                    (suggestion_id, session, origin),
+                ).rowcount
+            ):
+                raise ValueError("这条建议已处理或来源消息已改变。")
             if rule_id:
                 original = db.execute(
                     "SELECT version, origin, namespace, text FROM rules "

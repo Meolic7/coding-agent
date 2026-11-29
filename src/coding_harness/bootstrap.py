@@ -577,6 +577,17 @@ def _assemble_docker(
         and not any(e.kind == "run.registered_trial" for e in store.events(run.run_id))
     ):
         project_id = store.read_session(run.session_id).project_id
+        store.publish_task_context(
+            run.run_id,
+            "desktop.preference_confirmation",
+            "Desktop memory: when a user asks to remember a preference, acknowledge it for "
+            "this chat and tell them they can review the suggestion and choose between the two "
+            "save scopes, 仅当前项目 or 所有项目. Until they confirm in the desktop UI, never "
+            "claim the preference is saved or "
+            "remembered (e.g. 已记住, 我记下了). Only edit files for a preference if the user "
+            "explicitly asks for a file change.",
+            {},
+        )
         rules, notice = load_saved_rules(state_dir, project_id)
         bind_rules(store, run.run_id, rules, notice)
     dependencies = (

@@ -2,14 +2,31 @@
 
 let ruleEditor = null;
 
-async function openRuleDialog(msg = null, excerpt = '') {
+function ruleSuggestionCard(suggestion) {
+  const session = state.sessionId;
+  const card = el('article','patch-card');
+  card.id = 'rule-suggestion';
+  card.setAttribute('aria-labelledby','rule-suggestion-title');
+  const title = el('strong','','要记住这条偏好吗？');
+  title.id = 'rule-suggestion-title';
+  const actions = el('div','patch-actions');
+  actions.append(
+    button('忽略','',() => mutate('dismiss_rule_suggestion',{id:suggestion.id,session})),
+    button('选择保存范围…','send',() => openRuleDialog(suggestion,suggestion.text,suggestion.id))
+  );
+  card.append(title,el('p','suggestion-text',suggestion.text),actions);
+  return card;
+}
+
+async function openRuleDialog(msg = null, excerpt = '', suggestionId = null) {
   if (!state || $('#rules').open) return;
   const binding = {session:state.sessionId, project:state.project};
   try {
     const result = await request('list_rules',binding);
     if (binding.session !== state.sessionId || binding.project !== state.project || $('#rules').open) return;
+    if (suggestionId && suggestionId !== state.ruleSuggestion?.id) return;
     const existing = msg && result.rules.find(rule => rule.origin === msg.origin);
-    ruleEditor = {binding, msg, excerpt, draft:excerpt || msg?.text || '', ...result, saving:false};
+    ruleEditor = {binding, msg, excerpt, suggestionId, draft:excerpt || msg?.text || '', ...result, saving:false};
     const target = $('#rule-target');
     target.replaceChildren(new Option('新增一条规则',''));
     for (const rule of result.rules) {
@@ -17,7 +34,7 @@ async function openRuleDialog(msg = null, excerpt = '') {
       target.add(new Option(label + ' · ' + rule.text.replace(/\s+/g,' ').slice(0,60),rule.id));
     }
     target.value = existing?.id || (!msg && result.rules[0]?.id) || '';
-    $('#rules-title').textContent = msg ? '记住这条' : '已记住的规则';
+    $('#rules-title').textContent = suggestionId ? '确认提炼的偏好' : msg ? '记住这条' : '已记住的规则';
     $('#rule-target-label').textContent = msg ? '新增或替换已有规则' : '选择规则';
     $('#rule-scope option[value=project]').disabled = !result.canProject;
     selectRule();
@@ -37,7 +54,7 @@ function selectRule() {
   const {msg, draft, excerpt, canProject} = ruleEditor;
   $('#rule-scope').value = rule?.scope || (canProject ? 'project' : 'global');
   $('#rule-text').value = rule && (!msg || (!excerpt && msg.origin === rule.origin)) ? rule.text : draft;
-  $('#rule-forget').hidden = !rule;
+  $('#rule-forget').hidden = !rule || !!ruleEditor.suggestionId;
   $('#rule-save').textContent = rule ? '更新规则' : '保存规则';
   message($('#rules-error'),'');
   ruleLength();
@@ -59,6 +76,7 @@ async function submitRule(forget = false) {
   if (!forget) Object.assign(payload, {
     text:$('#rule-text').value.trim(), scope:$('#rule-scope').value, origin:editor.msg?.origin || ''
   });
+  if (editor.suggestionId) payload.suggestionId = editor.suggestionId;
   editor.saving = true;
   $('#rule-forget').disabled = true;
   ruleLength();

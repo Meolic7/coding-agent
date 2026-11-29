@@ -393,7 +393,8 @@ function renderView(force = false) {
     tab === 'patch' ? [state.exported,state.canReexport,state.patch,patchRead?.error,typeof patchRead?.text] : [state.result,state.acceptance];
   const rebuild = changed('view',[state.sessionId,state.runId,tab,data]) || force;
   const live = tab === 'chat' && state.live;
-  if (!rebuild && !live) return;
+  const suggestionChanged = tab === 'chat' && changed('rule-suggestion',state.ruleSuggestion || null);
+  if (!rebuild && !live && !suggestionChanged) return;
   const view = $('#view');
   const atEnd = view.scrollHeight - view.scrollTop - view.clientHeight < 12;
   const oldTop = view.scrollTop;
@@ -401,6 +402,10 @@ function renderView(force = false) {
     if (tab === 'chat') view.replaceChildren(chat());
     else if (tab === 'patch') view.replaceChildren(patches());
     else view.replaceChildren(acceptanceView());
+  }
+  if (tab === 'chat' && (rebuild || suggestionChanged)) {
+    $('#rule-suggestion')?.remove();
+    if (state.ruleSuggestion) view.append(ruleSuggestionCard(state.ruleSuggestion));
   }
   if (live) {
     const tool = state.steps.find(s => s.parent === live.turn && s.status === '已开始');

@@ -56,6 +56,7 @@ select,input { color:var(--ink); background:var(--paper); border:1px solid var(-
 #confirmation-body,.result-text { white-space:pre-wrap; overflow-wrap:anywhere }
 #confirmation-body { max-width:48ch }
 .remember { margin-inline-start:auto; color:var(--muted); font-size:13px; white-space:nowrap }
+.suggestion-text { white-space:pre-wrap; overflow-wrap:anywhere }
 #rules { width:min(460px,90vw); max-height:86dvh; overflow:auto }
 #rules-form { display:grid; gap:6px; margin-top:14px; text-align:start }
 #rules-form label:not(:first-child) { margin-top:6px }

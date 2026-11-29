@@ -550,7 +550,8 @@ class SQLiteStore:
         with self.transaction():
             self._message(message)
 
-    def queue_instruction(self, run_id: str, text: str, nonce: str) -> None:
+    def queue_instruction(self, run_id: str, text: str, nonce: str) -> bool:
+        """Return True only when this nonce queues a new instruction."""
         if (
             not isinstance(text, str)
             or not text.strip()
@@ -569,7 +570,7 @@ class SQLiteStore:
             if existing:
                 if existing[0] != text.strip():
                     raise ValueError("发送编号已被另一条补充指令使用。")
-                return
+                return False
             run = self.read_run(run_id)
             if (
                 run.cancel_requested
@@ -580,6 +581,7 @@ class SQLiteStore:
             self._event(
                 run_id, "user.instruction_queued", {"message_id": message_id, "text": text.strip()}
             )
+            return True
 
     def pending_instructions(self, run_id: str) -> list[Message]:
         rows = self.db.execute(
@@ -604,7 +606,7 @@ class SQLiteStore:
         return pending
 
     def take_instructions(self, run_id: str, *, finishing: bool = False) -> bool:
-        """At a complete tool boundary, deliver all waiting messages or close the queue atomically."""
+        """At a tool boundary, atomically deliver waiting messages or close the queue."""
         with self.transaction():
             run = self.read_run(run_id)
             if run.cancel_requested:

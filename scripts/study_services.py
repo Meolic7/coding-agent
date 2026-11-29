@@ -10,7 +10,6 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import httpx
-from study_library import MAX_FILE
 
 from coding_harness.models.sse import sse_data
 
@@ -80,6 +79,8 @@ def search(query):
 
 
 def pdf_download(identifier):
+    from study_library import MAX_FILE
+
     if not ARXIV_ID.fullmatch(identifier):
         raise ValueError("arXiv 编号无效。")
     return arxiv_get("https://arxiv.org/pdf/" + identifier, None, MAX_FILE)
