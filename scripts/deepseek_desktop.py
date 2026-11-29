@@ -25,6 +25,7 @@ from coding_harness.evaluation.files import EvaluationDirectory
 from coding_harness.memory.saved_rules import MAX_RULE_CHARS, SavedRules
 from coding_harness.memory.service import project_identity
 from coding_harness.runtime.dependency_approval import decide
+from coding_harness.runtime.desktop_titles import DesktopTitles
 from coding_harness.runtime.desktop_trace import read_trace, session_history, verification_notes
 from coding_harness.runtime.retained_export import recover_retained_export
 from coding_harness.state.sqlite import SQLiteStore
@@ -364,11 +365,19 @@ def validate_call_limits(turns, calls):
 class DesktopController:
     """Keep the local session and verified patch authoritative across WebView requests."""
 
-    def __init__(self):
+    def __init__(self, *, title_generator=None):
         self._lock = RLock()
         self._pool = ThreadPoolExecutor(max_workers=2)
         self._preference_pool = ThreadPoolExecutor(max_workers=1)
         self._preference_jobs = {}
+        self._title_generator = title_generator
+        self._title_pool = ThreadPoolExecutor(max_workers=1)
+        self._title_jobs = {}
+        self._title_cache = DesktopTitles(STATE)
+        try:
+            self._titles = self._title_cache.all()
+        except (OSError, sqlite3.Error):
+            self._titles = {}
         self.rule_suggestion = None
         self._suggestion_notice = ""
         self._created_id = None
@@ -518,6 +527,40 @@ class DesktopController:
         self.rule_suggestion = None
         self._suggestion_notice = ""
 
+    def _schedule_title(self, sid):
+        if not self._title_generator or sid in self._titles or sid in self._title_jobs:
+            return
+        turns = self.sessions[sid]
+        # The transcript and the trace can be large. Only use the opener and the latest
+        # two exchanges, read from run fields so tool results stay out of the title request.
+        recent_ids = [rid for rid, _ in reversed(turns[:2])]
+        self._title_jobs[sid] = self._title_pool.submit(
+            self._generate_title, sid, MODELS[self.settings["model"]], turns[-1][0], recent_ids
+        )
+
+    def _generate_title(self, sid, model, first_id, recent_ids):
+        token = self._title_cache.claim(sid)
+        if not token:
+            return self._title_cache.get(sid)
+        title = None
+        try:
+            with closing(SQLiteStore.read_only(STATE / "state.sqlite3")) as store:
+                if store.read_session(sid).deleted_at:
+                    self._title_cache.discard(sid)
+                    return None
+                first = store.read_run(first_id).task_text
+                recent = []
+                for rid in recent_ids:
+                    run = store.read_run(rid)
+                    if rid != first_id:
+                        recent.append(dict(role="user", text=run.task_text))
+                    if run.final_output:
+                        recent.append(dict(role="assistant", text=run.final_output))
+            title = self._title_generator(model, first, recent)
+        finally:
+            saved = self._title_cache.finish(sid, token, title)
+        return title if saved else self._title_cache.get(sid)
+
     def _load_suggestion(self):
         self.rule_suggestion = None
         try:
@@ -602,6 +645,8 @@ class DesktopController:
                     rid, error, notice = future.result()
                     if rid:
                         self._follow(rid)
+                        if self.sid and self.rid == rid:
+                            self._schedule_title(self.sid)
                     self.notice = error or notice
                 else:
                     self.notice = future.result()
@@ -623,6 +668,16 @@ class DesktopController:
             self._control_id = self._active_run = None
             self._stopping = False
             self.revision += 1
+        for sid, job in list(self._title_jobs.items()):
+            if job.done():
+                del self._title_jobs[sid]
+                try:
+                    title = job.result()
+                except Exception:
+                    continue  # The first task remains the usable title on any failure.
+                if title and sid in self.sessions:
+                    self._titles[sid] = title
+                    self.revision += 1
         for job, sid in list(self._preference_jobs.items()):
             if job.done():
                 del self._preference_jobs[job]
@@ -710,10 +765,14 @@ class DesktopController:
                 revision=self.revision,
                 sessionId=self.sid,
                 runId=self.rid,
-                title=turns[-1][1] if turns else "新对话",
+                title=self._titles.get(self.sid) or (turns[-1][1] if turns else "") or "新对话",
                 project=self.project,
                 sessions=[
-                    dict(id=sid, title=items[-1][1] or "新对话")
+                    dict(
+                        id=sid,
+                        title=self._titles.get(sid) or items[-1][1] or "新对话",
+                        preview=items[-1][1],
+                    )
                     for sid, items in self.sessions.items()
                 ],
                 turns=[dict(id=rid, title=title) for rid, title in turns],
@@ -952,6 +1011,7 @@ class DesktopController:
             self._new()
         elif name == "open":
             self._open(data["id"])
+            self._schedule_title(self.sid)
         elif name == "turn":
             self._open(self.sid, data["id"])
         elif name == "delete":
@@ -959,6 +1019,13 @@ class DesktopController:
                 raise ValueError("当前会话已改变。")
             with closing(SQLiteStore(STATE / "state.sqlite3")) as store:
                 store.delete_session(self.sid)
+            if job := self._title_jobs.pop(self.sid, None):
+                job.cancel()
+            self._titles.pop(self.sid, None)
+            try:
+                self._title_cache.discard(self.sid)
+            except (OSError, sqlite3.Error):
+                pass  # A stale cache row cannot restore a deleted session in the history.
             self._new()
             self.sessions = session_history(STATE)
             if self.sessions:
@@ -1020,6 +1087,7 @@ class DesktopController:
     def close(self):
         self._pool.shutdown(wait=True, cancel_futures=True)
         self._preference_pool.shutdown(wait=True)
+        self._title_pool.shutdown(wait=True, cancel_futures=True)
 
     def study_notebook(self, choose, save):
         from study_desktop import StudyDesktop
@@ -1036,10 +1104,14 @@ if __name__ == "__main__":
     # pythonw -I omits the script directory from sys.path.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from desktop_webview import run_webview
+    from session_titles import generate_session_title
 
     enable_native_dpi()
     try:
-        run_webview(DesktopController(), ROOT / "scripts" / "desktop_web")
+        run_webview(
+            DesktopController(title_generator=generate_session_title),
+            ROOT / "scripts" / "desktop_web",
+        )
     except Exception as exc:
         detail = str(exc)
         if isinstance(exc, ModuleNotFoundError) and exc.name == "webview":

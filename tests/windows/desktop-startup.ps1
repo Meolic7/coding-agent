@@ -1,4 +1,4 @@
-# Native smoke test. Requires Windows, WebView2 and Node 22+.
+﻿# Native smoke test. Requires Windows, WebView2 and Node 22+.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -32,6 +32,14 @@ async function ready() {
       try {
         const state = await window.pywebview.api.state(-1);
         if (state.settings.total > 0 && document.querySelector('#message') && !document.querySelector('#new').disabled) {
+          const list = document.querySelector('#sessions');
+          const probe = document.createElement('button');
+          probe.className = 'session';
+          list.append(probe);
+          const style = getComputedStyle(probe);
+          const singleLine = style.whiteSpace === 'nowrap' && style.textOverflow === 'ellipsis';
+          probe.remove();
+          if (!singleLine) throw Error('Single-line session titles did not load.');
           document.querySelector('#rules-open').click();
           for (let attempt=0; attempt<40; attempt++) {
             if (document.querySelector('#rules').open && document.querySelector('#rule-scope').options.length===2) {

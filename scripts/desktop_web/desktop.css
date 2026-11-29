@@ -7,7 +7,7 @@
 .sidebar { min-width:0 }
 .side-bottom .setting { width:100% }
 #sessions { min-height:0; overflow:auto; flex:1; scrollbar-width:thin }
-.session { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden }
+.session { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .session:focus-visible { outline-offset:-2px }
 .side-bottom { padding-top:16px }
 #delete { display:block; margin:8px 0; font-size:12px; color:var(--muted) }

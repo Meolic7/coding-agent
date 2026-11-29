@@ -47,6 +47,7 @@ function installFixture() {
     settings, choices: { model: ['Flash'], effort: ['关闭', '高'], strategy: ['工具证据摘要'], mode: ['手动审批', '自动审批'] },
   };
   window.recordedActions = [];
+  window.showSessions = sessions => { state.sessions = sessions; state.revision++; };
   let rules = [];
   window.seedRules = rows => {rules = structuredClone(rows);};
   window.showRuleSuggestion = suggestion => { state.ruleSuggestion = suggestion; state.revision++; };
@@ -62,6 +63,11 @@ function installFixture() {
     },
     async action(name, payload) {
       window.recordedActions.push({ name, payload });
+      if (name === 'open') {
+        const session = state.sessions.find(row => row.id === payload.id);
+        state.sessionId = session.id;
+        state.title = session.title;
+      }
       if (name === 'list_rules') return {ok:true,rules:structuredClone(rules),canProject:true,maxChars:2048};
       if (name === 'save_rule') {
         if (payload.suggestionId) {
@@ -167,7 +173,7 @@ try {
   }
   const visible = selector => evaluate(`!!document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect().height`);
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
-  const resize = (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  const resize = (width, height, deviceScaleFactor = 1) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile: false });
   await resize(1440, 900);
   await send('Page.enable');
   await send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + installFixture + ')()' });
@@ -179,6 +185,42 @@ try {
     throw error;
   }
   assert.ok(await evaluate("[...document.querySelectorAll('.answer strong')].some(el => el.textContent==='回归测试通过')"), 'assistant markdown renders as styled text');
+  const history = [
+    {id:'session-1',title:'整理导入退款数据并检查空行导致的统计问题'.repeat(4),preview:'请用给出的 CSV 样本复现账单错误。'},
+    {id:'session-2',title:'LongUnbrokenSessionTitle'.repeat(8)},
+  ];
+  await evaluate(`showSessions(${JSON.stringify(history)})`);
+  await eventually(() => evaluate("document.querySelectorAll('#sessions .session').length === 2"), 'session titles');
+  for (const [width,height,scale] of [[1440,900,1],[1280,720,1.5],[375,812,1.5]]) {
+    await resize(width,height,scale);
+    if (width < 900) await click('button[data-pane="side"]');
+    const metrics = await evaluate(`[...document.querySelectorAll('#sessions .session')].map(node => {
+      const style = getComputedStyle(node);
+      return {height:node.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
+        line:parseFloat(style.lineHeight), truncated:node.scrollWidth > node.clientWidth,
+        overflow:style.textOverflow, text:node.textContent, tooltip:node.title};
+    })`);
+    metrics.forEach((row,i) => {
+      assert.ok(Math.abs(row.height - row.line) < 1, 'one visible line per session at width ' + width);
+      assert.ok(row.truncated && row.overflow === 'ellipsis', 'long title ends in an ellipsis');
+      assert.equal(row.text,history[i].title, 'button retains the full accessible name');
+      assert.equal(row.tooltip,[history[i].title,history[i].preview].filter(Boolean).join('\n'));
+    });
+    assert.ok(await evaluate("document.querySelector('#sessions').scrollWidth <= document.querySelector('#sessions').clientWidth && document.documentElement.scrollWidth <= innerWidth"), 'session list fits the viewport');
+  }
+  await resize(1440,900);
+  await evaluate("document.querySelectorAll('#sessions .session')[1].focus()");
+  history[1].title = '提取退款批次摘要';
+  await evaluate(`showSessions(${JSON.stringify(history)})`);
+  await eventually(() => evaluate('document.activeElement.textContent === ' + JSON.stringify(history[1].title)), 'background title update keeps keyboard focus');
+  const enter = {key:'Enter',code:'Enter',windowsVirtualKeyCode:13};
+  await send('Input.dispatchKeyEvent',{...enter,type:'keyDown',text:'\r'});
+  await send('Input.dispatchKeyEvent',{...enter,type:'keyUp'});
+  await eventually(() => evaluate("document.querySelector('#sessions .session[aria-current=true]').dataset.sessionId === 'session-2'"), 'open a summarized session with Enter');
+  await evaluate("showSessions([{id:'session-1',title:'修复 CSV 空行导入'}])");
+  await eventually(() => evaluate("document.querySelector('#sessions .session').title === '修复 CSV 空行导入'"), 'legacy session without preview');
+  await click('#sessions .session');
+  await eventually(() => evaluate("document.querySelector('#sessions .session[aria-current=true]')?.dataset.sessionId === 'session-1'"), 'restore selected session');
   await click('.user-message .remember');
   await eventually(() => visible('#rules[open]'), 'remember message dialog');
   assert.equal(await evaluate("document.querySelector('#rule-scope').value"), 'project');

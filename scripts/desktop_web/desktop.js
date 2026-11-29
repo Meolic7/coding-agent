@@ -424,16 +424,22 @@ function renderView(force = false) {
 function renderHistory() {
   if (!changed('history',[state.sessions,state.sessionId])) return;
   const list = $('#sessions');
+  const focusedId = document.activeElement?.dataset.sessionId;
+  let focusedRow = null;
   const nodes = document.createDocumentFragment();
   for (const session of state.sessions) {
     const choose = button(session.title,'session',() => mutate('open',{id:session.id},() => pane('center')));
-    choose.title = session.title;
+    choose.dataset.sessionId = session.id;
+    choose.title = session.preview && session.preview !== session.title
+      ? session.title + '\n' + session.preview : session.title;
     choose.setAttribute('aria-current',state.sessionId === session.id);
+    if (session.id === focusedId) focusedRow = choose;
     nodes.append(choose);
   }
   list.replaceChildren(nodes);
-  $('#delete')?.remove();
-  if (state.sessionId) {
+  focusedRow?.focus({preventScroll:true});
+  if (!state.sessionId) $('#delete')?.remove();
+  else if (!$('#delete')) {
     const remove = button('删除当前会话…','',() => {
       const id = state.sessionId;
       confirmAction('删除这个会话？','将从会话记录中移除「'+state.title+'」及其全部提交。','删除会话',() => mutate('delete',{id}));
