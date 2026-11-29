@@ -699,6 +699,9 @@ class DesktopController:
                 notice=self.notice,
                 progressHint=trace.progress_hint if trace else "",
                 result=result,
+                acceptance=trace.acceptance.model_dump(mode="json")
+                if trace and trace.acceptance
+                else None,
                 status=status,
                 choices=self.choices,
                 settings=self.settings,
@@ -713,6 +716,11 @@ class DesktopController:
                 return self._load_patch(data.get("id"))
             with self._lock:
                 self._poll()
+                if name == "refresh_result":
+                    self._require_run(data)
+                    if self.trace and self.trace.acceptance and not self._reader:
+                        self._reader = self.rid, self._pool.submit(read_trace, STATE, self.rid, -1)
+                    return dict(ok=True)
                 if name == "detail":
                     self._require_run(data)
                     step = (

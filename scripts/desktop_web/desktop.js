@@ -162,6 +162,9 @@ function selectTab(name) {
   signatures.delete('view');
   renderView(true);
   pane('center');
+  if (name === 'result' && state?.acceptance) {
+    request('refresh_result',{id:state.runId}).then(refresh).catch(error => message($('#problem'),error.message));
+  }
 }
 
 function fileRows(patch) {
@@ -213,15 +216,22 @@ function chat() {
     }
     card.append(actions); content.append(card);
   }
-  if (state.exported) {
+  if (state.exported || state.acceptance) {
     const card = el('article','patch-card');
     const title = el('div','row');
-    title.append(el('strong','','变更摘要'));
-    if (state.patch) title.append(el('small','',state.patch.summary));
+    title.append(el('strong','',state.acceptance ? '本次验收' : '变更摘要'));
+    if (state.acceptance) title.append(el('small','',state.acceptance.files_label));
+    else if (state.patch) title.append(el('small','',state.patch.summary));
     card.append(title);
-    if (state.patch) card.append(fileRows(state.patch));
-    const review = button('查看补丁 →','review',() => selectTab('patch')); review.id='review';
-    card.append(review); content.append(card);
+    if (state.acceptance) {
+      card.append(el('p','muted',checkSummary(state.acceptance)),
+        button('查看验收结果','review',() => selectTab('result')));
+    } else if (state.patch) card.append(fileRows(state.patch));
+    if (state.exported) {
+      const review = button('查看补丁 →','review',() => selectTab('patch')); review.id='review';
+      card.append(review);
+    }
+    content.append(card);
   }
   return content;
 }
@@ -295,10 +305,84 @@ function patches() {
   return content;
 }
 
+function checkSummary(report) {
+  if (report.simulated) return '模拟运行';
+  const checks = report.checks.filter(c => !c.superseded);
+  const passed = checks.filter(c => c.status === '通过' && !c.before_edit).length;
+  if (checks.length) return '最近一次检查通过 '+passed+' / '+checks.length+' 项';
+  return report.grades.length ? '独立评分 '+report.grades.at(-1) : '没有项目检查记录';
+}
+
+function evidenceGroup(label, populate) {
+  const group = el('details','evidence-group');
+  group.append(el('summary','',label));
+  group.addEventListener('toggle',() => {
+    if (group.open && group.childElementCount === 1) populate(group);
+  });
+  return group;
+}
+
+function commandEvidence(check) {
+  const rid = state.runId;
+  const line = el('article','evidence-check');
+  const status = [check.status, check.exit_code == null ? '无退出码' : '退出码 '+check.exit_code];
+  if (check.superseded) status.push('后续已重试');
+  if (check.before_edit) status.push('编辑前');
+  if (check.check) line.append(el('strong','',check.check));
+  line.append(el('p','',status.join(' · ')), el('code','',check.command),el('small','muted','目录 '+check.cwd));
+  if (check.reason) line.append(el('p','',check.reason));
+  const group = evidenceGroup('查看工具记录',async target => {
+    const out = el('pre','result-text','读取中…'); target.append(out);
+    try { out.textContent = (await request('detail',{id:rid,key:check.tool_call_id})).text; }
+    catch (error) { out.textContent = error.message; }
+  });
+  line.append(group);
+  return line;
+}
+
+function acceptanceView() {
+  const content = document.createDocumentFragment();
+  const report = state.acceptance;
+  if (report) {
+    const section = el('section','acceptance');
+    section.append(el('h2','','验收结果'),el('p','',report.files_label+' · '+checkSummary(report)));
+    if (report.files.length) section.append(evidenceGroup('文件清单',group => {
+      for (const [op,path] of report.files) {
+        const row = el('div','file');
+        row.append(el('span','op',({create:'新增',update:'修改',delete:'删除'})[op]),el('code','',path)); group.append(row);
+      }
+    }));
+    if (state.exported) section.append(button('查看实际差异','review',() => selectTab('patch')));
+    if (report.grades.length) {
+      section.append(el('h3','','独立评分'));
+      for (const grade of report.grades) section.append(el('p','',grade));
+    }
+    if (report.checks.length) {
+      section.append(el('h3','','项目检查'));
+      for (const check of report.checks) section.append(commandEvidence(check));
+    }
+    if (report.other_commands.length) section.append(evidenceGroup('其他命令（'+report.other_commands.length+'）',group => {
+      for (const command of report.other_commands) group.append(commandEvidence(command));
+    }));
+    section.append(el('h3','','未验证项'));
+    for (const item of report.unverified) section.append(el('p','',item));
+    if (report.reported) section.append(el('small','muted','模型在最终答复中列出'),el('p','result-text',report.reported));
+    if (!report.unverified.length && !report.reported) {
+      section.append(el('p','muted','已记录的检查均已通过。其他要求尚未逐项核对。'));
+    }
+    section.append(evidenceGroup('对照本次用户要求',group => {
+      for (const text of report.requirements) group.append(el('p','result-text',text));
+    }));
+    content.append(section);
+  }
+  content.append(el('h2','',report ? '运行记录' : '执行结果'),el('pre','result-text',state.result || '当前提交还没有执行结果。'));
+  return content;
+}
+
 function renderView(force = false) {
   if (!state) return;
-  const data = tab === 'chat' ? [state.messages,state.project,state.exported,state.patch,state.dependency,!!state.live] :
-    tab === 'patch' ? [state.exported,state.canReexport,state.patch,patchRead?.error,typeof patchRead?.text] : state.result;
+  const data = tab === 'chat' ? [state.messages,state.project,state.exported,state.patch,state.dependency,state.acceptance?.files_label,state.acceptance?.checks.length,!!state.live] :
+    tab === 'patch' ? [state.exported,state.canReexport,state.patch,patchRead?.error,typeof patchRead?.text] : [state.result,state.acceptance];
   const rebuild = changed('view',[state.sessionId,state.runId,tab,data]) || force;
   const live = tab === 'chat' && state.live;
   if (!rebuild && !live) return;
@@ -308,7 +392,7 @@ function renderView(force = false) {
   if (rebuild) {
     if (tab === 'chat') view.replaceChildren(chat());
     else if (tab === 'patch') view.replaceChildren(patches());
-    else view.replaceChildren(el('h2','','执行结果'),el('pre','result-text',state.result || '当前提交还没有执行结果。'));
+    else view.replaceChildren(acceptanceView());
   }
   if (live) {
     const tool = state.steps.find(s => s.parent === live.turn && s.status === '已开始');

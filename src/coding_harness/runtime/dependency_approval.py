@@ -20,7 +20,9 @@ HINT = (
 DESKTOP_HINT = (
     "Use run_command.verification to describe a concrete project check. Attempt the actual "
     "check even if a discovery probe suggests its dependency is missing. A blocked check can "
-    "request user-approved installation. Use the actual runtime or browser for behavior checks."
+    "request user-approved installation. Use the actual runtime or browser for behavior checks. "
+    "In your final answer, put concrete requested behaviors that still need verification under "
+    "the heading '未验证项' or 'Unverified items'. Distinguish observations from proposed checks."
 )
 
 

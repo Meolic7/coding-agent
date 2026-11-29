@@ -55,4 +55,11 @@ select,input { color:var(--ink); background:var(--paper); border:1px solid var(-
 #progress-hint { margin-top:6px; font-size:13px; color:var(--ink); border-inline-start:2px solid var(--control); padding-inline-start:8px }
 #confirmation-body,.result-text { white-space:pre-wrap; overflow-wrap:anywhere }
 #confirmation-body { max-width:48ch }
+.acceptance { border-bottom:1px solid var(--line); padding-bottom:16px; margin-bottom:16px; overflow-wrap:anywhere }
+.acceptance h3 { margin:15px 0 5px; font-size:15px }
+.acceptance p { margin:5px 0 }
+.evidence-group>summary { cursor:pointer; color:var(--ink); padding:5px 0 }
+.evidence-check { border-inline-start:2px solid var(--line); padding:5px 10px; margin:8px 0 }
+.evidence-check code,.evidence-check small { display:block; white-space:pre-wrap; overflow-wrap:anywhere }
+.evidence-check pre { max-height:28vh; overflow:auto }
 @media(max-width:500px){ #project { margin-left:auto; padding:4px } .brand { flex-shrink:0 } }

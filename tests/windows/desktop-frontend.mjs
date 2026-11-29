@@ -36,6 +36,13 @@ function installFixture() {
     ],
     usage: { turns: 3, calls: 3, accounted: 8412, limit: 1000000, maxTurns: 60, maxCalls: 120, strategy: 'evidence_summary' },
     result: '6 项测试通过。', exported: true, canReexport: false,
+    acceptance: {
+      files_label:'1 个文件变更',files:[['update','ledger/importer.py']],simulated:false,
+      checks:[{tool_call_id:'check',command:'python -m pytest -q',cwd:'src',check:'导入 CSV',
+        status:'通过',exit_code:0,reason:'',before_edit:false,superseded:false}],
+      other_commands:[],grades:[],unverified:[],reported:'- 人工确认 Windows 文件选择器',
+      requirements:['导入 CSV 时跳过空白行。'],
+    },
     patch: { summary: '修改 1 个文件', files: [{ path: 'ledger/importer.py', operation: 'update', size: 483 }], available: true, hash: 'test-hash', project, status: 'COMPLETED' },
     settings, choices: { model: ['Flash'], effort: ['关闭', '高'], strategy: ['工具证据摘要'], mode: ['手动审批', '自动审批'] },
   };
@@ -213,6 +220,15 @@ try {
   await eventually(() => evaluate("document.querySelector('#stop').disabled && recordedActions.some(a => a.name==='stop' && a.payload.control==='active-job')"), 'stop the active job');
   await evaluate("showProgress(null)");
   await eventually(() => evaluate("!document.querySelector('#live-text') && document.querySelector('.answer strong') && !document.querySelector('#view').textContent.includes('第一段')"), 'final transcript replaces preview');
+  await click('[data-tab="result"]');
+  assert.ok(await visible('.acceptance'));
+  for (const value of ['1 个文件变更','退出码 0','python -m pytest -q','目录 src','人工确认 Windows 文件选择器']) {
+    assert.ok(await evaluate('document.querySelector(".acceptance").innerText.includes('+JSON.stringify(value)+')'),value);
+  }
+  await click('.acceptance .evidence-group summary');
+  await eventually(() => evaluate('document.querySelector(".acceptance").innerText.includes("ledger/importer.py")'), 'actual changed file');
+  await click('.acceptance .review');
+  await eventually(() => visible('.diff'), 'diff from acceptance summary');
   console.log('Approval and navigation passed.');
 } finally {
   if (browser) {

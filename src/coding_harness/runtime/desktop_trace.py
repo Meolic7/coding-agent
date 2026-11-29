@@ -26,6 +26,7 @@ from coding_harness.contracts.types import (
 from coding_harness.models.configuration import ResolvedModel
 from coding_harness.models.openai_compatible import request_body
 from coding_harness.runtime.dependency_approval import pending_request
+from coding_harness.runtime.desktop_acceptance import Acceptance, summarize
 from coding_harness.runtime.run_setup import load_setup, tool_schema_hash
 from coding_harness.state.sqlite import SQLiteStore
 from coding_harness.tools.schema import definitions
@@ -103,6 +104,7 @@ class Trace:
     can_reexport: bool = False
     verification: str = ""
     progress_hint: str = ""
+    acceptance: Acceptance | None = None
     dependency_request: dict[str, JsonValue] | None = None
 
     @property
@@ -174,6 +176,11 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
         messages = prefix + store.messages(rid)
         records = {r.model_turn_id: r for r in store.model_requests(rid)}
         attempts = {a.tool_call_id: a for a in store.attempts(rid)}
+        acceptance = (
+            summarize(state, store, run, events, list(attempts.values()))
+            if run.status not in {"CREATED", "RUNNING", "WAITING_APPROVAL"}
+            else None
+        )
         try:
             setup = load_setup(store, state, rid) if records else None
         except (OSError, ValueError):
@@ -488,6 +495,7 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
         and any(e.kind == "workspace.prepared" for e in events)
         and not any(e.kind in {"workspace.exported", "workspace.cleaned"} for e in events),
         verification=notes,
+        acceptance=acceptance,
         progress_hint=str(latest.data.get("progress_hint", ""))
         if latest and run.status == "RUNNING"
         else "",

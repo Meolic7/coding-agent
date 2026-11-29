@@ -1,6 +1,5 @@
 import asyncio
 import importlib
-import sys
 import time
 from contextlib import closing
 from pathlib import Path
@@ -78,6 +77,7 @@ def test_stop_before_announcement_or_during_model(desktop, monkeypatch, during_m
     state = wait_state(controller, lambda s: not s["busy"] and s["status"] == "已取消")
     assert not state["control"] and model_started.is_set() == during_model
     assert state["usage"]["turns"] == int(during_model)
+    assert state["acceptance"]["simulated"] and state["acceptance"]["unverified"]
     assert {"用户请求停止", "执行器停止确认"} <= {s["title"] for s in state["steps"]}
     assert not controller.action("stop", {"control": ticket})["ok"]
 
