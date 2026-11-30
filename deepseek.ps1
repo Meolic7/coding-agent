@@ -7,7 +7,7 @@ param(
     [Parameter(ParameterSetName = 'Run')][switch]$Json,
     [Parameter(ParameterSetName = 'Run')][ValidateSet('deepseek-flash','deepseek-v4-pro')][string]$Model = 'deepseek-flash',
     [Parameter(ParameterSetName = 'Run')][ValidateSet('off','low','high','max')][string]$Effort,
-    [Parameter(ParameterSetName = 'Run')][ValidateRange(128, 1000000)][int]$InputLimit,
+    [Parameter(ParameterSetName = 'Run')][ValidateRange(128, 2000000)][int]$InputLimit,
     [Parameter(ParameterSetName = 'Run')][ValidateRange(1, 384000)][int]$OutputLimit
 )
 
@@ -52,9 +52,14 @@ try {
     $image = ($probe | ConvertFrom-Json).docker.image_id
     if ($image -notmatch '^sha256:[a-f0-9]{64}$') { throw 'Missing local execution image.' }
 
-    $env:HARNESS_DEEPSEEK_BASE_URL = 'https://api.deepseek.com'
-    $env:HARNESS_DEEPSEEK_MODEL = $Model
-    if (-not $originalKey) {
+    $custom = $InputJson -and $request.compatible_config
+    if ($custom) {
+        $profilePath = [string]$request.compatible_config
+    } else {
+        $env:HARNESS_DEEPSEEK_BASE_URL = 'https://api.deepseek.com'
+        $env:HARNESS_DEEPSEEK_MODEL = $Model
+    }
+    if (-not $custom -and -not $originalKey) {
         if (-not (Test-Path -LiteralPath $keyFile)) {
             throw 'Run deepseek.ps1 -SetKey first, or set DEEPSEEK_API_KEY for this session.'
         }

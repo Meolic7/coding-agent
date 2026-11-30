@@ -50,6 +50,9 @@ select,input { color:var(--ink); background:var(--paper); border:1px solid var(-
 #fields { margin:16px 0 }
 #fields label { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; text-align:start; align-items:center; font-size:14px; margin-bottom:8px }
 #fields input,#fields select { width:100%; min-width:0; padding:6px }
+#fields [hidden] { display:none }
+.model-connection { min-width:0; margin:10px 0 14px; padding:10px; border:1px solid var(--line); border-radius:4px }
+#fields .model-connection input[type=checkbox] { width:auto; justify-self:start }
 #notice,#problem,#settings-error { font-size:13px; text-align:start; white-space:pre-line; overflow-wrap:anywhere; max-height:14vh; overflow:auto; margin-top:6px }
 #notice { color:var(--muted) }
 #progress-hint { margin-top:6px; font-size:13px; color:var(--ink); border-inline-start:2px solid var(--control); padding-inline-start:8px }

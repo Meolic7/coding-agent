@@ -1,4 +1,4 @@
-"""Chinese Windows workbench for DeepSeek runs and their local execution history."""
+"""Chinese Windows workbench for model runs and their local execution history."""
 
 import asyncio
 import ctypes
@@ -11,11 +11,12 @@ import sys
 import tempfile
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
-from dataclasses import asdict, dataclass
+from contextlib import ExitStack, closing
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from threading import RLock
 
+from filelock import FileLock
 from platformdirs import user_data_path
 
 from coding_harness.context.history import conversation_turns
@@ -25,6 +26,7 @@ from coding_harness.evaluation.files import EvaluationDirectory
 from coding_harness.memory.saved_rules import MAX_RULE_CHARS, SavedRules
 from coding_harness.memory.service import project_identity
 from coding_harness.runtime.dependency_approval import decide
+from coding_harness.runtime.desktop_models import CustomModel
 from coding_harness.runtime.desktop_titles import DesktopTitles
 from coding_harness.runtime.desktop_trace import read_trace, session_history, verification_notes
 from coding_harness.runtime.retained_export import recover_retained_export
@@ -94,8 +96,34 @@ def launch_task(project, task, budget, announce, *, model_options=None):
     request = dict(
         project=project, task=task, max_total_tokens=budget, announce_run=True, state_dir=str(STATE)
     )
-    if model_options:
-        request.update(model_options)
+    request.update(model_options or {})
+    connection = request.pop("connection", None)
+    env = {
+        **os.environ,
+        "HARNESS_DESKTOP_VERIFICATION": "1",
+        "HARNESS_DESKTOP_STREAM": "1",
+        "HARNESS_DESKTOP_RULES": "1",
+        "PSModulePath": str(powershell.parent / "Modules"),
+    }
+    with ExitStack() as resources:
+        if connection:
+            with (ROOT / "model.deepseek.toml").open("rb") as stream:
+                profile = tomllib.load(stream)
+            model_profile = connection.config().model_dump()
+            model_profile["request_timeout_seconds"] = profile["model"]["request_timeout_seconds"]
+            profile["model"] = model_profile
+            profile.pop("pricing", None)
+            folder = Path(resources.enter_context(tempfile.TemporaryDirectory()))
+            path = folder / "model.json"
+            path.write_text(json.dumps(profile), encoding="utf-8")
+            request["compatible_config"] = str(path)
+            env.pop("DEEPSEEK_API_KEY", None)
+            env.pop("HARNESS_MODEL_API_KEY", None)
+            env.update(connection.environment())
+        return _launch_request(powershell, request, env, announce)
+
+
+def _launch_request(powershell, request, env, announce):
     with (
         tempfile.TemporaryFile() as errors,
         subprocess.Popen(
@@ -114,13 +142,7 @@ def launch_task(project, task, budget, announce, *, model_options=None):
             stdout=subprocess.PIPE,
             stderr=errors,
             creationflags=subprocess.CREATE_NO_WINDOW,
-            env={
-                **os.environ,
-                "HARNESS_DESKTOP_VERIFICATION": "1",
-                "HARNESS_DESKTOP_STREAM": "1",
-                "HARNESS_DESKTOP_RULES": "1",
-                "PSModulePath": str(powershell.parent / "Modules"),
-            },
+            env=env,
         ) as proc,
     ):
         proc.stdin.write(json.dumps(request).encode("ascii"))
@@ -425,9 +447,24 @@ class DesktopController:
             read_timeout_seconds=model.get("read_timeout_seconds", 90),
         )
         self.limits_path = STATE / "desktop-token-limits.json"
+        self.profiles = {}
+        self.builtin_limits = {key: self.settings[key] for key in ("input", "output")}
         try:
             saved = json.loads(self.limits_path.read_text(encoding="utf-8"))
-            self.settings.update(self._limits(self.settings | saved))
+            profiles = {p["name"]: CustomModel(**p) for p in saved.get("profiles", [])}
+            selection = saved.get("model", "Flash")
+            if selection not in (*MODELS, *profiles):
+                raise ValueError("找不到保存的模型配置")
+            selected = profiles.get(selection)
+            self.settings.update(
+                self._limits(self.settings | saved, selected.window if selected else None)
+            )
+            self.settings["model"] = selection
+            self.profiles = profiles
+            self.choices["model"] = [*MODELS, *profiles]
+            self.builtin_limits = saved.get("builtin_limits") or {
+                key: self.settings[key] for key in ("input", "output")
+            }
         except (OSError, KeyError, TypeError, ValueError):
             pass
         try:
@@ -442,9 +479,9 @@ class DesktopController:
         with self._lock:
             return self._job is not None and not self._job.done()
 
-    def _limits(self, data):
+    def _limits(self, data, window=None):
         inputs, outputs, total = validate_limits(
-            data["input"], data["output"], data["total"], self.window_limit, self.reserve
+            data["input"], data["output"], data["total"], window or self.window_limit, self.reserve
         )
         turns, calls = validate_call_limits(data["max_model_turns"], data["max_tool_calls"])
         timeouts = {}
@@ -464,20 +501,75 @@ class DesktopController:
 
     def _settings(self, data):
         labels = {key: data[key] for key in self.choices}
-        if any(value not in self.choices[key] for key, value in labels.items()):
+        profiles = self.profiles.copy()
+        selected = labels["model"]
+        if any(value not in self.choices[key] for key, value in labels.items() if key != "model"):
             raise ValueError("请选择列表中的设置值。")
-        limits = self._limits(data)
+        custom = data.get("custom")
+        if custom:
+            selected = custom["name"].strip()
+            if selected in (*MODELS, "__new__") or (
+                labels["model"] == "__new__" and selected in profiles
+            ):
+                raise ValueError("这个配置名称已经使用。")
+            if labels["model"] not in ("__new__", selected):
+                raise ValueError("模型配置名称与选择不一致。")
+            if type(custom["window"]) is not int or not 128 <= custom["window"] <= 2000000:
+                raise ValueError("请按服务商规格填写上下文窗口，最大为 2,000,000。")
+            limits = self._limits(data, custom["window"])
+            profiles[selected] = CustomModel.edited(
+                custom, profiles.get(selected), limits["input"], limits["output"]
+            )
+            labels["model"] = selected
+        else:
+            if selected not in self.choices["model"]:
+                raise ValueError("请选择模型或添加自定义配置。")
+            limits = self._limits(data, profiles[selected].window if selected in profiles else None)
+            if selected in profiles:
+                profiles[selected] = replace(
+                    profiles[selected], input=limits["input"], output=limits["output"]
+                )
+        builtin = (
+            self.builtin_limits
+            if selected in profiles
+            else {k: limits[k] for k in ("input", "output")}
+        )
         self.limits_path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=self.limits_path.parent, delete=False
-        ) as stream:
-            temp = Path(stream.name)
-        try:
-            temp.write_text(json.dumps(limits), encoding="utf-8")
-            temp.replace(self.limits_path)
-        finally:
-            temp.unlink(missing_ok=True)
+        with FileLock(self.limits_path.with_suffix(".lock"), timeout=3):
+            on_disk = {}
+            if self.limits_path.exists():
+                saved = json.loads(self.limits_path.read_text(encoding="utf-8"))
+                on_disk = {p["name"]: CustomModel(**p) for p in saved.get("profiles", [])}
+                if selected in profiles:
+                    builtin = saved.get("builtin_limits", builtin)
+            if selected in profiles:
+                if on_disk.get(selected) != self.profiles.get(selected):
+                    raise ValueError("另一个窗口已修改同名配置。请重新启动桌面端，载入最新设置。")
+                on_disk[selected] = profiles[selected]
+            profiles = on_disk
+            stored = dict(
+                limits,
+                model=selected,
+                profiles=[asdict(p) for p in profiles.values()],
+                builtin_limits=builtin,
+            )
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self.limits_path.parent, delete=False
+            ) as stream:
+                temp = Path(stream.name)
+            try:
+                temp.write_text(json.dumps(stored), encoding="utf-8")
+                temp.replace(self.limits_path)
+            finally:
+                temp.unlink(missing_ok=True)
         self.settings = labels | limits
+        self.profiles = profiles
+        self.builtin_limits = builtin
+        self.choices["model"] = [*MODELS, *profiles]
+
+    def _selected_model(self):
+        label = self.settings["model"]
+        return self.profiles[label] if label in self.profiles else MODELS[label]
 
     def _chat_messages(self, store, head):
         messages = []
@@ -552,7 +644,7 @@ class DesktopController:
         # two exchanges, read from run fields so tool results stay out of the title request.
         recent_ids = [rid for rid, _ in reversed(turns[:2])]
         self._title_jobs[sid] = self._title_pool.submit(
-            self._generate_title, sid, MODELS[self.settings["model"]], turns[-1][0], recent_ids
+            self._generate_title, sid, self._selected_model(), turns[-1][0], recent_ids
         )
 
     def _generate_title(self, sid, model, first_id, recent_ids):
@@ -565,6 +657,17 @@ class DesktopController:
                 if store.read_session(sid).deleted_at:
                     self._title_cache.discard(sid)
                     return None
+                endpoint = (
+                    model.base_url if isinstance(model, CustomModel) else "https://api.deepseek.com"
+                )
+                for rid in {first_id, *recent_ids}:
+                    requests = store.model_requests(rid)
+                    if requests and requests[0].reservation.profile.endpoint_hash != content_hash(
+                        endpoint
+                    ):
+                        return None
+                    if not requests and isinstance(model, CustomModel):
+                        return None
                 first = store.read_run(first_id).task_text
                 recent = []
                 for rid in recent_ids:
@@ -599,7 +702,7 @@ class DesktopController:
         ]
         if live_text:
             recent.append(dict(role="assistant", text=live_text))
-        model = MODELS[self.settings["model"]]
+        model = self._selected_model()
         rules = SavedRules(STATE)
         self._suggestion_notice = ""
 
@@ -863,6 +966,8 @@ class DesktopController:
                 status=status,
                 choices=self.choices,
                 settings=self.settings,
+                modelProfiles=[p.public() for p in self.profiles.values()],
+                builtinLimits=self.builtin_limits,
                 requestTimeoutSeconds=self.request_timeout,
             )
 
@@ -1065,8 +1170,6 @@ class DesktopController:
             options = dict(
                 continue_from=self.sessions[self.sid][0][0] if self.sid else None,
                 context_strategy=STRATEGIES[s["strategy"]],
-                model=MODELS[s["model"]],
-                effort=EFFORTS[s["effort"]],
                 input_limit=s["input"],
                 output_limit=s["output"],
                 max_model_turns=s["max_model_turns"],
@@ -1074,6 +1177,11 @@ class DesktopController:
                 connect_timeout_seconds=s["connect_timeout_seconds"],
                 read_timeout_seconds=s["read_timeout_seconds"],
             )
+            selected = self._selected_model()
+            if isinstance(selected, CustomModel):
+                options["connection"] = selected
+            else:
+                options.update(model=selected, effort=EFFORTS[s["effort"]])
             self.notice = "正在检查 Docker 并创建运行…"
             self._pending = task
             self._kind = "send"
@@ -1115,7 +1223,7 @@ class DesktopController:
 
         return StudyDesktop(
             STATE / "study" / "notebooks.sqlite3",
-            lambda: MODELS[self.settings["model"]],
+            self._selected_model,
             choose,
             save,
         )

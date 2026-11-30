@@ -9,6 +9,7 @@ import httpx
 import study_services
 
 from coding_harness.memory.saved_rules import MAX_RULE_CHARS, SavedRule
+from coding_harness.runtime.desktop_models import CustomModel
 
 # This inexpensive gate only decides whether to ask the model. The meaning of a
 # reference such as “这样” comes from the conversation, not from a phrase mapping.
@@ -84,7 +85,10 @@ class PreferenceProposal:
 
 
 def extract_preference(
-    model: str, history: Sequence[dict], user_text: str, existing_rules: Sequence[SavedRule] = ()
+    model: str | CustomModel,
+    history: Sequence[dict],
+    user_text: str,
+    existing_rules: Sequence[SavedRule] = (),
 ) -> PreferenceProposal | None:
     """Return a proposal only. Storage and scope always belong to the confirmation flow."""
     cue = _CUE.search(user_text)
@@ -108,9 +112,9 @@ def extract_preference(
     try:
         raw = study_services.complete(model, messages, limit=400).strip()
     except httpx.HTTPStatusError as exc:
-        raise ValueError(f"DeepSeek 提炼请求失败（HTTP {exc.response.status_code}）。") from None
+        raise ValueError(f"模型提炼请求失败（HTTP {exc.response.status_code}）。") from None
     except Exception:
-        raise ValueError("未能从 DeepSeek 取得完整的规则建议，请检查连接及凭据。") from None
+        raise ValueError("未取得完整的规则建议，请检查模型连接及凭据。") from None
     if fence := _FENCE.fullmatch(raw):
         raw = fence[1]
     try:
@@ -137,4 +141,4 @@ def extract_preference(
         conflicts = tuple(r.id for i, r in enumerate(existing_rules, 1) if i in refs)
         return PreferenceProposal(rule.strip(), conflicts)
     except ValueError:
-        raise ValueError("DeepSeek 返回的规则建议格式无效。") from None
+        raise ValueError("模型返回的规则建议格式无效。") from None

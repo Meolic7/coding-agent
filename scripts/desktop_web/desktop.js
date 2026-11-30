@@ -555,6 +555,7 @@ function render() {
   $('#status').textContent = state.busy ? state.status : '';
   $('#count').textContent = state.patch ? state.patch.files.length : '';
   $('#model-name').textContent = state.settings.model;
+  $('#study-model').textContent = state.settings.model;
   $('#mode-name').textContent = state.settings.mode;
   message($('#notice'),state.notice);
   message($('#progress-hint'),state.progressHint);
@@ -585,7 +586,10 @@ function settings(focusMode = false) {
     const row = el('label','',label);
     const options = state.choices[name];
     const field = el(options ? 'select' : 'input');
-    if (options) field.append(...options.map(v=>new Option(v,v)));
+    if (options) {
+      field.append(...options.map(v=>new Option(v,v)));
+      if (name === 'model') field.add(new Option('添加自定义模型…','__new__'));
+    }
     else { field.type='number'; field.min='1'; field.step='1'; field.required=true; }
     if (name.endsWith('_timeout_seconds')) field.max='300';
     field.name=name; field.value=state.settings[name]; row.append(field); nodes.append(row);
@@ -594,20 +598,63 @@ function settings(focusMode = false) {
     nodes.append(el('p','run-meta','流式读取按两次收包之间的等待计时。单次请求总时限为 '+state.requestTimeoutSeconds+' 秒。'));
   }
   $('#fields').replaceChildren(nodes);
+  const form = $('#settings-form');
+  const f = form.elements;
+  function connectionFields(switched) {
+    form.querySelector('.model-connection')?.remove();
+    const pick = f.model.value;
+    const profile = (state.modelProfiles || []).find(p => p.name === pick);
+    const custom = profile || pick === '__new__';
+    f.effort.closest('label').hidden = !!custom;
+    if (switched) {
+      const limits = profile || (custom ? {input:16384,output:4096} : state.builtinLimits || state.settings);
+      f.input.value = limits.input; f.output.value = limits.output;
+    }
+    if (!custom) return;
+    f.model.closest('label').after($('#model-connection-template').content.cloneNode(true));
+    f.profileName.value = profile?.name || ''; f.profileName.readOnly = !!profile;
+    f.baseUrl.value = profile?.base_url || ''; f.modelId.value = profile?.model_id || '';
+    f.windowTokens.value = profile?.window || 32768;
+    f.outputField.value = profile?.output_field || 'max_tokens';
+    f.streamUsage.checked = profile?.stream_usage ?? true;
+    function keyState() {
+      const same = profile?.has_key && f.baseUrl.value.trim().replace(/\/+$/,'') === profile.base_url;
+      f.apiKey.placeholder = same ? '已保存，留空沿用' : '远程服务必填';
+      f.clearKey.closest('label').hidden = !same;
+      if (!same) f.clearKey.checked = false;
+    }
+    f.baseUrl.addEventListener('input',keyState); keyState();
+    if (switched && !profile) f.profileName.focus();
+  }
+  f.model.addEventListener('change',()=>connectionFields(true));
+  connectionFields(false);
   message($('#settings-error'),''); $('#settings').showModal();
   if (focusMode) $('#fields [name=mode]').focus();
 }
 $('#settings-open').addEventListener('click',()=>settings());
 $('#mode-open').addEventListener('click',()=>settings(true));
 $('#settings-cancel').addEventListener('click',()=>$('#settings').close());
+$('#settings').addEventListener('close',event=>{
+  if (!event.currentTarget.open) $('#fields').replaceChildren();
+});
 $('#settings-form').addEventListener('submit',async event=>{
   event.preventDefault();
   const submit = event.submitter;
   if (submit.disabled) return;
-  const values = Object.fromEntries(new FormData(event.currentTarget));
-  for (const key of Object.keys(fields)) if (!state.choices[key]) values[key] = Number(values[key]);
+  const f = event.currentTarget.elements;
+  const submittedModel = f.model;
+  const values = Object.fromEntries(Object.keys(fields).map(key =>
+    [key,state.choices[key] ? f[key].value : Number(f[key].value)]));
+  if (f.profileName) values.custom = {
+    name:f.profileName.value,base_url:f.baseUrl.value,model_id:f.modelId.value,
+    window:Number(f.windowTokens.value),output_field:f.outputField.value,stream_usage:f.streamUsage.checked,
+    api_key:f.apiKey.value,clear_key:f.clearKey.checked
+  };
   submit.disabled=true;
-  try { await request('settings',values); await refresh(); $('#settings').close(); }
+  try {
+    await request('settings',values); await refresh();
+    if (submittedModel === f.model && $('#settings').open) $('#settings').close();
+  }
   catch (error) { message($('#settings-error'),error.message || String(error)); }
   finally { submit.disabled=false; }
 });

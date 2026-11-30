@@ -50,6 +50,14 @@ powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\deepseek.ps1 -Projec
 Docker 镜像，模型与工具调用上限取自配置文件。加上 `-Json` 可获得结构化结果；使用输出中的
 `run_id` 执行 `.\harness.cmd diff RUN_ID` 可审查补丁。[模型参数与预算](../model.deepseek.toml)
 
+## 添加模型服务
+
+双击桌面入口，打开「模型设置 → 模型 → 添加自定义模型…」。填写配置名称、Base URL、模型 ID 和该服务的 API Key。Base URL 填到 API 前缀，例如 `https://example.com/v1` 或 `http://127.0.0.1:1234/v1`。客户端会追加 `/chat/completions`。远程地址使用 HTTPS，本机回环服务可以留空密钥。
+
+模型服务需要支持 OpenAI Chat Completions 的流式响应和工具调用。按服务商规格填写上下文窗口及单轮输入、输出上限，选择对应的输出参数。对不接受 `stream_options.include_usage` 的服务可取消「请求流式用量」。
+
+可以保存多套配置，下次启动会恢复所选模型。新任务、只读助手、标题、偏好提炼和学习问答均使用所选连接。密钥使用 Windows 当前用户的 DPAPI 加密。编辑原地址时留空可沿用已有密钥，改为另一个远程地址时需填写该地址的密钥。
+
 ## 模型超时与用量
 
 在「模型设置」可调整连接超时和流式读取等待时间，默认分别为 30 秒和 90 秒，保存后对下次任务及其只读助手生效。读取时间按每次等待响应头或下一块数据计算。DeepSeek 配置另有 180 秒的整轮上限。展开「执行轨迹」里的模型请求，可以看到连接、TLS、发送请求、等待响应头、等首块数据和后续读流，以及触发超时的阶段。

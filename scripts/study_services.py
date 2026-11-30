@@ -1,4 +1,4 @@
-"""Public arXiv search and the desktop's DeepSeek teaching client."""
+"""Public arXiv search and the desktop's streaming teaching client."""
 
 import asyncio
 import json
@@ -12,6 +12,7 @@ from xml.etree import ElementTree as ET
 import httpx
 
 from coding_harness.models.sse import sse_data
+from coding_harness.runtime.desktop_models import CustomModel, unprotect_key
 
 ARXIV_ID = re.compile(r"(?:\d{4}\.\d{4,5}|[a-z][a-z0-9.-]*/\d{7})(?:v[1-9]\d*)?", re.I)
 ARXIV_LOCK = threading.Lock()
@@ -92,34 +93,26 @@ def api_key():
     location = Path(os.environ["LOCALAPPDATA"]) / "coding-harness/coding-harness/deepseek-key.dpapi"
     if not location.is_file():
         raise ValueError("请先运行 deepseek.ps1 -SetKey 保存 DeepSeek API Key。")
-    import clr
-
-    clr.AddReference("System.Security")
-    from System import Array, Byte
-    from System.Security.Cryptography import DataProtectionScope, ProtectedData
-
-    encrypted = bytes.fromhex(location.read_text(encoding="utf-8-sig").strip())
-    plain = ProtectedData.Unprotect(Array[Byte](encrypted), None, DataProtectionScope.CurrentUser)
-    try:
-        return bytes(plain).decode("utf-16-le")
-    finally:
-        Array.Clear(plain, 0, plain.Length)
+    return unprotect_key(location.read_text(encoding="utf-8-sig").strip())
 
 
 async def _completion(model, messages, limit, update):
+    if isinstance(model, CustomModel):
+        settings = model.resolve()
+        endpoint = settings.endpoint
+        key = settings.api_key.get_secret_value() if settings.api_key else None
+        body = {"model": settings.model, model.output_field: min(limit, model.output)}
+    else:
+        endpoint = "https://api.deepseek.com/chat/completions"
+        key = api_key()
+        body = {"model": model, "max_tokens": limit, "thinking": {"type": "disabled"}}
     async with (
         httpx.AsyncClient(timeout=90, follow_redirects=False) as client,
         client.stream(
             "POST",
-            "https://api.deepseek.com/chat/completions",
-            headers={"Authorization": "Bearer " + api_key()},
-            json=dict(
-                model=model,
-                messages=messages,
-                stream=True,
-                max_tokens=limit,
-                thinking={"type": "disabled"},
-            ),
+            endpoint,
+            headers={"Authorization": "Bearer " + key} if key else {},
+            json=dict(body, messages=messages, stream=True),
         ) as response,
     ):
         response.raise_for_status()

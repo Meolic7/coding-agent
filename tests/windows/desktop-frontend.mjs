@@ -166,8 +166,16 @@ try {
   spawn(executable, ['--headless=new', '--no-first-run', '--disable-background-networking', '--disable-extensions',
     '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { windowsHide: true, stdio: 'ignore' }).unref();
   const activePort = path.join(profile, 'DevToolsActivePort');
-  await eventually(() => existsSync(activePort), 'Edge');
-  const [port, browserPath] = (await readFile(activePort, 'utf8')).trim().split(/\s+/);
+  let port, browserPath;
+  await eventually(async () => {
+    try {
+      [port, browserPath] = (await readFile(activePort, 'utf8')).trim().split(/\s+/);
+      return /^\d+$/.test(port) && browserPath?.startsWith('/devtools/browser/');
+    } catch (error) {
+      if (['ENOENT','EBUSY','EPERM'].includes(error.code)) return false;
+      throw error;
+    }
+  }, 'Edge debugger ready');
   const host = '127.0.0.1:' + port;
   browser = await connect('ws://' + host + browserPath);
   const pages = await (await fetch('http://' + host + '/json/list')).json();
@@ -198,6 +206,19 @@ try {
   assert.match(await evaluate("document.querySelector('#fields').textContent"), /总时限为 180 秒/);
   await evaluate("document.querySelector('[name=read_timeout_seconds]').value='75'; document.querySelector('#settings-form .send').click()");
   await eventually(() => evaluate("recordedActions.some(a=>a.name==='settings' && a.payload.read_timeout_seconds===75 && a.payload.connect_timeout_seconds===30)"), 'saved timeout values');
+  await eventually(() => evaluate("!document.querySelector('#settings').open"), 'settings closed');
+  await click('#settings-open');
+  await evaluate(`(() => {
+    const f = document.querySelector('#settings-form').elements;
+    f.model.value = '__new__'; f.model.dispatchEvent(new Event('change'));
+    f.profileName.value = '测试模型'; f.modelId.value = 'vendor/chat'; f.baseUrl.value = 'https://example.test/v1';
+    f.apiKey.value = 'fixture-only';
+  })()`);
+  assert.equal(await evaluate("document.querySelector('[name=apiKey]').type"), 'password');
+  assert.equal(await evaluate("document.querySelector('[name=input]').value"), '16384');
+  await click('#settings-form .send');
+  await eventually(() => evaluate("recordedActions.some(a=>a.name==='settings' && a.payload.custom?.model_id==='vendor/chat' && a.payload.custom.api_key==='fixture-only')"), 'custom model saved');
+  await eventually(() => evaluate("!document.querySelector('[name=apiKey]')"), 'password cleared');
   const history = [
     {id:'session-1',title:'整理导入退款数据并检查空行导致的统计问题'.repeat(4),preview:'请用给出的 CSV 样本复现账单错误。'},
     {id:'session-2',title:'LongUnbrokenSessionTitle'.repeat(8)},

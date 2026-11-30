@@ -169,6 +169,8 @@ def load_config(explicit_path: Path | None, default_path: Path) -> Config:
     path = explicit_path if explicit_path is not None else default_path
     if not path.exists() and explicit_path is None:
         return Config()
+    if explicit_path is not None and path.suffix.lower() == ".json":
+        return Config.model_validate_json(path.read_bytes())
     with path.open("rb") as stream:
         # tomllib gives TOML floats/ints their actual types; no permissive schema coercion.
         return Config.model_validate(tomllib.load(stream))
