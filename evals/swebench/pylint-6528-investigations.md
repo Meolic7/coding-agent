@@ -32,3 +32,37 @@ The investigator-enabled model made all 30 requests itself. With one run per arm
 To repeat the comparison, import the base snapshot twice and run the same public task with the settings above, using `parallel_investigation = false` and then `true` at the top level of the harness configuration. Export each complete patch as one SWE-bench prediction, including empty patches. Use the same instance and a different grader run ID for each prediction file.
 
 The local artifact directory is `swebench-results/parallel-pylint-13`. It contains each arm's effective configuration, run ledger, exported prediction and grader result. The complete nonempty patch has SHA-256 `4d103e257d71d24f1fa8fac47d7cbb2e07ed292eee4415c335cdc9afcd822876`.
+
+## Follow-up with two investigators explicitly requested
+
+Reconstructing the optional run's first request with the six advertised tools, including `investigate`, reproduced its recorded SHA-256. The request left tool selection to DeepSeek. Its first six calls were one directory listing, three searches and two file reads. The ledger recorded zero attempted delegations.
+
+For the follow-up, we prepended the following instruction and two LF characters to the original task. The solver received a fresh workspace and session, the same model settings, and the same shared limits. The comparison reuses the preceding single-agent run.
+
+> 本次评测要求：首先调用一次 investigate，在同一个调用的 questions 数组中给出两个不同、可独立调查的问题，让两名只读助手并行调查。请自行决定如何分工。收到两份调查结果后，由主 agent 负责修改代码和验证。
+
+The main agent's first tool call dispatched both questions together. The two investigations overlapped for 39.5 seconds, measured from their first model requests through their completion events. Each investigator made five model requests and eight successful read-only tool calls.
+
+| Investigator's question | Evidence returned to the main agent | Charged tokens |
+| --- | --- | ---: |
+| How does recursive file discovery apply the ignore settings? | Read `pylint/lint/pylinter.py` and `pylint/lint/expand_modules.py`. The final model request returned `MODEL_STOP_LENGTH` at its 2,048-token output limit. The harness returned excerpts of the collected evidence. | 29,301 |
+| Where do the matching utilities live, and how does non-recursive discovery use them? | Searched for candidate helpers and read `pylint/utils/utils.py`. Returned a report distinguishing search results from questions still open. | 17,916 |
+
+| Metric | Earlier single agent | Two investigators requested |
+| --- | ---: | ---: |
+| Official SWE-bench result | Empty patch, 0/1 resolved | Resolved, 1/1 |
+| Issue tests / regression tests | Grader skipped empty patch | 4/4 and 171/171 |
+| Main / investigator model requests | 31 / 0 | 19 / 10 |
+| Main / investigator tool calls | 45 / 0 | 21 / 16 |
+| First successful edit | None | Main turn 13, 285.6 s from run start |
+| Provider-confirmed tokens | 853,245 | 216,571 across 23 requests |
+| Requests without usage / tokens held for them | 0 / 0 | 6 / 599,034 |
+| Ledger occupancy / unused budget | 853,245 / 146,755 | 815,605 / 184,395 |
+| Solver wall time, including workspace preparation | 161.74 s | 382.31 s |
+| Exported patch size | 0 bytes | 4,114 bytes |
+
+The main agent received both investigation results and made the two successful edits to `pylint/lint/expand_modules.py` and `pylint/lint/pylinter.py`. Six main-agent requests timed out, including the last three. The harness stopped with `MODEL_REQUEST_TIMEOUT` and exported the patch. Accounting retained the reservations for all six requests because the provider returned no usage. The actual total token use and the corresponding cost difference remain unknown. The measured time from run start to the first model request was 35.7 s for the baseline and 102.2 s for this run.
+
+The official grader evaluated the exact exported patch and recorded four passing issue tests and 171 passing regressions. The earlier optional run also solved this instance with zero investigators. These three runs demonstrate that the delegated workflow can produce a passing patch, while leaving its average effect on success rate open.
+
+The run ID is `run_096da926d49447c5911fd17b988a8d53`. The local artifacts are in `swebench-results/pylint-two-investigators-14`. The task SHA-256 is `6d8bbe16bdf696dcd2332e674fba53d9d0f4254280a0a824a35bee782210a43a` and the patch SHA-256 is `b25055f57ca81e6ef508553c28bb010f8e72815ffb01b296696137588850e903`. The workspace manifest and saved effective configuration matched the earlier optional run.
