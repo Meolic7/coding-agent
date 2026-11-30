@@ -26,3 +26,5 @@ stream_usage = true
 deepseek_thinking = "disabled"
 system_prompt_version = 5
 request_timeout_seconds = 180
+connect_timeout_seconds = 30
+read_timeout_seconds = 90

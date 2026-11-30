@@ -59,9 +59,19 @@ def test_desktop_console(tmp_path, monkeypatch):
         wait_for(lambda s: not s["busy"])
         assert target.read_bytes() == b"done\n"
 
-        settings = app.state()["settings"] | {"max_model_turns": 70}
+        settings = app.state()["settings"] | {
+            "max_model_turns": 70,
+            "connect_timeout_seconds": 27,
+            "read_timeout_seconds": 78,
+        }
         assert app.action("settings", settings)["ok"]
         assert app.state()["settings"]["max_model_turns"] == 70
+        reopened = ui.DesktopController()
+        try:
+            assert reopened.settings["connect_timeout_seconds"] == 27
+            assert reopened.settings["read_timeout_seconds"] == 78
+        finally:
+            reopened.close()
         requests = []
 
         def offline_dispatch(project, task, budget, announce, mode, options):
@@ -73,6 +83,8 @@ def test_desktop_console(tmp_path, monkeypatch):
         assert wait_for(lambda s: not s["busy"])["notice"] == "离线启动测试"
         assert requests[0][1] == ui.MANUAL and requests[0][2]["continue_from"] == rid
         assert requests[0][2]["max_model_turns"] == 70
+        assert requests[0][2]["connect_timeout_seconds"] == 27
+        assert requests[0][2]["read_timeout_seconds"] == 78
         assert not app.action("delete", {"id": "wrong-session"})["ok"]
         assert app.action("delete", {"id": sid})["ok"]
         assert app.state()["sessions"] == []

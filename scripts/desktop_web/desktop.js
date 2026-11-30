@@ -521,7 +521,7 @@ function renderTrace() {
     if (row.title.textContent !== step.title) row.title.textContent = step.title;
     if (row.status.textContent !== step.status) {
       row.status.textContent = step.status;
-      row.group.classList.toggle('failed', /失败|拒绝|超限|异常|未完成/.test(step.status));
+      row.group.classList.toggle('failed', /失败|拒绝|超限|超时|异常|未完成/.test(step.status));
       row.loaded = false; row.load();
     }
   }
@@ -530,8 +530,14 @@ function renderTrace() {
     function setting(label,value) {
       const row = el('div','setting'); row.append(el('span','',label),el('code','',value)); usagePanel.append(row);
     }
+    if (usage.limit > 0) setting('预算占用',format.format(usage.accounted)+' / '+format.format(usage.limit));
+    if (usage.breakdown) {
+      const b = usage.breakdown;
+      setting('提供方已确认',format.format(b.confirmed));
+      setting('进行中预留',format.format(b.pending));
+      setting('未确认占用（缺 '+b.missing_receipts+' 份完整回执）',format.format(b.uncertain));
+    }
     if (usage.limit > 0) {
-      setting('累计 token',format.format(usage.accounted)+' / '+format.format(usage.limit));
       const meter = el('meter'); meter.min = 0; meter.max = usage.limit; meter.value = usage.accounted;
       meter.setAttribute('aria-label','累计预算使用量'); usagePanel.append(meter);
     }
@@ -570,7 +576,8 @@ function confirmAction(title,body,confirm,callback) {
 const fields = {
   model:'模型', effort:'思考强度', strategy:'上下文策略', mode:'写回审批',
   total:'任务总预算（tokens）', input:'单轮输入上限', output:'单轮输出上限',
-  max_model_turns:'最多模型轮数', max_tool_calls:'最多工具调用次数'
+  max_model_turns:'最多模型轮数', max_tool_calls:'最多工具调用次数',
+  connect_timeout_seconds:'连接超时（秒）', read_timeout_seconds:'流式读取等待（秒）'
 };
 function settings(focusMode = false) {
   const nodes = document.createDocumentFragment();
@@ -580,7 +587,11 @@ function settings(focusMode = false) {
     const field = el(options ? 'select' : 'input');
     if (options) field.append(...options.map(v=>new Option(v,v)));
     else { field.type='number'; field.min='1'; field.step='1'; field.required=true; }
+    if (name.endsWith('_timeout_seconds')) field.max='300';
     field.name=name; field.value=state.settings[name]; row.append(field); nodes.append(row);
+  }
+  if (state.requestTimeoutSeconds) {
+    nodes.append(el('p','run-meta','流式读取按两次收包之间的等待计时。单次请求总时限为 '+state.requestTimeoutSeconds+' 秒。'));
   }
   $('#fields').replaceChildren(nodes);
   message($('#settings-error'),''); $('#settings').showModal();

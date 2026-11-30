@@ -104,6 +104,8 @@ class Budget(Contract):
 
 
 class Usage(Contract):
+    # Local budget estimate when the provider does not confirm both token counts.
+    unconfirmed_estimate: int | None = Field(default=None, ge=0, exclude_if=lambda v: v is None)
     input_tokens: int | None = Field(default=None, ge=0, le=10**12)
     output_tokens: int | None = Field(default=None, ge=0, le=10**12)
     cached_input_tokens: int | None = Field(default=None, ge=0, le=10**12)

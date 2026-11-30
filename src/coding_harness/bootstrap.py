@@ -440,6 +440,12 @@ class LiveModelSetup:
     planner: ModelBudgetPlanner
 
 
+def _traced_model(planner: ModelBudgetPlanner, store: SQLiteStore) -> OpenAICompatibleModel:
+    model = OpenAICompatibleModel(planner.settings)
+    model.transport_observer = store.event
+    return model
+
+
 def prepare_live_model(config: Config) -> LiveModelSetup:
     if config.model is None:
         raise invalid("MODEL_CONFIGURATION_REQUIRED")
@@ -537,7 +543,7 @@ def build_live_run(
         sink,
         store,
         report,
-        OpenAICompatibleModel(planner.settings),
+        _traced_model(planner, store),
         run,
         artifacts,
         client=client,
@@ -691,7 +697,7 @@ def build_approval_continuation(
         model = ScriptedModel(script.turns[expected_run.model_turns :], retain_requests=False)
     else:
         planner = _saved_live_planner(setup)
-        model = OpenAICompatibleModel(planner.settings)
+        model = _traced_model(planner, store)
         window = planner.settings.config.context_window_tokens
         max_output = planner.settings.config.max_output_tokens
     return _assemble_docker(
@@ -752,7 +758,7 @@ def build_recovered_continuation(
             if exc.error.layer == "budget":
                 raise RecoveredRunRejected("RECOVERY_BUDGET_EXHAUSTED") from None
             raise SetupRejected(exc.error.code) from None
-        model = OpenAICompatibleModel(planner.settings)
+        model = _traced_model(planner, store)
     return _assemble_docker(
         state_dir,
         config,

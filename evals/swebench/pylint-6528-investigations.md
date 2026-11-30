@@ -66,3 +66,24 @@ The main agent received both investigation results and made the two successful e
 The official grader evaluated the exact exported patch and recorded four passing issue tests and 171 passing regressions. The earlier optional run also solved this instance with zero investigators. These three runs demonstrate that the delegated workflow can produce a passing patch, while leaving its average effect on success rate open.
 
 The run ID is `run_096da926d49447c5911fd17b988a8d53`. The local artifacts are in `swebench-results/pylint-two-investigators-14`. The task SHA-256 is `6d8bbe16bdf696dcd2332e674fba53d9d0f4254280a0a824a35bee782210a43a` and the patch SHA-256 is `b25055f57ca81e6ef508553c28bb010f8e72815ffb01b296696137588850e903`. The workspace manifest and saved effective configuration matched the earlier optional run.
+
+## Repeat with configurable transport timeouts
+
+One fresh DeepSeek run used the same explicit two-investigator instruction, source manifest, solver and grader images, and shared 1,000,000-token limit. The connection timeout was 30 seconds, the read inactivity timeout was 90 seconds, and the overall request deadline was 180 seconds. The benchmark runner also checked the authorized ceiling against potential exposure from missing receipts. All requests returned complete usage, so that check added no charge.
+
+| Metric | Result |
+| --- | ---: |
+| Official result | Resolved, 4/4 issue tests and 171/171 regressions |
+| Main / investigator model requests | 28 / 10 |
+| Main / investigator tool calls | 63 / 16 |
+| Confirmed input / output tokens | 852,970 / 22,161 |
+| Confirmed total / remaining budget | 875,131 / 124,869 |
+| HTTP timeouts / missing usage receipts | 0 / 0 |
+| Final in-flight reservations / unconfirmed token occupancy | 0 / 0 |
+| First edit / solver wall time | Main turn 19 at 334.5 s / 495.87 s |
+
+The first delegation launched both investigators. One returned a report and one hit its output limit during synthesis. The main agent edited `pylint/lint/expand_modules.py` and `pylint/lint/pylinter.py`. The desktop trace contained six transport milestones for each of the 38 requests, including all ten investigator requests. Controlled timeout tests separately exercised connection, response headers, first stream data and subsequent stream data, plus settlement across repeated failures with no receipts.
+
+The solver stopped with `MODEL_TOKEN_BUDGET` before sending its next request. The estimated input was 31,395 tokens and the conservative wire-size reservation was 153,164, above the remaining 124,869. The grader applied the exported 4,052-byte patch and passed all 175 tests. The preceding two-investigator run also passed, with six timeouts and 599,034 tokens held on missing receipts. Comparing these two runs cannot establish what caused those historical timeouts.
+
+Run `run_7a1cecef2a1545efadd86cf4492dea46` is stored in `swebench-results/pylint-timeouts-15`. The exported patch, prediction, and grader's copy all have SHA-256 `6a456119d1d738baf4f71cf1a5d34b333cb27ae3931f7ae575212c9df7cee235`.

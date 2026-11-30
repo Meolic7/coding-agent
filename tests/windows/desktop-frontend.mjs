@@ -18,8 +18,10 @@ function installFixture() {
   const settings = {
     model: 'Flash', effort: '高', strategy: '工具证据摘要', mode: '手动审批',
     input: 200000, output: 100000, total: 1000000, max_model_turns: 60, max_tool_calls: 120,
+    connect_timeout_seconds: 30, read_timeout_seconds: 90,
   };
   const state = {
+    requestTimeoutSeconds: 180,
     revision: 1, sessions: [{ id: 'session-1', title }], sessionId: 'session-1', runId,
     title, project, busy: false, notice: '', status: '已完成', turns: [{ id: runId, title }],
     messages: [
@@ -37,7 +39,8 @@ function installFixture() {
       { key: 'm3', parent: '', title: '第 3 轮模型请求', status: '已结算' },
       { key: 'e3', parent: 'm3', title: 'edit_file', status: '成功' },
     ],
-    usage: { turns: 3, calls: 3, accounted: 8412, limit: 1000000, maxTurns: 60, maxCalls: 120, strategy: 'evidence_summary' },
+    usage: { turns: 3, calls: 3, accounted: 8412, limit: 1000000, maxTurns: 60, maxCalls: 120, strategy: 'evidence_summary',
+      breakdown: {confirmed:8000,pending:0,uncertain:412,missing_receipts:1} },
     result: '6 项测试通过。', exported: true, canReexport: false,
     acceptance: {
       files_label:'1 个文件变更',files:[['update','ledger/importer.py']],simulated:false,
@@ -188,6 +191,13 @@ try {
     throw error;
   }
   assert.ok(await evaluate("[...document.querySelectorAll('.answer strong')].some(el => el.textContent==='回归测试通过')"), 'assistant markdown renders as styled text');
+  assert.ok(await evaluate("document.querySelector('#traceBody').textContent.includes('缺 1 份完整回执')"), 'unconfirmed budget visible beside confirmed usage');
+  await click('#settings-open');
+  assert.equal(await evaluate("document.querySelector('[name=connect_timeout_seconds]').value"), '30');
+  assert.equal(await evaluate("document.querySelector('[name=read_timeout_seconds]').value"), '90');
+  assert.match(await evaluate("document.querySelector('#fields').textContent"), /总时限为 180 秒/);
+  await evaluate("document.querySelector('[name=read_timeout_seconds]').value='75'; document.querySelector('#settings-form .send').click()");
+  await eventually(() => evaluate("recordedActions.some(a=>a.name==='settings' && a.payload.read_timeout_seconds===75 && a.payload.connect_timeout_seconds===30)"), 'saved timeout values');
   const history = [
     {id:'session-1',title:'整理导入退款数据并检查空行导致的统计问题'.repeat(4),preview:'请用给出的 CSV 样本复现账单错误。'},
     {id:'session-2',title:'LongUnbrokenSessionTitle'.repeat(8)},

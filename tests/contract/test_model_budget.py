@@ -258,6 +258,29 @@ def test_profile_without_cache_discount_can_price_missing_cached_count(store):
     assert store.model_requests(run.run_id)[0].accounted_cost_usd == "0.000028"
 
 
+def test_unknown_http_retries_release_inflight_slots_and_keep_usage_unknown(store):
+    from coding_harness.runtime.desktop_trace import TokenBreakdown
+
+    plan = planner()
+    run = active(store, plan, Budget(max_total_tokens=160))
+    for index, estimate in enumerate([0, 7, 9]):
+        key = f"turn_{index}"
+        reserve(store, run, plan, key)
+        store.record_model_failure(
+            run.run_id, key, "MODEL_REQUEST_TIMEOUT", Usage(unconfirmed_estimate=estimate)
+        )
+    reserve(store, run, plan, "turn_next")
+    records = store.model_requests(run.run_id)
+    totals = TokenBreakdown()
+    for record in records:
+        totals.include(record)
+    assert (totals.confirmed, totals.uncertain, totals.pending) == (0, 16, 136)
+    assert totals.missing_receipts == 3
+    assert all(r.usage.input_tokens is None and r.usage.output_tokens is None for r in records[:-1])
+    complete(store, run, "turn_next")
+    assert sum(r.accounted_tokens for r in store.model_requests(run.run_id)) == 28
+
+
 def test_failed_request_keeps_reservation_even_if_partial_usage_is_known(store):
     plan = planner(price())
     run = active(store, plan)

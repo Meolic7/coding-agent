@@ -2853,6 +2853,8 @@ def run(
     deepseek_effort: Annotated[Literal["off", "low", "high", "max"] | None, typer.Option()] = None,
     model_input_limit: Annotated[int | None, typer.Option(min=128, max=2000000)] = None,
     model_output_limit: Annotated[int | None, typer.Option(min=1, max=384000)] = None,
+    connect_timeout_seconds: Annotated[int | None, typer.Option(min=1, max=300)] = None,
+    read_timeout_seconds: Annotated[int | None, typer.Option(min=1, max=300)] = None,
     context_strategy: Annotated[
         Literal["none", "recent_only", "evidence_summary", "structured_summary"] | None,
         typer.Option(),
@@ -2863,7 +2865,16 @@ def run(
         raise typer.BadParameter("--continue-from requires a live project run")
     settings = options(ctx)
     config = settings.config()
-    if any(value is not None for value in (deepseek_effort, model_input_limit, model_output_limit)):
+    if any(
+        value is not None
+        for value in (
+            deepseek_effort,
+            model_input_limit,
+            model_output_limit,
+            connect_timeout_seconds,
+            read_timeout_seconds,
+        )
+    ):
         if config.model is None or (
             deepseek_effort is not None and config.model.deepseek_thinking is None
         ):
@@ -2872,6 +2883,10 @@ def run(
             )
             raise typer.Exit(2)
         profile = config.model.model_dump()
+        if connect_timeout_seconds is not None:
+            profile["connect_timeout_seconds"] = connect_timeout_seconds
+        if read_timeout_seconds is not None:
+            profile["read_timeout_seconds"] = read_timeout_seconds
         if deepseek_effort is not None:
             profile["deepseek_thinking"] = "disabled" if deepseek_effort == "off" else "enabled"
             profile["reasoning_effort"] = None if deepseek_effort == "off" else deepseek_effort

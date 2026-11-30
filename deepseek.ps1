@@ -73,6 +73,12 @@ try {
     if ($Effort) { $arguments += @('--deepseek-effort', $Effort) }
     if ($InputLimit) { $arguments += @('--model-input-limit', [string]$InputLimit) }
     if ($OutputLimit) { $arguments += @('--model-output-limit', [string]$OutputLimit) }
+    if ($InputJson -and $null -ne $request.connect_timeout_seconds) {
+        $arguments += @('--connect-timeout-seconds', [string]$request.connect_timeout_seconds)
+    }
+    if ($InputJson -and $null -ne $request.read_timeout_seconds) {
+        $arguments += @('--read-timeout-seconds', [string]$request.read_timeout_seconds)
+    }
     if ($InputJson -and $request.announce_run) { $arguments += '--announce-run' }
     if ($InputJson -and $null -ne $request.max_total_tokens) {
         $arguments += @('--max-total-tokens', [string]$request.max_total_tokens)

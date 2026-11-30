@@ -25,6 +25,7 @@ from coding_harness.contracts.types import (
 )
 from coding_harness.models.configuration import ResolvedModel
 from coding_harness.models.openai_compatible import request_body
+from coding_harness.models.transport_trace import PHASE_LABELS
 from coding_harness.runtime.dependency_approval import pending_request
 from coding_harness.runtime.desktop_acceptance import Acceptance, summarize
 from coding_harness.runtime.run_setup import load_setup, tool_schema_hash
@@ -68,7 +69,34 @@ def verification_notes(attempts: Iterable[ToolAttempt]) -> str:
     return "\n\n验证记录\n" + "\n".join(unresolved.values()) if unresolved else ""
 
 
-def budget_text(run: Run, accounted: int, reservation: int) -> str:
+@dataclass
+class TokenBreakdown:
+    confirmed: int = 0
+    pending: int = 0
+    uncertain: int = 0
+    missing_receipts: int = 0
+
+    def include(self, record: ModelRequestRecord) -> None:
+        if record.status == "RESERVED":
+            self.pending += record.accounted_tokens
+            return
+        usage = record.usage
+        confirmed = 0
+        if usage and usage.source == "provider":
+            confirmed = (usage.input_tokens or 0) + (usage.output_tokens or 0)
+        self.confirmed += confirmed
+        self.uncertain += max(0, record.accounted_tokens - confirmed)
+        if (
+            not usage
+            or usage.source != "provider"
+            or None in (usage.input_tokens, usage.output_tokens)
+        ):
+            self.missing_receipts += 1
+
+
+def budget_text(
+    run: Run, accounted: int, reservation: int, tokens: TokenBreakdown | None = None
+) -> str:
     cap = run.budget.max_total_tokens
     if cap is None:
         return "本次运行没有设置 token 总预算。"
@@ -79,6 +107,15 @@ def budget_text(run: Run, accounted: int, reservation: int) -> str:
     ]
     if reservation:
         lines.append(f"最近一次请求的预留  {reservation:,} tokens")
+    if tokens:
+        lines.extend(
+            [
+                f"提供方已确认  {tokens.confirmed:,} tokens",
+                f"进行中预留  {tokens.pending:,} tokens",
+                f"未确认的预算占用  {tokens.uncertain:,} tokens"
+                f"（{tokens.missing_receipts} 次请求缺少完整回执）",
+            ]
+        )
     if run.error and run.error.code == "MODEL_TOKEN_BUDGET":
         lines.append("剩余额度不足以预留下一次请求。可查看已保存的补丁，或调整预算后发起新任务。")
     return "\n".join(lines)
@@ -106,10 +143,11 @@ class Trace:
     progress_hint: str = ""
     acceptance: Acceptance | None = None
     dependency_request: dict[str, JsonValue] | None = None
+    tokens: TokenBreakdown | None = None
 
     @property
     def budget(self) -> str:
-        return budget_text(self.run, self.accounted, self.reservation)
+        return budget_text(self.run, self.accounted, self.reservation, self.tokens)
 
 
 def turn_context(
@@ -196,6 +234,9 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
             == tool_schema_hash(desktop_checks=True, investigations=investigations)
         )
     accounted = sum(r.accounted_tokens for r in records.values())
+    tokens = TokenBreakdown()
+    for ledger_entry in records.values():
+        tokens.include(ledger_entry)
     reservation = next((r.reservation.tokens for r in reversed(records.values())), 0)
     steps = [Step("task", "", "用户任务", "", run.task_text + "\n\n" + rid)]
     if prefix:
@@ -253,6 +294,11 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
     helper_reads = {
         e.payload["tool_call_id"]: e.payload for e in events if e.kind == "investigation.tool"
     }
+    network_stages = {
+        str(e.payload["model_turn_id"]): str(e.payload["phase"])
+        for e in events
+        if e.kind == "model.transport"
+    }
     for event in events:
         if event.kind in {"user.instruction_queued", "user.instruction_delivered"}:
             delivered = event.kind == "user.instruction_delivered"
@@ -285,6 +331,27 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
             )
         data = event.payload
         when = event.timestamp.astimezone().strftime("%H:%M:%S")
+        if event.kind == "model.transport":
+            phase = PHASE_LABELS.get(str(data.get("phase")), "网络请求")
+            timeout = data.get("timeout")
+            seconds = data.get("elapsed_seconds")
+            network_detail = f"{when}　{phase} · 请求开始后 {seconds} 秒"
+            if timeout:
+                network_detail += f"\n超时类型　{timeout}"
+                if data.get("limit_seconds") is not None:
+                    network_detail += (
+                        f"\n触发的时限　{data['limit_seconds']} 秒"
+                        f"\n距上次传输进展　{data['idle_seconds']} 秒"
+                    )
+            steps.append(
+                Step(
+                    event.event_id,
+                    str(data["model_turn_id"]),
+                    phase,
+                    "超时" if timeout else f"+{seconds} 秒",
+                    network_detail,
+                )
+            )
         if event.kind == "investigation.started":
             hid = str(data["helper_id"])
             outcome = helper_results.get(hid, {})
@@ -316,12 +383,18 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                 helper_usage = f"输入 {usage.input_tokens} · 输出 {usage.output_tokens} tokens"
             if receipt and receipt.error_code:
                 helper_usage += "\n" + receipt.error_code
+            if usage and usage.unconfirmed_estimate is not None:
+                helper_usage += f"\n未获完整回执，预算暂计 {usage.unconfirmed_estimate:,} tokens"
             steps.append(
                 Step(
                     helper_turn,
                     str(data["helper_id"]),
                     "助手模型请求",
-                    receipt.status if receipt else "STARTED",
+                    PHASE_LABELS.get(network_stages.get(helper_turn, ""), "请求中")
+                    if receipt and receipt.status == "RESERVED"
+                    else receipt.status
+                    if receipt
+                    else "STARTED",
                     f"{when}　{helper_usage}",
                 )
             )
@@ -472,10 +545,17 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
             inputs = u.input_tokens if u.input_tokens is not None else "未知"
             outputs = u.output_tokens if u.output_tokens is not None else "未知"
             detail = f"输入 {inputs}  ·  输出 {outputs} tokens\n\n" + detail
+            if u.unconfirmed_estimate is not None:
+                detail = (
+                    f"实际用量未完整确认 · 本地暂计 {u.unconfirmed_estimate:,} tokens"
+                    f" · 请求时预留 {record.reservation.tokens:,} tokens\n" + detail
+                )
         answer = messages[index] if index is not None else None
         if answer and answer.content:
             detail = "模型回复\n" + answer.content + "\n\n" + detail
         status = record.status if record else ("SETTLED" if answer else "STARTED")
+        if status == "RESERVED" and tid in network_stages:
+            status = PHASE_LABELS.get(network_stages[tid], "请求中")
         if tid in failed:
             status = "FAILED"
         detail = f"{event.timestamp.astimezone():%H:%M:%S}   第 {number} 轮\n\n" + detail
@@ -569,7 +649,7 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                 "",
                 "运行结果",
                 run.status,
-                detail + notes + "\n\n" + budget_text(run, accounted, reservation),
+                detail + notes + "\n\n" + budget_text(run, accounted, reservation, tokens),
             )
         )
     pending = pending_request(events) if run.status == "RUNNING" else None
@@ -588,6 +668,7 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
         and any(e.kind == "workspace.prepared" for e in events)
         and not any(e.kind in {"workspace.exported", "workspace.cleaned"} for e in events),
         verification=notes,
+        tokens=tokens,
         acceptance=acceptance,
         progress_hint=str(latest.data.get("progress_hint", ""))
         if latest and run.status == "RUNNING"

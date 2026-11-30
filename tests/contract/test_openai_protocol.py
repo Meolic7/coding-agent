@@ -321,7 +321,9 @@ async def test_http_failures_are_fixed_no_retry_no_redirect_and_no_usage_fabrica
     )
     with pytest.raises(HarnessError) as failed:
         await collect_turn(model, request(), lambda _: None)
-    assert failed.value.error.code == code and failed.value.usage is None
+    assert failed.value.error.code == code
+    receipt = failed.value.usage
+    assert receipt.source == "unknown" and receipt.input_tokens is receipt.output_tokens is None
     assert SECRET not in str(failed.value) and len(observed) == 1 and streams[0].closed
 
 
@@ -423,6 +425,46 @@ async def test_total_deadline_expires_even_when_heartbeats_keep_arriving():
     with pytest.raises(HarnessError, match="MODEL_REQUEST_TIMEOUT"):
         await asyncio.wait_for(collect_turn(model, request(), lambda _: None), 2)
     assert closed.is_set()
+
+
+@pytest.mark.parametrize("phase", ["connect", "headers", "first_byte", "stream"])
+async def test_http_stage_timeouts_preserve_local_estimate_without_fabricating_usage(phase):
+    class Stalled(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            if phase == "stream":
+                yield wire(choice({"content": "a" * 128}), done=False)
+            raise httpx.ReadTimeout("fixture")
+
+    async def handle(req):
+        assert req.extensions["timeout"] == {"connect": 23, "read": 76, "write": 23, "pool": 23}
+        if phase == "connect":
+            raise httpx.ConnectTimeout("fixture")
+        if phase == "headers":
+            raise httpx.ReadTimeout("fixture")
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Stalled())
+
+    cfg = settings(connect_timeout_seconds=23, read_timeout_seconds=76)
+    model = OpenAICompatibleModel(cfg, transport_factory=lambda: httpx.MockTransport(handle))
+    transitions = []
+    model.transport_observer = lambda _rid, _kind, payload: transitions.append(payload)
+    with pytest.raises(HarnessError, match="MODEL_REQUEST_TIMEOUT") as failed:
+        await collect_turn(model, request(), lambda _: None)
+    assert transitions[-1]["phase"] == phase and transitions[-1]["timeout"].endswith("Timeout")
+    assert transitions[-1]["limit_seconds"] == (23 if phase == "connect" else 76)
+    assert transitions[-1]["idle_seconds"] >= 0
+    receipt = failed.value.usage
+    assert receipt.input_tokens is receipt.output_tokens is None
+    expected = 0 if phase == "connect" else (len(request_body(request(), cfg)) + 3) // 4
+    assert receipt.unconfirmed_estimate == expected + (32 if phase == "stream" else 0)
+
+
+async def test_partial_usage_preserves_confirmed_input_and_estimates_later_output():
+    model, _, _ = model_for(
+        wire(usage(completion_tokens=None), choice({"content": "x" * 100}, "stop"))
+    )
+    _, receipt, _ = await collect_turn(model, request(), lambda _: None)
+    assert receipt.input_tokens == 10 and receipt.output_tokens is None
+    assert receipt.unconfirmed_estimate == 35
 
 
 async def test_invalid_history_is_rejected_before_network_request():

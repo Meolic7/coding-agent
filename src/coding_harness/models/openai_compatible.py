@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
+from contextlib import aclosing
 from dataclasses import dataclass, field
 
 import httpx
@@ -27,6 +28,7 @@ from coding_harness.contracts.types import (
 )
 from coding_harness.models.configuration import ResolvedModel
 from coding_harness.models.sse import sse_data, wire_error
+from coding_harness.models.transport_trace import PHASE_LABELS, RequestProgress, TransportObserver
 
 WORKSPACE_INTRO = "You are a coding agent operating only in the isolated task workspace. "
 WORKSPACE_BOUNDARY = (
@@ -462,10 +464,35 @@ class OpenAICompatibleModel:
         transport_factory: Callable[[], httpx.AsyncBaseTransport] | None = None,
     ) -> None:
         self.settings, self.transport_factory = settings, transport_factory
+        self.transport_observer: TransportObserver | None = None
 
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelEvent]:
+        progress = RequestProgress(request, self.transport_observer)
+        receipt = Usage()
+        try:
+            async with aclosing(self._stream(request, progress)) as events:
+                async for event in events:
+                    if isinstance(event, UsageEvent):
+                        receipt = event.usage
+                        if None in (receipt.input_tokens, receipt.output_tokens):
+                            continue  # Estimate missing counts when the stream ends.
+                    elif isinstance(event, (TurnCompleted, ModelError)) and None in (
+                        receipt.input_tokens,
+                        receipt.output_tokens,
+                    ):
+                        yield UsageEvent(usage=progress.usage(receipt))
+                    yield event
+        except asyncio.CancelledError as exc:
+            exc.__dict__["model_usage"] = progress.usage(receipt)
+            raise
+
+    async def _stream(
+        self, request: ModelRequest, progress: RequestProgress
+    ) -> AsyncGenerator[ModelEvent, None]:
+        config = self.settings.config
         try:
             body = request_body(request, self.settings)
+            progress.input_bytes = len(body)
             headers = {
                 "Accept": "text/event-stream",
                 "Accept-Encoding": "identity",
@@ -474,15 +501,23 @@ class OpenAICompatibleModel:
             if self.settings.api_key is not None:
                 headers["Authorization"] = "Bearer " + self.settings.api_key.get_secret_value()
             transport = self.transport_factory() if self.transport_factory is not None else None
-            async with asyncio.timeout(self.settings.config.request_timeout_seconds):
+            progress.mark("connect")
+            async with asyncio.timeout(config.request_timeout_seconds):
                 async with httpx.AsyncClient(
                     transport=transport,
                     follow_redirects=False,
-                    timeout=httpx.Timeout(10.0),
+                    timeout=httpx.Timeout(
+                        config.connect_timeout_seconds, read=config.read_timeout_seconds
+                    ),
                 ) as client:
                     async with client.stream(
-                        "POST", self.settings.endpoint, content=body, headers=headers
+                        "POST",
+                        self.settings.endpoint,
+                        content=body,
+                        headers=headers,
+                        extensions={"trace": progress.http_trace},
                     ) as response:
+                        progress.possibly_sent = True
                         if response.status_code != 200:
                             status = response.status_code
                             code = (
@@ -519,7 +554,7 @@ class OpenAICompatibleModel:
                         # Allow transport overhead while retaining the separate byte ceiling.
                         frame_limit = max(10000, 2 * self.settings.config.max_output_tokens + 128)
                         async for data in sse_data(
-                            response.aiter_raw(),
+                            progress.chunks(response),
                             max_mib=self.settings.config.max_stream_mib,
                             max_frames=frame_limit,
                         ):
@@ -528,6 +563,9 @@ class OpenAICompatibleModel:
                                     yield event
                                 return
                             for event in assembler.chunk(parse_object(data)):
+                                progress.output_bytes = (
+                                    assembler.visible_bytes + assembler.reasoning_bytes
+                                )
                                 yield event
                                 if isinstance(event, UsageEvent):
                                     usage = event.usage
@@ -542,15 +580,37 @@ class OpenAICompatibleModel:
                                         raise wire_error("PROVIDER_CONFIGURED_LIMIT_EXCEEDED")
                                 if isinstance(event, ModelError):
                                     return
+                            progress.output_bytes = (
+                                assembler.visible_bytes + assembler.reasoning_bytes
+                            )
                         raise wire_error("PROVIDER_STREAM_INTERRUPTED")
         except HarnessError as exc:
             yield ModelError(error=exc.error)
-        except (TimeoutError, httpx.TimeoutException):
+        except (TimeoutError, httpx.TimeoutException) as exc:
+            phase = progress.phase or "connect"
+            if isinstance(exc, httpx.PoolTimeout):
+                phase = "pool"
+            elif isinstance(exc, httpx.ConnectTimeout):
+                phase = "tls" if phase == "tls" else "connect"
+            elif isinstance(exc, httpx.WriteTimeout):
+                phase = "write"
+            elif isinstance(exc, httpx.ReadTimeout) and phase not in {"first_byte", "stream"}:
+                phase = "headers"
+            if phase in {"headers", "first_byte", "stream", "write"}:
+                progress.possibly_sent = True
+            kind = "deadline" if isinstance(exc, TimeoutError) else type(exc).__name__
+            if kind == "deadline":
+                limit = config.request_timeout_seconds
+            elif isinstance(exc, httpx.ReadTimeout):
+                limit = config.read_timeout_seconds
+            else:
+                limit = config.connect_timeout_seconds
+            progress.mark(phase, timeout=kind, limit=limit)
             yield ModelError(
                 error=ErrorInfo(
                     code="MODEL_REQUEST_TIMEOUT",
                     layer="model",
-                    message="Provider request timed out; usage may be unknown",
+                    message=f"{PHASE_LABELS[phase]}时超时（{kind}）",
                     retryable=True,
                 )
             )

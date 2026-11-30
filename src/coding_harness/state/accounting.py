@@ -86,11 +86,24 @@ def settle(
         if usage.input_tokens is not None and usage.output_tokens is not None
         else None
     )
-    metered = usage.source == "provider" and (completed or error_code == "MODEL_STOP_LENGTH")
+    metered = usage.source == "provider" and (
+        completed
+        or error_code
+        in {
+            "MODEL_STOP_LENGTH",
+            "MODEL_REQUEST_TIMEOUT",
+            "MODEL_RESPONSE_INTERRUPTED",
+            "PROVIDER_STREAM_INTERRUPTED",
+        }
+    )
+    fallback = usage.unconfirmed_estimate
     accounted_tokens = (
         known_tokens
         if metered and known_tokens is not None
-        else max(record.reservation.tokens, (usage.input_tokens or 0) + (usage.output_tokens or 0))
+        else max(
+            record.reservation.tokens if fallback is None else fallback,
+            (usage.input_tokens or 0) + (usage.output_tokens or 0),
+        )
     )
     with localcontext() as context:
         context.prec = 60

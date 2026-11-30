@@ -125,7 +125,8 @@ async def collect_turn(
             else:
                 raise fail("INVALID_MODEL_EVENT")
     except asyncio.CancelledError as exc:
-        exc.__dict__["model_usage"] = usage
+        if usage is not None:
+            exc.__dict__["model_usage"] = usage
         raise
     except HarnessError as exc:
         if exc.usage is None and usage is not None:
@@ -147,7 +148,8 @@ async def collect_turn(
             if close is not None:
                 await close()
         except asyncio.CancelledError as exc:
-            exc.__dict__["model_usage"] = usage
+            if usage is not None:
+                exc.__dict__["model_usage"] = usage
             raise
         except Exception:
             pass

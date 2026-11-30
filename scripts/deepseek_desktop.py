@@ -402,6 +402,7 @@ class DesktopController:
             config = tomllib.load(stream)
         model, run, context = config["model"], config["run"], config.get("context", {})
         self.window_limit = model["context_window_tokens"]
+        self.request_timeout = model.get("request_timeout_seconds", 60)
         self.reserve = context.get("reserve_tool_result_tokens", 1024)
         effort = (
             model.get("reasoning_effort", "high")
@@ -420,6 +421,8 @@ class DesktopController:
             total=run["max_total_tokens"],
             max_model_turns=run["max_model_turns"],
             max_tool_calls=run["max_tool_calls"],
+            connect_timeout_seconds=model.get("connect_timeout_seconds", 30),
+            read_timeout_seconds=model.get("read_timeout_seconds", 90),
         )
         self.limits_path = STATE / "desktop-token-limits.json"
         try:
@@ -444,8 +447,19 @@ class DesktopController:
             data["input"], data["output"], data["total"], self.window_limit, self.reserve
         )
         turns, calls = validate_call_limits(data["max_model_turns"], data["max_tool_calls"])
+        timeouts = {}
+        for key in ("connect_timeout_seconds", "read_timeout_seconds"):
+            value = data.get(key, self.settings[key])
+            if type(value) is not int or not 1 <= value <= 300:
+                raise ValueError("连接和流式读取超时须为 1 至 300 秒的整数。")
+            timeouts[key] = value
         return dict(
-            input=inputs, output=outputs, total=total, max_model_turns=turns, max_tool_calls=calls
+            input=inputs,
+            output=outputs,
+            total=total,
+            max_model_turns=turns,
+            max_tool_calls=calls,
+            **timeouts,
         )
 
     def _settings(self, data):
@@ -798,6 +812,7 @@ class DesktopController:
                     turns=run.model_turns if run else 0,
                     calls=run.tool_calls if run else 0,
                     accounted=trace.accounted if trace else 0,
+                    breakdown=asdict(trace.tokens) if trace and trace.tokens else None,
                     limit=run.budget.max_total_tokens if run else self.settings["total"],
                     maxTurns=run.budget.max_model_turns
                     if run
@@ -848,6 +863,7 @@ class DesktopController:
                 status=status,
                 choices=self.choices,
                 settings=self.settings,
+                requestTimeoutSeconds=self.request_timeout,
             )
 
     def action(self, name, payload=None):
@@ -1055,6 +1071,8 @@ class DesktopController:
                 output_limit=s["output"],
                 max_model_turns=s["max_model_turns"],
                 max_tool_calls=s["max_tool_calls"],
+                connect_timeout_seconds=s["connect_timeout_seconds"],
+                read_timeout_seconds=s["read_timeout_seconds"],
             )
             self.notice = "正在检查 Docker 并创建运行…"
             self._pending = task
