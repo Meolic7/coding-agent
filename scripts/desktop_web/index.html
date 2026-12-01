@@ -141,10 +141,13 @@
   <fieldset class="model-connection">
     <legend>OpenAI 兼容连接</legend>
     <label>配置名称<input name="profileName" type="text" required maxlength="80" placeholder="例如 本地模型"></label>
+    <label>已保存的连接<select name="savedConnection"></select></label>
     <label>Base URL<input name="baseUrl" type="url" required spellcheck="false" placeholder="https://example.com/v1"></label>
-    <label>模型 ID<input name="modelId" type="text" required spellcheck="false" placeholder="服务商提供的模型名"></label>
     <label>API Key<input name="apiKey" type="password" autocomplete="new-password" spellcheck="false"></label>
-    <label class="remove-key">清除已存密钥<input name="clearKey" type="checkbox"></label>
+    <label class="remove-key">此模型移除密钥<input name="clearKey" type="checkbox"></label>
+    <button type="button" name="saveConnection">保存连接</button>
+    <small class="connection-status" role="status"></small>
+    <label>模型 ID<input name="modelId" type="text" required spellcheck="false" placeholder="服务商提供的模型名"></label>
     <label>上下文窗口<input name="windowTokens" type="number" required min="128" max="2000000"></label>
     <label>输出上限参数<select name="outputField"><option>max_tokens</option><option>max_completion_tokens</option></select></label>
     <label>请求流式用量<input name="streamUsage" type="checkbox"></label>

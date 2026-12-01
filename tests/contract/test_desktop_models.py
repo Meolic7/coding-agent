@@ -84,6 +84,65 @@ def test_two_windows_preserve_other_connections(desktop):
         assert restored.profiles["One"].base_url == "http://localhost:3456/v1"
 
 
+@pytest.mark.windows
+@pytest.mark.skipif(sys.platform != "win32", reason="DPAPI")
+def test_save_credentials_without_model_and_reuse_after_restart(desktop):
+    ui, app = desktop
+    base = "https://shared.example/v1"
+    first = app.action("save_connection", dict(base_url=base + "/", api_key="fixture-first"))
+    assert first["ok"] and first["connection"]["has_key"]
+    assert not app.profiles and app.settings["model"] == "Flash"
+    assert not app.action("save_connection", dict(base_url=base, api_key=""))["ok"]
+    second = app.action("save_connection", dict(name="Work", base_url=base, api_key="fixture-work"))
+    assert second["ok"] and first["connection"]["id"] != second["connection"]["id"]
+    with closing(ui.DesktopController()) as reopened:
+        assert len(reopened.state()["savedConnections"]) == 2
+        for result, model, key in [(first, "A", "fixture-first"), (second, "B", "fixture-work")]:
+            ref = result["connection"]["id"]
+            assert not custom(reopened, model, "https://other.example/v1", connection_id=ref)["ok"]
+            assert custom(reopened, model, base, connection_id=ref)["ok"]
+            assert reopened._selected_model().resolve().api_key.get_secret_value() == key
+        assert len(reopened.state()["savedConnections"]) == 2
+        assert custom(reopened, "B", "http://localhost:2345/v1", connection_id="")["ok"]
+    with closing(ui.DesktopController()) as reopened:
+        assert reopened._selected_model().resolve().api_key is None
+        assert custom(reopened, "C", base, connection_id=second["connection"]["id"])["ok"]
+        assert reopened._selected_model().resolve().api_key.get_secret_value() == "fixture-work"
+        public = json.dumps(reopened.state())
+        assert "encrypted_key" not in public
+        for secret in ("fixture-work", "fixture-first"):
+            assert secret not in public and secret not in app.limits_path.read_text()
+
+
+@pytest.mark.contract
+def test_existing_profiles_are_reusable_without_migration(desktop):
+    ui, app = desktop
+    base = "http://127.0.0.1:1234/v1"
+    assert custom(app, "Existing", base)["ok"]
+    assert "connections" not in json.loads(app.limits_path.read_text())
+    with closing(ui.DesktopController()) as other:
+        (source,) = other.state()["savedConnections"]
+        assert source["base_url"] == base and not source["has_key"]
+        assert other.action("save_connection", dict(base_url=base, connection_id=source["id"]))[
+            "ok"
+        ]
+        assert custom(app, "Second", base, connection_id=source["id"])["ok"]
+        assert len(json.loads(app.limits_path.read_text())["connections"]) == 1
+
+
+@pytest.mark.windows
+@pytest.mark.skipif(sys.platform != "win32", reason="DPAPI")
+def test_changing_profile_address_remembers_previously_entered_pair(desktop):
+    ui, app = desktop
+    base = "https://original.example/v1"
+    assert custom(app, "Chat", base, "fixture-old")["ok"]
+    assert custom(app, "Chat", "https://new.example/v1", "fixture-new")["ok"]
+    with closing(ui.DesktopController()) as reopened:
+        old = next(c for c in reopened.state()["savedConnections"] if c["base_url"] == base)
+        assert custom(reopened, "Chat 2", base, connection_id=old["id"])["ok"]
+        assert reopened._selected_model().resolve().api_key.get_secret_value() == "fixture-old"
+
+
 @pytest.mark.docker
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop launcher")
 def test_desktop_chat_completions_loopback(desktop, tmp_path, monkeypatch):
@@ -130,7 +189,9 @@ def test_desktop_chat_completions_loopback(desktop, tmp_path, monkeypatch):
         thread.start()
         try:
             base = f"http://127.0.0.1:{server.server_port}/custom/v1"
-            assert custom(app, "Fixture", base, key)["ok"]
+            saved = app.action("save_connection", dict(base_url=base, api_key=key))
+            assert saved["ok"]
+            assert custom(app, "Fixture", base, connection_id=saved["connection"]["id"])["ok"]
             connection = app._selected_model()
             study = importlib.import_module("study_services")
             assert study.complete(connection, [{"role": "user", "content": "intro"}]) == "done"

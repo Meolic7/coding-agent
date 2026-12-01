@@ -21,6 +21,7 @@ function installFixture() {
     connect_timeout_seconds: 30, read_timeout_seconds: 90,
   };
   const state = {
+    savedConnections: [],
     requestTimeoutSeconds: 180,
     revision: 1, sessions: [{ id: 'session-1', title }], sessionId: 'session-1', runId,
     title, project, busy: false, notice: '', status: '已完成', turns: [{ id: runId, title }],
@@ -69,6 +70,12 @@ function installFixture() {
     },
     async action(name, payload) {
       window.recordedActions.push({ name, payload });
+      if (name === 'save_connection') {
+        const connection = {id:'fixture-connection',name:payload.name || '连接 1',
+          base_url:payload.base_url,has_key:!!payload.api_key};
+        state.savedConnections = [connection]; state.revision++;
+        return {ok:true,connection};
+      }
       if (name === 'open') {
         const session = state.sessions.find(row => row.id === payload.id);
         state.sessionId = session.id;
@@ -211,13 +218,30 @@ try {
   await evaluate(`(() => {
     const f = document.querySelector('#settings-form').elements;
     f.model.value = '__new__'; f.model.dispatchEvent(new Event('change'));
-    f.profileName.value = '测试模型'; f.modelId.value = 'vendor/chat'; f.baseUrl.value = 'https://example.test/v1';
+    f.baseUrl.value = 'https://example.test/v1';
     f.apiKey.value = 'fixture-only';
   })()`);
   assert.equal(await evaluate("document.querySelector('[name=apiKey]').type"), 'password');
   assert.equal(await evaluate("document.querySelector('[name=input]').value"), '16384');
+  await click('[name=saveConnection]');
+  await eventually(() => evaluate("document.querySelector('[name=savedConnection]').value === 'fixture-connection' && !document.querySelector('[name=apiKey]').value"), 'standalone connection saved with no model');
+  await click('#settings-cancel');
+  await click('#settings-open');
+  await evaluate(`(() => {
+    const f = document.querySelector('#settings-form').elements;
+    f.model.value = '__new__'; f.model.dispatchEvent(new Event('change'));
+    f.savedConnection.value = 'fixture-connection'; f.savedConnection.dispatchEvent(new Event('change'));
+    f.baseUrl.value = 'https://other.test/v1'; f.baseUrl.dispatchEvent(new Event('input'));
+  })()`);
+  assert.equal(await evaluate("document.querySelector('[name=savedConnection]').value"), '');
+  await evaluate(`(() => {
+    const f = document.querySelector('#settings-form').elements;
+    f.savedConnection.value = 'fixture-connection'; f.savedConnection.dispatchEvent(new Event('change'));
+    f.profileName.value = '测试模型'; f.modelId.value = 'vendor/chat';
+  })()`);
+  assert.equal(await evaluate("document.querySelector('[name=baseUrl]').value"), 'https://example.test/v1');
   await click('#settings-form .send');
-  await eventually(() => evaluate("recordedActions.some(a=>a.name==='settings' && a.payload.custom?.model_id==='vendor/chat' && a.payload.custom.api_key==='fixture-only')"), 'custom model saved');
+  await eventually(() => evaluate("recordedActions.some(a=>a.name==='settings' && a.payload.custom?.model_id==='vendor/chat' && a.payload.custom.api_key==='' && a.payload.custom.connection_id==='fixture-connection')"), 'model reused saved connection');
   await eventually(() => evaluate("!document.querySelector('[name=apiKey]')"), 'password cleared');
   const history = [
     {id:'session-1',title:'整理导入退款数据并检查空行导致的统计问题'.repeat(4),preview:'请用给出的 CSV 样本复现账单错误。'},

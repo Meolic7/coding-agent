@@ -5,7 +5,8 @@ from typing import Any, Literal
 
 from coding_harness.config import OpenAIModelConfig
 from coding_harness.contracts.errors import HarnessError
-from coding_harness.models.configuration import ResolvedModel, resolve_model
+from coding_harness.contracts.types import content_hash
+from coding_harness.models.configuration import ResolvedModel, resolve_model, validate_endpoint
 
 
 def _protect(value: str, *, decrypt: bool = False) -> str:
@@ -33,6 +34,47 @@ def unprotect_key(encrypted: str) -> str:
 
 
 @dataclass(frozen=True)
+class SavedConnection:
+    name: str
+    base_url: str
+    encrypted_key: str = field(default="", repr=False)
+
+    @property
+    def id(self) -> str:
+        # Changes when the destination or its stored credential changes.
+        return content_hash(self.base_url + "\0" + self.encrypted_key)
+
+    def public(self) -> dict[str, Any]:
+        return dict(
+            id=self.id, name=self.name, base_url=self.base_url, has_key=bool(self.encrypted_key)
+        )
+
+    @classmethod
+    def edited(
+        cls, name: str, data: dict[str, Any], previous: "SavedConnection | None"
+    ) -> "SavedConnection":
+        base = data["base_url"].strip().rstrip("/")
+        if base.lower().endswith("/chat/completions"):
+            raise ValueError("Base URL 请填到 API 前缀，例如 https://example.com/v1。")
+        key = data.get("api_key", "")
+        cipher = ""
+        if previous and previous.base_url == base and not data.get("clear_key"):
+            cipher = previous.encrypted_key
+        credential = key or (unprotect_key(cipher) if cipher else None)
+        try:
+            validate_endpoint(base, credential)
+        except HarnessError as exc:
+            if exc.error.code == "MODEL_AUTH_REQUIRED":
+                raise ValueError("远程服务需要该地址自己的 API Key。") from None
+            if exc.error.code == "MODEL_API_KEY_INVALID":
+                raise ValueError("API Key 格式无效。") from None
+            raise ValueError("请填写 HTTPS 地址或本机回环 HTTP 地址。") from None
+        if key:
+            cipher = _protect(key)
+        return cls(name, base, cipher)
+
+
+@dataclass(frozen=True)
 class CustomModel:
     name: str
     base_url: str
@@ -44,9 +86,13 @@ class CustomModel:
     stream_usage: bool
     encrypted_key: str = field(default="", repr=False)
 
+    def connection(self) -> SavedConnection:
+        return SavedConnection(self.name, self.base_url, self.encrypted_key)
+
     def public(self) -> dict[str, Any]:
         data = asdict(self)
         data["has_key"] = bool(data.pop("encrypted_key"))
+        data["connection_id"] = self.connection().id
         return data
 
     def config(self) -> OpenAIModelConfig:
@@ -74,32 +120,22 @@ class CustomModel:
 
     @classmethod
     def edited(
-        cls, data: dict[str, Any], previous: "CustomModel | None", inputs: int, outputs: int
+        cls, data: dict[str, Any], previous: SavedConnection | None, inputs: int, outputs: int
     ) -> "CustomModel":
         name = data["name"].strip()
-        base = data["base_url"].strip().rstrip("/")
         if not name or len(name) > 80 or not name.isprintable():
             raise ValueError("请填写 1 至 80 字的配置名称。")
-        if base.lower().endswith("/chat/completions"):
-            raise ValueError("Base URL 请填到 API 前缀，例如 https://example.com/v1。")
-        key = data.get("api_key", "")
-        cipher = ""
-        if previous and previous.base_url == base and not data.get("clear_key"):
-            cipher = previous.encrypted_key
-        if key:
-            if len(key) > 8192 or not key.isascii() or not key.isprintable() or " " in key:
-                raise ValueError("API Key 格式无效。")
-            cipher = _protect(key)
+        saved = SavedConnection.edited(name, data, previous)
         connection = cls(
             name,
-            base,
+            saved.base_url,
             data["model_id"].strip(),
             data["window"],
             inputs,
             outputs,
             data["output_field"],
             data["stream_usage"],
-            cipher,
+            saved.encrypted_key,
         )
         try:
             connection.resolve()

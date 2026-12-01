@@ -26,7 +26,7 @@ from coding_harness.evaluation.files import EvaluationDirectory
 from coding_harness.memory.saved_rules import MAX_RULE_CHARS, SavedRules
 from coding_harness.memory.service import project_identity
 from coding_harness.runtime.dependency_approval import decide
-from coding_harness.runtime.desktop_models import CustomModel
+from coding_harness.runtime.desktop_models import CustomModel, SavedConnection
 from coding_harness.runtime.desktop_titles import DesktopTitles
 from coding_harness.runtime.desktop_trace import read_trace, session_history, verification_notes
 from coding_harness.runtime.retained_export import recover_retained_export
@@ -448,9 +448,11 @@ class DesktopController:
         )
         self.limits_path = STATE / "desktop-token-limits.json"
         self.profiles = {}
+        self.connections = []
         self.builtin_limits = {key: self.settings[key] for key in ("input", "output")}
         try:
             saved = json.loads(self.limits_path.read_text(encoding="utf-8"))
+            self.connections = [SavedConnection(**row) for row in saved.get("connections", [])]
             profiles = {p["name"]: CustomModel(**p) for p in saved.get("profiles", [])}
             selection = saved.get("model", "Flash")
             if selection not in (*MODELS, *profiles):
@@ -499,6 +501,67 @@ class DesktopController:
             **timeouts,
         )
 
+    def _read_model_settings(self):
+        try:
+            return json.loads(self.limits_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+
+    def _write_model_settings(self, data):
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=self.limits_path.parent, delete=False
+        ) as stream:
+            temp = Path(stream.name)
+        try:
+            temp.write_text(json.dumps(data), encoding="utf-8")
+            temp.replace(self.limits_path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+    @staticmethod
+    def _connection_choices(profiles, connections):
+        choices = {c.id: c for c in (p.connection() for p in profiles.values())}
+        choices.update((c.id, c) for c in connections)
+        return choices
+
+    @staticmethod
+    def _connection_source(data, choices):
+        if not (reference := data.get("connection_id")):
+            return None
+        source = choices.get(reference)
+        if source is None or source.base_url != data["base_url"].strip().rstrip("/"):
+            raise ValueError("所选连接已更新，或与当前地址不一致。请重新选择连接。")
+        return source
+
+    def _save_connection(self, data):
+        self.limits_path.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(self.limits_path.with_suffix(".lock"), timeout=3):
+            saved = self._read_model_settings()
+            profiles = {p["name"]: CustomModel(**p) for p in saved.get("profiles", [])}
+            connections = [SavedConnection(**row) for row in saved.get("connections", [])]
+            choices = self._connection_choices(profiles, connections)
+            source = self._connection_source(data, choices)
+            name = data.get("name", "").strip() or (source.name if source else "")
+            if not name:
+                names = {c.name for c in choices.values()}
+                name = next(
+                    f"连接 {i}" for i in range(1, len(names) + 2) if f"连接 {i}" not in names
+                )
+            if len(name) > 80 or not name.isprintable():
+                raise ValueError("连接名称最多 80 字。")
+            connection = SavedConnection.edited(name, data, source)
+            connections = [
+                c
+                for c in connections
+                if c.id != connection.id and (c.name, c.base_url) != (name, connection.base_url)
+            ]
+            connections.append(connection)
+            saved["connections"] = [asdict(c) for c in connections]
+            self._write_model_settings(saved)
+        self.connections = connections
+        self.revision += 1
+        return dict(ok=True, connection=connection.public())
+
     def _settings(self, data):
         labels = {key: data[key] for key in self.choices}
         profiles = self.profiles.copy()
@@ -517,9 +580,6 @@ class DesktopController:
             if type(custom["window"]) is not int or not 128 <= custom["window"] <= 2000000:
                 raise ValueError("请按服务商规格填写上下文窗口，最大为 2,000,000。")
             limits = self._limits(data, custom["window"])
-            profiles[selected] = CustomModel.edited(
-                custom, profiles.get(selected), limits["input"], limits["output"]
-            )
             labels["model"] = selected
         else:
             if selected not in self.choices["model"]:
@@ -529,39 +589,41 @@ class DesktopController:
                 profiles[selected] = replace(
                     profiles[selected], input=limits["input"], output=limits["output"]
                 )
-        builtin = (
-            self.builtin_limits
-            if selected in profiles
-            else {k: limits[k] for k in ("input", "output")}
-        )
+        is_custom = bool(custom) or selected in profiles
+        builtin = self.builtin_limits if is_custom else {k: limits[k] for k in ("input", "output")}
         self.limits_path.parent.mkdir(parents=True, exist_ok=True)
         with FileLock(self.limits_path.with_suffix(".lock"), timeout=3):
-            on_disk = {}
-            if self.limits_path.exists():
-                saved = json.loads(self.limits_path.read_text(encoding="utf-8"))
-                on_disk = {p["name"]: CustomModel(**p) for p in saved.get("profiles", [])}
-                if selected in profiles:
-                    builtin = saved.get("builtin_limits", builtin)
-            if selected in profiles:
+            saved = self._read_model_settings()
+            connections = [SavedConnection(**row) for row in saved.get("connections", [])]
+            on_disk = {p["name"]: CustomModel(**p) for p in saved.get("profiles", [])}
+            if is_custom:
+                builtin = saved.get("builtin_limits", builtin)
                 if on_disk.get(selected) != self.profiles.get(selected):
                     raise ValueError("另一个窗口已修改同名配置。请重新启动桌面端，载入最新设置。")
+                if custom:
+                    choices = self._connection_choices(on_disk, connections)
+                    source = self._connection_source(custom, choices)
+                    if "connection_id" not in custom and selected in profiles:
+                        source = profiles[selected].connection()
+                    profiles[selected] = CustomModel.edited(
+                        custom, source, limits["input"], limits["output"]
+                    )
+                    previous = on_disk.get(selected)
+                    if previous and previous.base_url != profiles[selected].base_url:
+                        old = previous.connection()
+                        if all(c.id != old.id for c in connections):
+                            connections.append(old)
+                            saved["connections"] = [asdict(c) for c in connections]
                 on_disk[selected] = profiles[selected]
             profiles = on_disk
-            stored = dict(
+            saved.update(
                 limits,
                 model=selected,
                 profiles=[asdict(p) for p in profiles.values()],
                 builtin_limits=builtin,
             )
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=self.limits_path.parent, delete=False
-            ) as stream:
-                temp = Path(stream.name)
-            try:
-                temp.write_text(json.dumps(stored), encoding="utf-8")
-                temp.replace(self.limits_path)
-            finally:
-                temp.unlink(missing_ok=True)
+            self._write_model_settings(saved)
+        self.connections = connections
         self.settings = labels | limits
         self.profiles = profiles
         self.builtin_limits = builtin
@@ -967,6 +1029,10 @@ class DesktopController:
                 choices=self.choices,
                 settings=self.settings,
                 modelProfiles=[p.public() for p in self.profiles.values()],
+                savedConnections=[
+                    c.public()
+                    for c in self._connection_choices(self.profiles, self.connections).values()
+                ],
                 builtinLimits=self.builtin_limits,
                 requestTimeoutSeconds=self.request_timeout,
             )
@@ -1040,6 +1106,8 @@ class DesktopController:
                     return dict(ok=True)
                 if self._job:
                     raise ValueError("请等待当前操作完成。")
+                if name == "save_connection":
+                    return self._save_connection(data)
                 self._change(name, data)
                 self.revision += 1
                 return dict(ok=True)

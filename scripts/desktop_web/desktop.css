@@ -52,6 +52,8 @@ select,input { color:var(--ink); background:var(--paper); border:1px solid var(-
 #fields input,#fields select { width:100%; min-width:0; padding:6px }
 #fields [hidden] { display:none }
 .model-connection { min-width:0; margin:10px 0 14px; padding:10px; border:1px solid var(--line); border-radius:4px }
+.model-connection .connection-status { margin-inline-start:8px; color:var(--muted) }
+.model-connection label:has([name=modelId]) { margin-top:12px }
 #fields .model-connection input[type=checkbox] { width:auto; justify-self:start }
 #notice,#problem,#settings-error { font-size:13px; text-align:start; white-space:pre-line; overflow-wrap:anywhere; max-height:14vh; overflow:auto; margin-top:6px }
 #notice { color:var(--muted) }

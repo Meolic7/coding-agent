@@ -617,13 +617,53 @@ function settings(focusMode = false) {
     f.windowTokens.value = profile?.window || 32768;
     f.outputField.value = profile?.output_field || 'max_tokens';
     f.streamUsage.checked = profile?.stream_usage ?? true;
-    function keyState() {
-      const same = profile?.has_key && f.baseUrl.value.trim().replace(/\/+$/,'') === profile.base_url;
-      f.apiKey.placeholder = same ? '已保存，留空沿用' : '远程服务必填';
-      f.clearKey.closest('label').hidden = !same;
-      if (!same) f.clearKey.checked = false;
+    const group = f.savedConnection.closest('fieldset');
+    const status = group.querySelector('.connection-status');
+    function listConnections(id) {
+      f.savedConnection.replaceChildren(new Option('手动填写',''));
+      for (const c of state.savedConnections || []) {
+        f.savedConnection.add(new Option(c.name+' · '+c.base_url,c.id));
+      }
+      f.savedConnection.value = id || '';
     }
-    f.baseUrl.addEventListener('input',keyState); keyState();
+    listConnections(profile?.connection_id);
+    function keyState() {
+      const source = (state.savedConnections || []).find(c => c.id === f.savedConnection.value);
+      f.apiKey.placeholder = source?.has_key ? '已保存，留空沿用' : '远程服务必填';
+      f.clearKey.closest('label').hidden = !source?.has_key;
+      if (!source?.has_key) f.clearKey.checked = false;
+    }
+    f.savedConnection.addEventListener('change',()=>{
+      const source = (state.savedConnections || []).find(c => c.id === f.savedConnection.value);
+      f.baseUrl.value = source?.base_url || '';
+      f.apiKey.value = ''; f.clearKey.checked = false;
+      status.textContent = ''; keyState();
+    });
+    f.baseUrl.addEventListener('input',()=>{
+      const source = (state.savedConnections || []).find(c => c.id === f.savedConnection.value);
+      if (source && f.baseUrl.value.trim().replace(/\/+$/,'') !== source.base_url) {
+        f.savedConnection.value = ''; f.apiKey.value = '';
+      }
+      status.textContent = ''; keyState();
+    });
+    keyState();
+    f.saveConnection.addEventListener('click',async ()=>{
+      if (!f.baseUrl.reportValidity()) return;
+      const payload = {name:f.profileName.value, base_url:f.baseUrl.value, api_key:f.apiKey.value,
+        clear_key:f.clearKey.checked, connection_id:f.savedConnection.value};
+      group.disabled = true; status.textContent = '正在保存…';
+      message($('#settings-error'),'');
+      try {
+        const result = await request('save_connection',payload);
+        await refresh();
+        if (!group.isConnected) return;
+        listConnections(result.connection.id);
+        f.apiKey.value = ''; f.clearKey.checked = false; keyState();
+        status.textContent = '连接已保存，可在其他模型中选择。';
+      } catch (error) {
+        if (group.isConnected) status.textContent = error.message || '保存失败，请重试。';
+      } finally { group.disabled = false; }
+    });
     if (switched && !profile) f.profileName.focus();
   }
   f.model.addEventListener('change',()=>connectionFields(true));
@@ -642,13 +682,14 @@ $('#settings-form').addEventListener('submit',async event=>{
   const submit = event.submitter;
   if (submit.disabled) return;
   const f = event.currentTarget.elements;
+  if (f.savedConnection?.closest('fieldset').disabled) return;
   const submittedModel = f.model;
   const values = Object.fromEntries(Object.keys(fields).map(key =>
     [key,state.choices[key] ? f[key].value : Number(f[key].value)]));
   if (f.profileName) values.custom = {
     name:f.profileName.value,base_url:f.baseUrl.value,model_id:f.modelId.value,
     window:Number(f.windowTokens.value),output_field:f.outputField.value,stream_usage:f.streamUsage.checked,
-    api_key:f.apiKey.value,clear_key:f.clearKey.checked
+    api_key:f.apiKey.value,clear_key:f.clearKey.checked,connection_id:f.savedConnection.value
   };
   submit.disabled=true;
   try {

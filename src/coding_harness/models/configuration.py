@@ -72,6 +72,17 @@ def resolve_model(
         or model in {"YOUR_MODEL_ID", "REQUIRED_MODEL_ID", "..."}
     ):
         raise invalid("MODEL_ID_INVALID")
+    key_value = values.get(config.api_key_env, "") if config.api_key_env is not None else None
+    validate_endpoint(base_url, key_value)
+    return ResolvedModel(
+        config=config,
+        base_url=base_url.rstrip("/"),
+        model=model,
+        api_key=SecretStr(key_value) if key_value is not None else None,
+    )
+
+
+def validate_endpoint(base_url: str, key_value: str | None) -> None:
     if len(base_url) > 2048 or any(char.isspace() or ord(char) < 32 for char in base_url):
         raise invalid("MODEL_BASE_URL_INVALID")
     try:
@@ -93,7 +104,6 @@ def resolve_model(
             loopback = host.lower() == "localhost"
         if parsed.scheme != "https" and not (parsed.scheme == "http" and loopback):
             raise ValueError("HTTPS or explicit loopback HTTP required")
-        key_value = values.get(config.api_key_env, "") if config.api_key_env is not None else None
         if key_value is not None and not key_value:
             raise invalid("MODEL_API_KEY_MISSING")
         if key_value is not None and (
@@ -104,9 +114,3 @@ def resolve_model(
             raise invalid("MODEL_AUTH_REQUIRED")
     except ValueError:
         raise invalid("MODEL_BASE_URL_INVALID") from None
-    return ResolvedModel(
-        config=config,
-        base_url=base_url.rstrip("/"),
-        model=model,
-        api_key=SecretStr(key_value) if key_value is not None else None,
-    )
