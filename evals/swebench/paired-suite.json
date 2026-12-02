@@ -1,0 +1,46 @@
+{
+  "dev": {
+    "pallets__flask-5014": {
+      "base_commit": "7ee9ceb71e868944a46e1ff00b506772a53a4f1d",
+      "issue_sha256": "375dbd2a7f012d8043680031e7df123fb1b7139e47de8d276be5b6321ddc4dde"
+    },
+    "psf__requests-1142": {
+      "base_commit": "22623bd8c265b78b161542663ee980738441c307",
+      "issue_sha256": "eade6f49f359c6ddf9524b8675c4a9ab7a1a3d5eda14e4fe6e769a2dea429387"
+    },
+    "pylint-dev__pylint-6528": {
+      "base_commit": "273a8b25620467c1e5686aa8d2a1dbb8c02c78d0",
+      "issue_sha256": "13ba4110f793de3a27f6ba6c2c212ace1ed0575efb38a948d22668e084142047"
+    },
+    "sphinx-doc__sphinx-9367": {
+      "base_commit": "6918e69600810a4664e53653d6ff0290c3c4a788",
+      "issue_sha256": "638096dbfc0054e8e0d71c06d665679c51b6c607c3a137c149e9f0d652d64e3d"
+    },
+    "sympy__sympy-15017": {
+      "base_commit": "6810dee426943c1a2fe85b5002dd0d4cf2246a05",
+      "issue_sha256": "878158a4b0d430805e929b1247483984d80e4f42109b061d4e900905f25a1991"
+    }
+  },
+  "holdout": {
+    "django__django-10097": {
+      "base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+      "issue_sha256": "b18e95b2c77cc9af46396ea9ca774f3ac0855b327bc565950d9037b391c1312c"
+    },
+    "matplotlib__matplotlib-13989": {
+      "base_commit": "a3e2897bfaf9eaac1d6649da535c4e721c89fa69",
+      "issue_sha256": "07d8d51d9ccea84e934304d7c7059133abed8c479ab85982d5e1bc2cbee23384"
+    },
+    "pylint-dev__pylint-4551": {
+      "base_commit": "99589b08de8c5a2c6cc61e13a37420a868c80599",
+      "issue_sha256": "66b5c35a3a489a8ff461880b891d09d0096a78428dc6dcc1790324f5ee87cf0d"
+    },
+    "sphinx-doc__sphinx-10323": {
+      "base_commit": "31eba1a76dd485dc633cae48227b46879eda5df4",
+      "issue_sha256": "9d04218fa48a730f70fe977dd7c8880a0c780a36386252d68460780380d55a12"
+    },
+    "sympy__sympy-11618": {
+      "base_commit": "360290c4c401e386db60723ddb0109ed499c9f6e",
+      "issue_sha256": "bcdd8a4e5a12cd45533c97d2eb74c641af26ce169471ba2e2a65de364c4e81e1"
+    }
+  }
+}
