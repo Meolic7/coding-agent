@@ -126,3 +126,42 @@ and repetitions would be needed to estimate the effect of the environment text.
 Run `run_ff0db3776d4049c288061cf5b26f22b8` is stored in `swebench-results/pylint-workspace-16`.
 The 4,731-byte export, submitted prediction, and grader patch share SHA-256
 `a86fe724ec0370c22dab2dd791943a6e4c937a12de0ce0512b92cbe9cb198994`.
+
+## Repeat with Bash pipefail enabled
+
+One fresh run at `f7d4358` used the preceding v6 run's exact task and model
+configuration, public source manifest, solver and grader images, and shared
+1,000,000-token ceiling. Both investigators ran. Each reached its output limit
+during synthesis and returned partial evidence to the main agent.
+
+| Metric | Previous v6 run | With pipefail |
+| --- | ---: | ---: |
+| Official SWE-bench result | Unresolved | Resolved |
+| Issue tests passed | 2/4 | 4/4 |
+| Regression tests passed | 167/171 | 171/171 |
+| Model requests, main / helpers | 33 / 7 | 30 / 10 |
+| Confirmed tokens, including helpers | 861,380 | 856,103 |
+| Solver wall seconds, excluding grading | 255.50 | 175.26 |
+
+Main turns 22 and 23 edited the two source files. This patch made
+`_discover_files` an instance method that reads the ignore settings from
+`self.config`, preserving the single-argument call on a linter instance.
+On turn 24, 13 visible tests passed. On turn 25, a targeted pytest command
+exited with code 4 during collection because `py._path` could not be imported.
+The reconstructed turn-26 request matched its recorded hash and included both
+the exit code and the import error. The agent inspected the Python environment,
+retried the CLI reproduction, then searched and read configuration code through
+turn 30. It made no further edits. The next request needed an input reservation
+of 146,292 tokens against 143,897 remaining.
+
+The previous run piped pytest into `tail` and recorded exit 0 on a collection
+error. This run invoked pytest directly both times. The passing patch already
+existed when pytest failed, so this comparison does not isolate the effect of
+pipefail on the solve. The official grader applied the exported patch and passed
+all 175 scored tests. Two TOML configuration tests outside the scoring lists
+failed in both grader logs.
+
+Run `run_413952b9315849efb538073872f96a93` is under
+`swebench-results/pylint-pipefail-17`. The 4,714-byte export, prediction and
+grader patch share SHA-256
+`2340e775ba5514b3343c55fc8391527a952e7c1914b7093988878dd48025680a`.
