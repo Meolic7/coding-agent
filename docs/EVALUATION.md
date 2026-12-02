@@ -1,5 +1,22 @@
 # 独立评测准备（M3 部分实现）
 
+## 历史故障离线回归
+
+在仓库根目录运行 `python -m pytest tests/contract/test_incident_replays.py -v`。
+Windows 项目虚拟环境可以用 `.venv\Scripts\python.exe`。这些用例也随默认的
+contract 测试运行。它们经由当前 CLI、模型适配器、SQLite 账本、补丁导出和桌面轨迹取数，
+用本地 HTTP 流和内存卷替代模型服务与 Docker 守护进程。
+
+| 故障来源 | 最小输入 | 判定条件 |
+| --- | --- | --- |
+| 桌面创建文件时报 `INVALID_TOOL_JSON` | 完整流中的 edit_file 参数在第二行缺值，下一轮发来修正参数 | 模型收到工具名和行列；轨迹显示重试；仅执行一次写入，导出含预期内容 |
+| [Pylint #6528 超时记录](../evals/swebench/pylint-6528-investigations.md) | 连续两次收到部分文本后读取超时，均缺用量回执，第三次正常返回 | 空回执保持未知；仅本地估算占用预算；重试获准，桌面显示读取阶段与最终账本 |
+| 同一题在已有补丁时触发 `MODEL_TOKEN_BUDGET` | 第一次编辑成功，第二次请求的保守预留超过余额 | 第二次没有发出请求；CLI 如实报告预算停止，冻结补丁可读，桌面显示变更，独立评分仍待执行 |
+
+三例只重建和故障有关的输入，缩小了文件、轮数和预算。超时被注入在读取后续流数据的阶段，
+历史请求实际卡住的位置无法从旧轨迹确定。添加案例时，记录来源、最小刺激和用户可观察的判据；
+使用新建的临时状态库，避免把私人对话、密钥或原工作区内容带入测试。
+
 当前实现候选产物校验、冻结重建、local10 静态检查、Docker 评分后端与夹具运行验证入口。
 Windows Docker Desktop 已运行十题评分对照和 DeepSeek Flash 真实 API 批次。[模型实测结果](../README.md#deepseek-flash-十题实测)
 M1 的 F01/F04 仍为草稿，见 [fixtures](../evals/fixtures/README.md)。
