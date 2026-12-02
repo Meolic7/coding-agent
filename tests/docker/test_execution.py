@@ -18,6 +18,7 @@ from coding_harness.contracts.types import (
 from coding_harness.core.application import Application
 from coding_harness.models.scripted import ScriptedModel
 from coding_harness.policy.workspace import WorkspacePolicy
+from coding_harness.runtime.desktop_trace import read_trace
 from coding_harness.tools.executor import Gateway
 
 pytestmark = pytest.mark.docker
@@ -37,8 +38,10 @@ async def test_scripted_coding_loop_exports_only_after_real_tools_stop(docker_en
             + original.replace("  # noqa: F821 -- intentional fixture defect", "")
         )
     )
+    pipeline = {"argv": ["bash", "-lc", "python -m pytest -q 2>&1 | tail -n 5"]}
     model = ScriptedModel(
         [
+            _tool("run_command", pipeline),
             _tool("read_file", {"path": relative}),
             _tool("search", {"query": "return"}),
             _tool(
@@ -50,7 +53,7 @@ async def test_scripted_coding_loop_exports_only_after_real_tools_stop(docker_en
                     "content": fixed,
                 },
             ),
-            _tool("run_command", {"argv": ["python", "-m", "pytest", "-q"]}),
+            _tool("run_command", pipeline),
             [
                 TextDelta(text="Candidate edited and public tests executed."),
                 TurnCompleted(stop_reason=StopReason.END),
@@ -68,7 +71,19 @@ async def test_scripted_coding_loop_exports_only_after_real_tools_stop(docker_en
     )
     result = await app.execute(env["run"].run_id)
     assert result.run.status == RunStatus.COMPLETED and result.verification == "NOT_GRADED"
-    assert result.attempts[-1].result.exit_code == 0
+    failed = model.requests[1].messages[-1].tool_result
+    passed = model.requests[-1].messages[-1].tool_result
+    assert (failed.status, failed.exit_code) == ("failed", 1)
+    assert "FAILED " in failed.stdout_preview
+    assert (passed.status, passed.exit_code) == ("succeeded", 0)
+    assert "passed" in passed.stdout_preview
+    trace = read_trace(env["root"], result.run.run_id)
+    checks = [step for step in trace.steps if step.title == "run_command"]
+    assert [(s.key, s.status) for s in checks] == [
+        (failed.tool_call_id, "FAILED"),
+        (passed.tool_call_id, "SUCCEEDED"),
+    ]
+    assert '"exit_code": 1' in checks[0].detail and "FAILED " in checks[0].detail
     assert (env["project"] / relative).read_bytes() == original.encode("utf-8")
     changes = json.loads((env["workspace"].root / "changes" / "changes.json").read_text("utf-8"))
     assert changes["complete"] and [item["path"] for item in changes["changes"]] == [relative]

@@ -115,6 +115,8 @@ def create_plan(
         "HOME=/tmp",
         "TMPDIR=/tmp",
         "LANG=C.UTF-8",
+        # Bash imports this option on startup, including for docker exec in a reused container.
+        "SHELLOPTS=pipefail",
         "PYTHONDONTWRITEBYTECODE=1",
         "PYTHONUNBUFFERED=1",
         "HARNESS_EXECUTION_PROTOCOL=1",
