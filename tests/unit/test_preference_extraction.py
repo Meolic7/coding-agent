@@ -90,7 +90,7 @@ def test_extraction_failure_does_not_echo_raw_errors(extraction, monkeypatch):
         raise RuntimeError("sensitive test data")
 
     monkeypatch.setattr(extraction.study_services, "complete", broken)
-    with pytest.raises(ValueError, match="DeepSeek") as err:
+    with pytest.raises(ValueError, match="检查模型连接及凭据") as err:
         extraction.extract_preference("test", [], "以后默认用中文")
     assert "sensitive test data" not in str(err.value)
 
