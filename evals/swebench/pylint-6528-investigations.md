@@ -87,3 +87,42 @@ The first delegation launched both investigators. One returned a report and one 
 The solver stopped with `MODEL_TOKEN_BUDGET` before sending its next request. The estimated input was 31,395 tokens and the conservative wire-size reservation was 153,164, above the remaining 124,869. The grader applied the exported 4,052-byte patch and passed all 175 tests. The preceding two-investigator run also passed, with six timeouts and 599,034 tokens held on missing receipts. Comparing these two runs cannot establish what caused those historical timeouts.
 
 Run `run_7a1cecef2a1545efadd86cf4492dea46` is stored in `swebench-results/pylint-timeouts-15`. The exported patch, prediction, and grader's copy all have SHA-256 `6a456119d1d738baf4f71cf1a5d34b333cb27ae3931f7ae575212c9df7cee235`.
+
+## Workspace context in the main and investigator prompts
+
+One fresh run at harness commit `ea710c7` used prompt v6. The preceding v5 run
+is the historical comparator. Both used the same task bytes, forced two-investigator
+instruction, source manifest, solver and official grader images, model ID, high reasoning
+effort, transport settings, and one-million-token shared budget. Both dispatched two helpers.
+The only change to the benchmark TOML was the prompt version.
+
+| Metric | v5 | v6 |
+| --- | ---: | ---: |
+| Official result | Resolved | Unresolved |
+| Issue tests / regression tests passed | 4/4 and 171/171 | 2/4 and 167/171 |
+| Main-agent tool attempts before its first successful edit | 44 | 30 |
+| Confirmed tokens through that edit, including helpers | 544,696 | 472,510 |
+| First edit, main model turn / seconds since run start | 19 / 334.5 | 22 / 163.2 |
+| Model requests, main / helpers | 28 / 10 | 33 / 7 |
+| Tool calls, main / helpers | 63 / 16 | 44 / 16 |
+| Confirmed tokens / missing usage receipts | 875,131 / 0 | 861,380 / 0 |
+| Solver wall seconds, excluding grading | 495.87 | 255.50 |
+
+The first-edit metric counts earlier main-agent attempts including failed and denied ones.
+The token subtotal includes receipts settled by the time the first successful `edit_file`
+finished. Both edits first touched `pylint/lint/expand_modules.py`. The v5 trace includes
+a failed `git status --short`. The v6 trace has no Git status probe, but it still inspected
+Python installations and dependencies, including via `python -m pip list`.
+
+The v6 candidate changed two source files. It added three required parameters to
+`_discover_files()` and updated the call inside `PyLinter.check()`. Six scored cases
+called the method with the original single argument and raised the same `TypeError`.
+The official grader applied the exact exported patch and recorded no infrastructure failure.
+The solver stopped before another model request because its conservative input reservation
+of 141,016 tokens exceeded the remaining 138,620. These two attempts show lower tool use
+and elapsed time in the v6 run alongside a worse grading result. More independent tasks
+and repetitions would be needed to estimate the effect of the environment text.
+
+Run `run_ff0db3776d4049c288061cf5b26f22b8` is stored in `swebench-results/pylint-workspace-16`.
+The 4,731-byte export, submitted prediction, and grader patch share SHA-256
+`a86fe724ec0370c22dab2dd791943a6e4c937a12de0ce0512b92cbe9cb198994`.
