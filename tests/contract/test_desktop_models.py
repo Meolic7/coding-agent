@@ -56,6 +56,7 @@ def test_save_switch_and_isolate_credentials(desktop, monkeypatch):
             assert model.base_url == "https://one.example/v1"
             assert model.api_key.get_secret_value() == "fixture-custom"
             assert model.model == "vendor/demo" and profile.deepseek_thinking is None
+            assert profile.system_prompt_version == 6
             assert (
                 profile.output_token_field == "max_completion_tokens" and not profile.stream_usage
             )

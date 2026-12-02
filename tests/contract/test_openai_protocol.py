@@ -192,6 +192,32 @@ def test_desktop_profile_sends_general_guidance_and_can_replay_v4():
     )
 
 
+@pytest.mark.parametrize(
+    "purpose,v5_digest",
+    [
+        ("agent", "29a18cfefb16a1cee6046b67ffde68ecd566962d09f0783eb25ed8f3afc954f0"),
+        ("investigation", "bf7942642c0c005d0eb919c573acadd08e985a6b0583f86ea604ef9ad5d1daac"),
+    ],
+)
+def test_workspace_environment_reaches_both_solver_roles_and_preserves_replay(purpose, v5_digest):
+    path = Path(__file__).resolve().parents[2] / "model.deepseek.toml"
+    profile = load_config(path, path).model
+    assert profile.system_prompt_version == 6
+    req = request().model_copy(update={"purpose": purpose})
+    wire = json.loads(request_body(req, ResolvedModel(profile, "", "test", None)))
+    prompt = wire["messages"][0]["content"]
+    assert all(s in prompt for s in ("Linux Docker", "/workspace", "networking disabled", ".git"))
+    assert "pip" not in prompt and "pytest" not in prompt
+    if purpose == "investigation":
+        assert "read-only" in prompt
+    old = settings(system_prompt_version=5)
+    assert content_hash(json.loads(request_body(req, old))["messages"][0]["content"]) == v5_digest
+    summary = req.model_copy(update={"purpose": "context_summary", "tools": []})
+    assert json.loads(request_body(summary, old)) == json.loads(
+        request_body(summary, settings(system_prompt_version=6))
+    )
+
+
 def test_desktop_context_is_verified_only_for_the_recorded_request():
     profile, req = settings(), request()
     reservation = ModelBudgetPlanner(profile, None).prepare(req)

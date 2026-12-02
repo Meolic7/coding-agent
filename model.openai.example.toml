@@ -15,6 +15,7 @@ context_window_tokens = 32768
 max_output_tokens = 4096
 output_token_field = "max_completion_tokens"
 supports_tools = true
+system_prompt_version = 6
 stream_usage = true
 request_timeout_seconds = 60
 

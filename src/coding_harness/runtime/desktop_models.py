@@ -105,7 +105,7 @@ class CustomModel:
             output_token_field=self.output_field,
             stream_usage=self.stream_usage,
             supports_tools=True,
-            system_prompt_version=5,
+            system_prompt_version=6,
             max_stream_mib=128,
         )
 
