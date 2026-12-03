@@ -25,6 +25,7 @@ from coding_harness.tools.schema import (
     normalize,
     relative_path,
 )
+from coding_harness.tools.search_context import merge_search_context
 
 _MAX_FILE = 2 * 1024 * 1024
 _MAX_ENTRIES = 10000
@@ -37,6 +38,7 @@ class WorkerError(ValueError):
 
 def bounded_preview(result: ToolResult) -> ToolResult:
     """Leave room for controller artifact references within the 32 KiB model preview."""
+    result = merge_search_context(result)
     data = dict(result.data)
     while len(result.model_copy(update={"data": data}).model_dump_json().encode("utf-8")) > 30000:
         content = data.get("content")

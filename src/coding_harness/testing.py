@@ -13,6 +13,7 @@ from coding_harness.contracts.types import (
 )
 from coding_harness.tools.replacements import ReplacementError, replace_text
 from coding_harness.tools.schema import EditFile, ListFiles, ReadFile, Search
+from coding_harness.tools.search_context import merge_search_context
 
 
 class InMemoryRunner:
@@ -134,7 +135,7 @@ class InMemoryRunner:
             )
         else:
             raise self._error("UNKNOWN_TOOL")
-        return ToolResult.model_validate(
+        result = ToolResult.model_validate(
             {
                 "tool_call_id": request.tool_call_id,
                 "status": "succeeded",
@@ -142,3 +143,4 @@ class InMemoryRunner:
                 "truncated": truncated,
             }
         )
+        return merge_search_context(result) if name == "search" else result

@@ -22,6 +22,7 @@ from coding_harness.runtime.docker_plan import SandboxUnavailable, create_plan, 
 from coding_harness.runtime.doctor import DockerReport
 from coding_harness.runtime.task_command import SUPERVISOR
 from coding_harness.tools.schema import DesktopCheckCommand, relative_path
+from coding_harness.tools.search_context import merge_search_context
 
 _WORKER = ["python", "-I", "-m", "coding_harness.runtime.sandbox_worker"]
 TASK_LABEL = "com.coding-harness.task-container"
@@ -470,6 +471,9 @@ class DockerRunner:
                 result = ToolResult.model_validate_json(output.stdout)
                 if result.tool_call_id != request.tool_call_id:
                     raise ValueError("Result identity mismatch")
+                if request.action.tool_name == "search":
+                    # Protocol-v1 images may still return a window for each hit.
+                    result = merge_search_context(result)
                 return result.model_copy(update={"artifact_refs": refs})
             except ValueError:
                 error = ErrorInfo(

@@ -13,6 +13,7 @@ from coding_harness.contracts.types import (
 from coding_harness.runtime.desktop_trace import read_trace
 from coding_harness.testing import InMemoryRunner
 from coding_harness.tools.schema import normalize
+from coding_harness.tools.search_context import merge_search_context
 
 pytestmark = pytest.mark.contract
 
@@ -25,6 +26,39 @@ def test_focused_read_defaults_preserve_action_identity():
         action = normalize(name, args)
         assert action == normalize(name, {**args, **optional})
         assert not optional.keys() & action.arguments.keys()
+
+
+async def test_overlapping_search_returns_each_source_line_once(system):
+    lines = ["begin", "hit 2", "hit 3", "", "gap", "hit 6", "end"]
+    runner = InMemoryRunner({"a": "\n".join(lines), "b": "hit b\nlast"}, {})
+    app, _, model, run = system(
+        [
+            [
+                ToolCallDelta(
+                    index=0, tool_name="search", arguments_json='{"query":"hit","context_lines":2}'
+                ),
+                TurnCompleted(stop_reason=StopReason.TOOLS),
+            ],
+            [TextDelta(text="Done"), TurnCompleted(stop_reason=StopReason.END)],
+        ],
+        runner=runner,
+    )
+    await app.execute(run.run_id)
+    result = model.requests[-1].messages[-1].tool_result
+    assert result == merge_search_context(result)
+    hits = result.data["matches"]
+    assert [(h["path"], h["line"]) for h in hits] == [("a", 2), ("a", 3), ("a", 6), ("b", 1)]
+    shown = [
+        (h["path"], i, text)
+        for h in hits
+        for i, text in enumerate(
+            [*h["before"], h["text"], *h["after"]], h["line"] - len(h["before"])
+        )
+    ]
+    assert shown == [("a", i, s) for i, s in enumerate(lines, 1)] + [
+        ("b", 1, "hit b"),
+        ("b", 2, "last"),
+    ]
 
 
 async def test_repeated_command_diagnostic_reaches_next_model_turn(system):
