@@ -6,6 +6,8 @@ and prediction diff with LF line endings. This launcher has been exercised with 
 
 For a same-budget example with optional read-only assistants, see the [Pylint #6528 comparison](pylint-6528-investigations.md).
 
+See the [ten-task SWE-bench Lite comparison with pi](lite-pi-harness-10.md) for paired official scores, token usage, timings, and failure analysis.
+
 ### 固定题组的跨版本对比
 
 [`paired-suite.json`](paired-suite.json) 固定了两组 SWE-bench Verified 题的源码提交和题面摘要。

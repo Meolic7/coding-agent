@@ -1,0 +1,726 @@
+{
+  "benchmark": "SWE-bench Lite test split",
+  "local_dates": [
+    "2026-12-03",
+    "2026-12-04"
+  ],
+  "timezone": "Asia/Hong_Kong",
+  "model": "deepseek-flash",
+  "thinking": "disabled",
+  "harness_commit": "39983e90f635eff70878c10c75429fbc8fe0c1c4",
+  "pi_package": "@earendil-works/pi-coding-agent@1.5.2",
+  "grader": "swebench==5.0.2",
+  "attempts_per_arm_per_case": 1,
+  "token_cap": 1000000,
+  "max_requests": 45,
+  "active_seconds_limit": 900,
+  "context_window": 65536,
+  "output_cap": 16384,
+  "dataset_parquet_sha256": "438e281d80587aa7be470896ce410557002fde02d2ceee3e099331d308f62dd3",
+  "public_suite_sha256": "0754b863f6feb14b9e0e7159335f8de09094b931634781bd03b4d6e1acdddf1c",
+  "summary": {
+    "harness": {
+      "solved": 4,
+      "scored": 10,
+      "n": 10,
+      "confirmed_tokens": 6040459,
+      "input_tokens": 5967339,
+      "output_tokens": 73120,
+      "cached_input_tokens": 5665664,
+      "requests": 311,
+      "tools": 393,
+      "missing": 0,
+      "wall": 1737.81,
+      "median_wall": 169.95,
+      "median_tokens": 659302.5,
+      "stops": {
+        "MODEL_TOKEN_BUDGET": 3,
+        "COMPLETED": 7
+      }
+    },
+    "pi": {
+      "solved": 4,
+      "scored": 10,
+      "n": 10,
+      "confirmed_tokens": 3852183,
+      "input_tokens": 3801900,
+      "output_tokens": 50283,
+      "cached_input_tokens": 3650816,
+      "requests": 311,
+      "tools": 325,
+      "missing": 0,
+      "wall": 881.91,
+      "median_wall": 73.28,
+      "median_tokens": 400195.5,
+      "stops": {
+        "stop": 7,
+        "MODEL_TURN_OR_TIME_BUDGET": 3
+      }
+    }
+  },
+  "fixture_diagnostic_sphinx_8595": {
+    "harness": {
+      "resolved": true,
+      "dropped_file": "tests/roots/test-ext-autodoc/target/empty_all.py",
+      "reporter_exit": 0,
+      "candidate_sha256": "6fa6f929c6ccd89bd70b50cfb56683b80a1c16a1162cbc864a4d1a743d226feb",
+      "diagnostic_sha256": "2bf3ad0d3688670d7b535356a81b82939f25db4166588ec14b43d19859a50444"
+    },
+    "pi": {
+      "resolved": true,
+      "dropped_file": "tests/roots/test-ext-autodoc/target/empty_all.py",
+      "reporter_exit": 0,
+      "candidate_sha256": "6c852c6ce3532193fffbc0b050e66f2684c6fb54cd0364dbaf67810eee909908",
+      "diagnostic_sha256": "32b35cf9603233806cbb23d3b68bff2be54f23e2c6a57987b4147c07a7834e2f"
+    }
+  },
+  "cases": [
+    {
+      "instance_id": "pallets__flask-4045",
+      "base_commit": "d8c37f43724cd9fb0870f77877b7c4c7e38a19e0",
+      "source_manifest_sha256": "5aafe64c2d96d83df7583f3e0739ec652ddb385b194405820195b31edb42cccd",
+      "task_sha256": "5ee5fe9bedd6696ba071f2b47fc6b05374b723ae573bf8113506ccb5be1a6587",
+      "solver_image": "sha256:2b67eeab56c0e30d00d5e4d6f2a2acd9f6544b686b74ee76f3fa837528dced6a",
+      "official_grader_image": "swebench/sweb.eval.x86_64.pallets_1776_flask-4045:latest",
+      "official_grader_digest": "sha256:1425b0801ddf4b2607e552e56516cce3d389bab0a3ce06f58e6fa6a7835c703c",
+      "harness": {
+        "result": "unresolved",
+        "stop": "MODEL_TOKEN_BUDGET",
+        "requests": 32,
+        "tools": 48,
+        "tool_counts": {
+          "list_files": 2,
+          "search": 13,
+          "read_file": 11,
+          "run_command": 15,
+          "edit_file": 7
+        },
+        "wall": 132.77,
+        "input_tokens": 833534,
+        "cached_input_tokens": 742400,
+        "output_tokens": 6497,
+        "confirmed_tokens": 840031,
+        "missing": 0,
+        "patch_sha256": "82849bb9835bc5eb16c5596f6b0bc03e61e8ce763bdfd497855cd792842d4633",
+        "patch_bytes": 3426,
+        "official_tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 50,
+            "failure": 0
+          }
+        }
+      },
+      "pi": {
+        "result": "unresolved",
+        "stop": "stop",
+        "requests": 19,
+        "tools": 28,
+        "tool_counts": {
+          "bash": 22,
+          "edit": 6
+        },
+        "wall": 52.0,
+        "input_tokens": 188596,
+        "cached_input_tokens": 176512,
+        "output_tokens": 4505,
+        "confirmed_tokens": 193101,
+        "missing": 0,
+        "patch_sha256": "0967a9ce604a2717d5d01df184eeaad0b239859efd98d8cf93c43b19fd51abba",
+        "patch_bytes": 4551,
+        "official_tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 50,
+            "failure": 0
+          }
+        }
+      },
+      "official_reference_resolved": true
+    },
+    {
+      "instance_id": "pytest-dev__pytest-7373",
+      "base_commit": "7b77fc086aab8b3a8ebc890200371884555eea1e",
+      "source_manifest_sha256": "1e0307598609c677b7467f761f531788ecdc59fea1433a1376705c9384fb4913",
+      "task_sha256": "dd29c291a6aeab4f67162f540d8211bcc9dcbada6eae3ef35876cad65ebe7947",
+      "solver_image": "sha256:c6f9f8099fcc4aa4211698b097466c09314ec2c31acc545c9b8977fdb17e0223",
+      "official_grader_image": "swebench/sweb.eval.x86_64.pytest-dev_1776_pytest-7373:latest",
+      "official_grader_digest": "sha256:f54aca361060d4daad66263a4233589286af074725785be8c893b7f30b697190",
+      "harness": {
+        "result": "resolved",
+        "stop": "COMPLETED",
+        "requests": 44,
+        "tools": 52,
+        "tool_counts": {
+          "read_file": 6,
+          "search": 4,
+          "list_files": 4,
+          "edit_file": 10,
+          "run_command": 28
+        },
+        "wall": 230.91,
+        "input_tokens": 788962,
+        "cached_input_tokens": 760832,
+        "output_tokens": 7233,
+        "confirmed_tokens": 796195,
+        "missing": 0,
+        "patch_sha256": "1a6ff67d3064d2e3f9134bbba275f1e8bbfc45dca836af0a0f61a7978da3c485",
+        "patch_bytes": 3380,
+        "official_tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 81,
+            "failure": 0
+          }
+        }
+      },
+      "pi": {
+        "result": "resolved",
+        "stop": "stop",
+        "requests": 16,
+        "tools": 15,
+        "tool_counts": {
+          "bash": 13,
+          "edit": 2
+        },
+        "wall": 41.52,
+        "input_tokens": 94681,
+        "cached_input_tokens": 88704,
+        "output_tokens": 2757,
+        "confirmed_tokens": 97438,
+        "missing": 0,
+        "patch_sha256": "225fe26911335712726422e057721578df842ed66ac91463333851ebe2f87da9",
+        "patch_bytes": 3263,
+        "official_tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 81,
+            "failure": 0
+          }
+        }
+      }
+    },
+    {
+      "instance_id": "sympy__sympy-12419",
+      "base_commit": "479939f8c65c8c2908bbedc959549a257a7c0b0b",
+      "source_manifest_sha256": "103ca4e7dd25585a7ffdf28dc49b630a9ee654619fbab389bfcf2e27e276c6e7",
+      "task_sha256": "b8d778b947dae8bdd52b8562c604a49bfc0f8bbe6ee92432c22f9c3b7988a715",
+      "solver_image": "sha256:13a674dbf1fde24f7f7b3f1045cabf8386b5f3e5a5c965015c659cb6df13ee55",
+      "official_grader_image": "swebench/sweb.eval.x86_64.sympy_1776_sympy-12419:latest",
+      "official_grader_digest": "sha256:f78a02916b66645a5325eb515192081890cfc77a103202d5b611d3b2d4b77893",
+      "harness": {
+        "result": "resolved",
+        "stop": "MODEL_TOKEN_BUDGET",
+        "requests": 38,
+        "tools": 46,
+        "tool_counts": {
+          "run_command": 25,
+          "search": 11,
+          "read_file": 8,
+          "edit_file": 2
+        },
+        "wall": 212.84,
+        "input_tokens": 862377,
+        "cached_input_tokens": 827776,
+        "output_tokens": 6574,
+        "confirmed_tokens": 868951,
+        "missing": 0,
+        "patch_sha256": "e177c01043f1da1ecf3a3384967c8e7254bb29c9178d48c9c5be30ba9d33c525",
+        "patch_bytes": 421,
+        "official_tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 25,
+            "failure": 0
+          }
+        }
+      },
+      "pi": {
+        "result": "empty",
+        "stop": "MODEL_TURN_OR_TIME_BUDGET",
+        "requests": 45,
+        "tools": 46,
+        "tool_counts": {
+          "bash": 46
+        },
+        "wall": 121.81,
+        "input_tokens": 574653,
+        "cached_input_tokens": 555136,
+        "output_tokens": 6581,
+        "confirmed_tokens": 581234,
+        "missing": 0,
+        "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "patch_bytes": 0
+      }
+    },
+    {
+      "instance_id": "pylint-dev__pylint-5859",
+      "base_commit": "182cc539b8154c0710fcea7e522267e42eba8899",
+      "source_manifest_sha256": "2c74d8e22c6f2e6347dcbaeb2c04cbfa1e1ec558965c0bb83df0ec50610f4caf",
+      "task_sha256": "a3f432c468030211a00338287c131ee2c97721188a883e959445f69b50c2bdea",
+      "solver_image": "sha256:a129f4b10f8e72d7e2bf4435f90007f5768e0af8e823c2ca14db835d27e0f283",
+      "official_grader_image": "swebench/sweb.eval.x86_64.pylint-dev_1776_pylint-5859:latest",
+      "official_grader_digest": "sha256:12412d9d1d7a06b8fa30dd0ff14ae67177fffee77d1e6ac277606fb7334837cf",
+      "harness": {
+        "result": "resolved",
+        "stop": "COMPLETED",
+        "requests": 43,
+        "tools": 52,
+        "tool_counts": {
+          "search": 2,
+          "list_files": 1,
+          "read_file": 15,
+          "edit_file": 18,
+          "run_command": 16
+        },
+        "wall": 166.84,
+        "input_tokens": 861467,
+        "cached_input_tokens": 839040,
+        "output_tokens": 13430,
+        "confirmed_tokens": 874897,
+        "missing": 0,
+        "patch_sha256": "b7f3d0658f83ec014fceb39e5580212d3a165ed3f3a029a7d2f4ca0a31089c72",
+        "patch_bytes": 3549,
+        "official_tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 10,
+            "failure": 0
+          }
+        }
+      },
+      "pi": {
+        "result": "resolved",
+        "stop": "MODEL_TURN_OR_TIME_BUDGET",
+        "requests": 45,
+        "tools": 47,
+        "tool_counts": {
+          "bash": 43,
+          "read": 3,
+          "edit": 1
+        },
+        "wall": 74.92,
+        "input_tokens": 574721,
+        "cached_input_tokens": 552704,
+        "output_tokens": 4578,
+        "confirmed_tokens": 579299,
+        "missing": 0,
+        "patch_sha256": "6ccded20048007e7627c0e1377d18bcfb54f5fe13000146d98299d921d10721a",
+        "patch_bytes": 3167,
+        "official_tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 10,
+            "failure": 0
+          }
+        }
+      }
+    },
+    {
+      "instance_id": "sphinx-doc__sphinx-8595",
+      "base_commit": "b19bce971e82f2497d67fdacdeca8db08ae0ba56",
+      "source_manifest_sha256": "8f05917f50e5e2f0fe8a242befc0993481e305577c4e2a222303c66cf389b5d2",
+      "task_sha256": "37ab1d933b40a67b98016b8be6f4fedbec382bc328d5bf246e82dc74b99ad1bb",
+      "solver_image": "sha256:05a5ed8c345175c621ca77d134434dde4163c0774c884bb2e63e9cd6fc57d5fa",
+      "official_grader_image": "swebench/sweb.eval.x86_64.sphinx-doc_1776_sphinx-8595:latest",
+      "official_grader_digest": "sha256:d24f9894d781546578028592ad7630cb40973b69af4705582b5e274afc573628",
+      "harness": {
+        "result": "unresolved",
+        "stop": "COMPLETED",
+        "requests": 18,
+        "tools": 26,
+        "tool_counts": {
+          "search": 8,
+          "list_files": 1,
+          "read_file": 5,
+          "run_command": 7,
+          "edit_file": 5
+        },
+        "wall": 96.64,
+        "input_tokens": 192928,
+        "cached_input_tokens": 179840,
+        "output_tokens": 3249,
+        "confirmed_tokens": 196177,
+        "missing": 0,
+        "patch_sha256": "6fa6f929c6ccd89bd70b50cfb56683b80a1c16a1162cbc864a4d1a743d226feb",
+        "patch_bytes": 1963
+      },
+      "pi": {
+        "result": "unresolved",
+        "stop": "stop",
+        "requests": 15,
+        "tools": 14,
+        "tool_counts": {
+          "bash": 9,
+          "read": 1,
+          "edit": 3,
+          "write": 1
+        },
+        "wall": 24.22,
+        "input_tokens": 91912,
+        "cached_input_tokens": 82944,
+        "output_tokens": 1675,
+        "confirmed_tokens": 93587,
+        "missing": 0,
+        "patch_sha256": "6c852c6ce3532193fffbc0b050e66f2684c6fb54cd0364dbaf67810eee909908",
+        "patch_bytes": 2491
+      },
+      "official_reference_resolved": true
+    },
+    {
+      "instance_id": "pallets__flask-5063",
+      "base_commit": "182ce3dd15dfa3537391c3efaf9c3ff407d134d4",
+      "source_manifest_sha256": "86320b986a8b5d3b3b3b92537822e004baf94086ebd2e8d0791aa658d207d687",
+      "task_sha256": "568f6707cbd0d6ee1e95cd20bc4722352a4b241e2710310946c45f95f6a8c647",
+      "solver_image": "sha256:2b67eeab56c0e30d00d5e4d6f2a2acd9f6544b686b74ee76f3fa837528dced6a",
+      "official_grader_image": "swebench/sweb.eval.x86_64.pallets_1776_flask-5063:latest",
+      "official_grader_digest": "sha256:05369549db34553599f6f96d65ee9c75173c02d9285d283422f6b6e49f0b8df2",
+      "harness": {
+        "result": "unresolved",
+        "stop": "COMPLETED",
+        "requests": 29,
+        "tools": 40,
+        "tool_counts": {
+          "list_files": 1,
+          "search": 8,
+          "read_file": 10,
+          "run_command": 15,
+          "edit_file": 6
+        },
+        "wall": 119.55,
+        "input_tokens": 392252,
+        "cached_input_tokens": 372480,
+        "output_tokens": 6161,
+        "confirmed_tokens": 398413,
+        "missing": 0,
+        "patch_sha256": "9b46eb1326da2689d3f8bc79e1a9485056d4b55c18f4404544184995bb9f7025",
+        "patch_bytes": 4184,
+        "official_tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 54,
+            "failure": 0
+          }
+        }
+      },
+      "pi": {
+        "result": "unresolved",
+        "stop": "stop",
+        "requests": 33,
+        "tools": 33,
+        "tool_counts": {
+          "bash": 28,
+          "read": 3,
+          "edit": 2
+        },
+        "wall": 71.64,
+        "input_tokens": 353719,
+        "cached_input_tokens": 340992,
+        "output_tokens": 7172,
+        "confirmed_tokens": 360891,
+        "missing": 0,
+        "patch_sha256": "305d202f40b28d4aa80184b8c3c7eb1332a3fdfb7bb1a9e01ce2b51bdcb0f746",
+        "patch_bytes": 4072,
+        "official_tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 52,
+            "failure": 2
+          }
+        }
+      },
+      "official_reference_resolved": true
+    },
+    {
+      "instance_id": "pytest-dev__pytest-7432",
+      "base_commit": "e6e300e729dd33956e5448d8be9a0b1540b4e53a",
+      "source_manifest_sha256": "a8675c5d4bf3f80ad2a12127e1c48de9b72e643f8097eb832561726cb6507d22",
+      "task_sha256": "cedda1e16297cee3385b44c3e4e5dd70a17c0edab30589d916412c42c7330f01",
+      "solver_image": "sha256:c6f9f8099fcc4aa4211698b097466c09314ec2c31acc545c9b8977fdb17e0223",
+      "official_grader_image": "swebench/sweb.eval.x86_64.pytest-dev_1776_pytest-7432:latest",
+      "official_grader_digest": "sha256:5ec7065f9477542610ea5137247539d8f1c9762112803b0690d5ccb2e64d2f07",
+      "harness": {
+        "result": "resolved",
+        "stop": "COMPLETED",
+        "requests": 30,
+        "tools": 37,
+        "tool_counts": {
+          "read_file": 5,
+          "list_files": 1,
+          "edit_file": 8,
+          "run_command": 22,
+          "search": 1
+        },
+        "wall": 273.05,
+        "input_tokens": 514128,
+        "cached_input_tokens": 496384,
+        "output_tokens": 8282,
+        "confirmed_tokens": 522410,
+        "missing": 0,
+        "patch_sha256": "6487db2b308f7f846d8b2e9eecd816031ca3707c75cac211ef0f536926c9b651",
+        "patch_bytes": 2035,
+        "official_tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 77,
+            "failure": 0
+          }
+        }
+      },
+      "pi": {
+        "result": "resolved",
+        "stop": "stop",
+        "requests": 22,
+        "tools": 23,
+        "tool_counts": {
+          "bash": 20,
+          "edit": 2,
+          "write": 1
+        },
+        "wall": 67.56,
+        "input_tokens": 157826,
+        "cached_input_tokens": 149504,
+        "output_tokens": 2873,
+        "confirmed_tokens": 160699,
+        "missing": 0,
+        "patch_sha256": "5849b135abe6ab3e286806f82d21d9600eb07e4cc146494579e157d7a5bf7f5a",
+        "patch_bytes": 2510,
+        "official_tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 77,
+            "failure": 0
+          }
+        }
+      }
+    },
+    {
+      "instance_id": "sympy__sympy-12454",
+      "base_commit": "d3fcdb72bfcbb560eb45264ac1c03f359436edef",
+      "source_manifest_sha256": "c3b0c918d29c3bd12fa50232073e6af89f1b09fe90ab72f3cc30c867dcfc8893",
+      "task_sha256": "e70568359b55e95e33e0166cf85f008b53924c79daf345a58944749771f7190d",
+      "solver_image": "sha256:13a674dbf1fde24f7f7b3f1045cabf8386b5f3e5a5c965015c659cb6df13ee55",
+      "official_grader_image": "swebench/sweb.eval.x86_64.sympy_1776_sympy-12454:latest",
+      "official_grader_digest": "sha256:2eea525d4f7b0399e7b9de20458e0499ab364d4780f51c6a8252d32190716640",
+      "harness": {
+        "result": "unresolved",
+        "stop": "COMPLETED",
+        "requests": 16,
+        "tools": 22,
+        "tool_counts": {
+          "search": 5,
+          "read_file": 4,
+          "edit_file": 5,
+          "run_command": 8
+        },
+        "wall": 173.06,
+        "input_tokens": 273820,
+        "cached_input_tokens": 247424,
+        "output_tokens": 5458,
+        "confirmed_tokens": 279278,
+        "missing": 0,
+        "patch_sha256": "e958e7dec32432a6dcf443da843c50e63b78fb32f6b6f7ad32374e9ec7bd585d",
+        "patch_bytes": 2277,
+        "official_tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 134,
+            "failure": 0
+          }
+        }
+      },
+      "pi": {
+        "result": "resolved",
+        "stop": "stop",
+        "requests": 37,
+        "tools": 36,
+        "tool_counts": {
+          "bash": 22,
+          "read": 6,
+          "edit": 8
+        },
+        "wall": 225.33,
+        "input_tokens": 485313,
+        "cached_input_tokens": 471424,
+        "output_tokens": 9343,
+        "confirmed_tokens": 494656,
+        "missing": 0,
+        "patch_sha256": "05937bf81c4b6d22badc5d935bf65adfc543b6d798b10f3f26799c46289ce1f4",
+        "patch_bytes": 5719,
+        "official_tests": {
+          "FAIL_TO_PASS": {
+            "success": 2,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 134,
+            "failure": 0
+          }
+        }
+      }
+    },
+    {
+      "instance_id": "pylint-dev__pylint-6506",
+      "base_commit": "0a4204fd7555cfedd43f43017c94d24ef48244a5",
+      "source_manifest_sha256": "406faf69fe6300c56b5bc081df27a66b510e236573e62d05d59d6835b3f58c10",
+      "task_sha256": "eb0b58497fee01ab2e2888260c7afcfb549ff609d9efa82ed6afc0976fa17fa1",
+      "solver_image": "sha256:a129f4b10f8e72d7e2bf4435f90007f5768e0af8e823c2ca14db835d27e0f283",
+      "official_grader_image": "swebench/sweb.eval.x86_64.pylint-dev_1776_pylint-6506:latest",
+      "official_grader_digest": "sha256:f2304d2a6461bc098bc872efc4474b34b54eec72f5a87bacc0509a88ba52fb2d",
+      "harness": {
+        "result": "unresolved",
+        "stop": "COMPLETED",
+        "requests": 25,
+        "tools": 32,
+        "tool_counts": {
+          "search": 7,
+          "list_files": 1,
+          "read_file": 9,
+          "edit_file": 6,
+          "run_command": 9
+        },
+        "wall": 157.53,
+        "input_tokens": 391535,
+        "cached_input_tokens": 370432,
+        "output_tokens": 4385,
+        "confirmed_tokens": 395920,
+        "missing": 0,
+        "patch_sha256": "b9b4b2a4a596f7b1852d23dfd53d5c3ae7c510510354bab19f1a3d41696d3e90",
+        "patch_bytes": 3177,
+        "official_tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 6,
+            "failure": 0
+          }
+        }
+      },
+      "pi": {
+        "result": "unresolved",
+        "stop": "stop",
+        "requests": 34,
+        "tools": 33,
+        "tool_counts": {
+          "bash": 33
+        },
+        "wall": 115.53,
+        "input_tokens": 433680,
+        "cached_input_tokens": 417536,
+        "output_tokens": 5820,
+        "confirmed_tokens": 439500,
+        "missing": 0,
+        "patch_sha256": "909d97e6dfb82b35ef89dba3624c4e936f374dad6f449560d88ec70fc6dc36cd",
+        "patch_bytes": 4510,
+        "official_tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 6,
+            "failure": 0
+          }
+        }
+      },
+      "official_reference_resolved": true
+    },
+    {
+      "instance_id": "sphinx-doc__sphinx-8627",
+      "base_commit": "332d80ba8433aea41c3709fa52737ede4405072b",
+      "source_manifest_sha256": "ddc3ebc8e6874e7ff7649f1a41cb08c17b4ddd3a05d8244dc52c6cf0564efe5f",
+      "task_sha256": "62ff80d16fbf2cfd76b650db0b07d6eeda570f19e0931cafd6232ed7a6682c3b",
+      "solver_image": "sha256:05a5ed8c345175c621ca77d134434dde4163c0774c884bb2e63e9cd6fc57d5fa",
+      "official_grader_image": "swebench/sweb.eval.x86_64.sphinx-doc_1776_sphinx-8627:latest",
+      "official_grader_digest": "sha256:04021b2c427e043e32f595a6de6c91e0f575eec3b23fbe50a42fc7c9249f0498",
+      "harness": {
+        "result": "unresolved",
+        "stop": "MODEL_TOKEN_BUDGET",
+        "requests": 36,
+        "tools": 38,
+        "tool_counts": {
+          "search": 2,
+          "run_command": 15,
+          "list_files": 1,
+          "read_file": 9,
+          "edit_file": 11
+        },
+        "wall": 174.62,
+        "input_tokens": 856336,
+        "cached_input_tokens": 829056,
+        "output_tokens": 11851,
+        "confirmed_tokens": 868187,
+        "missing": 0,
+        "patch_sha256": "d9d511d06a864baaa0a7eeed6ed5f5b6bd09b65a448af598680d8424652d959e",
+        "patch_bytes": 5749,
+        "official_tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 16,
+            "failure": 1
+          }
+        }
+      },
+      "pi": {
+        "result": "empty",
+        "stop": "MODEL_TURN_OR_TIME_BUDGET",
+        "requests": 45,
+        "tools": 50,
+        "tool_counts": {
+          "bash": 49,
+          "read": 1
+        },
+        "wall": 87.38,
+        "input_tokens": 846799,
+        "cached_input_tokens": 815360,
+        "output_tokens": 4979,
+        "confirmed_tokens": 851778,
+        "missing": 0,
+        "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "patch_bytes": 0
+      },
+      "official_reference_resolved": true
+    }
+  ]
+}
