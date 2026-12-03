@@ -6,24 +6,41 @@
 SUPERVISOR = """
 import ctypes
 import os
+from contextlib import ExitStack
 from pathlib import Path
 import signal
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:
     raise RuntimeError("cannot supervise command descendants")
 project_bin = os.environ.get("HARNESS_PROJECT_BIN")
-if project_bin:
-    os.environ["PATH"] = project_bin + os.pathsep + os.environ.get("PATH", os.defpath)
-try:
-    code = subprocess.call(sys.argv[1:])
-except FileNotFoundError as exc:
-    print(exc, file=sys.stderr)
-    code = 127
-except PermissionError as exc:
-    print(exc, file=sys.stderr)
-    code = 126
+with ExitStack() as cleanup:
+    if project_bin:
+        os.environ["PATH"] = project_bin + os.pathsep + os.environ.get("PATH", os.defpath)
+        # Noninteractive Bash reads BASH_ENV after /etc/profile, even in nested login shells.
+        # Keep this per-command hook outside the project and preserve the image's startup file.
+        directory = cleanup.enter_context(TemporaryDirectory(dir="/tmp"))
+        hook = Path(directory) / "bash-env"
+        os.environ["HARNESS_IMAGE_BASH_ENV"] = os.path.expandvars(os.environ.get("BASH_ENV", ""))
+        hook.write_text('''if [[ -f "${HARNESS_IMAGE_BASH_ENV-}" ]]; then
+    source "$HARNESS_IMAGE_BASH_ENV"
+fi
+if shopt -q login_shell &&
+    [[ -n "${HARNESS_PROJECT_BIN-}" && "${PATH-}:" != "$HARNESS_PROJECT_BIN:"* ]]; then
+    export PATH="$HARNESS_PROJECT_BIN${PATH:+:$PATH}"
+fi
+''')
+        os.environ["BASH_ENV"] = str(hook)
+    try:
+        code = subprocess.call(sys.argv[1:])
+    except FileNotFoundError as exc:
+        print(exc, file=sys.stderr)
+        code = 127
+    except PermissionError as exc:
+        print(exc, file=sys.stderr)
+        code = 126
 children = Path(f"/proc/self/task/{os.getpid()}/children")
 while True:
     for child in children.read_text().split():

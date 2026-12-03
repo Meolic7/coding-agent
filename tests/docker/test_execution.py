@@ -103,6 +103,56 @@ async def command(env, argv, timeout_seconds=60):
     ).execute(call, PolicyContext(run_id=env["run"].run_id, revision=env["run"].policy_revision))
 
 
+async def test_project_tool_path_across_shells(docker_environment, monkeypatch):
+    env = docker_environment
+    runner = env["runner"]
+    env["store"].transition(env["run"].run_id, RunStatus.RUNNING)
+    project_bin = "/workspace/tool bin [local]"
+    shell_init = "/workspace/bash init"
+    docker_call = runner.client.call
+
+    async def with_image_env(argv, **kwargs):
+        # Supply the environment a derived worker image would declare.
+        if argv[0] == "create" and "com.coding-harness.task-container=true" in argv:
+            argv = [
+                "create",
+                "--env",
+                f"HARNESS_PROJECT_BIN={project_bin}",
+                "--env",
+                f"BASH_ENV={shell_init}",
+                *argv[1:],
+            ]
+        return await docker_call(argv, **kwargs)
+
+    monkeypatch.setattr(runner.client, "call", with_image_env)
+    setup = await command(
+        env,
+        [
+            "sh",
+            "-ec",
+            """mkdir -- "$HARNESS_PROJECT_BIN"
+            tool="$HARNESS_PROJECT_BIN/uname"
+            printf '%s\\n' '#!/bin/sh' 'echo "$0"' > "$tool"
+            chmod +x "$tool"
+            echo 'export IMAGE_INIT=loaded' > "$1"
+            """,
+            "setup",
+            shell_init,
+        ],
+    )
+    assert setup.status == "succeeded", setup
+    # A same-named system executable also exists, so this checks PATH precedence.
+    for argv in (
+        ["uname"],
+        ["bash", "-c", 'test "$IMAGE_INIT" = loaded && uname'],
+        ["bash", "-lc", 'test "$IMAGE_INIT" = loaded && uname'],
+        ["bash", "-c", "exec bash -lc uname"],
+    ):
+        result = await command(env, argv)
+        assert result.exit_code == 0, (argv, result)
+        assert result.stdout_preview.strip() == f"{project_bin}/uname"
+
+
 async def test_image_boundary_nonroot_no_control_secret_no_socket(docker_environment, monkeypatch):
     env = docker_environment
     env["store"].transition(env["run"].run_id, RunStatus.RUNNING)

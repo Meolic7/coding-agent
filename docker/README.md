@@ -37,8 +37,10 @@ For projects that require a different language runtime or build tools, derive a 
 execution image containing those tools. Set `ENV HARNESS_PROJECT_BIN=/opt/project/bin`
 in the derived image, with the project's executables installed in that directory. During a
 project run, `run_command` prepends it to the child process's PATH, including for commands
-launched by tests and build scripts. The supervisor and file tools use the worker's own
-interpreter. Select the derived image by its immutable image ID when starting the run.
+launched by tests and build scripts. Noninteractive Bash login shells (`bash -lc`) restore
+the project tool directory at the front of PATH after loading their startup files.
+The supervisor and file tools use the worker's own interpreter. Select the derived image
+by its immutable image ID when starting the run.
 
 On a capable Docker host, run required preflight using that image ID and then the real Docker suite:
 
