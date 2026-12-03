@@ -32,6 +32,103 @@ def test_pinned_verified_split_is_disjoint(paired):
     assert all(len({i.split("__")[0] for i in rows}) == 5 for rows in suite.values())
 
 
+def test_lite_rejects_changed_task_or_broken_environment_before_model(
+    paired, tmp_path, monkeypatch
+):
+    import lite_env
+
+    ids = ["demo__one-1", "demo__two-2"]
+    rows = [
+        {"instance_id": iid, "base_commit": "public-base", "problem_statement": iid + "\n"}
+        for iid in ids
+    ]
+    pins = {
+        iid: {
+            "base_commit": "public-base",
+            "task_sha256": paired.digest((lite_env.TASK_PREFIX + iid + "\n").encode()),
+        }
+        for iid in ids
+    }
+    monkeypatch.setattr(lite_env, "BASELINE", pins)
+    assert paired.select_cases("lite", rows[::-1]) == rows
+    with pytest.raises(ValueError, match="changed dataset"):
+        paired.select_cases("lite", [rows[0], rows[1] | {"problem_statement": ids[1]}])
+    with pytest.raises(ValueError, match="Missing"):
+        paired.select_cases("lite", rows[:1])
+
+    args = SimpleNamespace(
+        split="lite",
+        runtime=paired.ROOT,
+        dataset=tmp_path / "dataset.json",
+        resources=tmp_path / "resources.json",
+        out=tmp_path / "results",
+    )
+    cases = {}
+    for iid in ids:
+        (tmp_path / iid).mkdir()
+        cases[iid] = {"project": iid, "image": "sha256:" + "0" * 64}
+    paired.save(args.resources, cases)
+    paired.save(args.dataset, rows)
+    visited = []
+
+    def probe(iid, project, image):
+        visited.append(iid)
+        if iid == ids[1]:
+            raise ValueError("cannot collect tests")
+        return {"public_test": "ok"}
+
+    monkeypatch.setattr(lite_env, "preflight", probe)
+    monkeypatch.setattr(
+        "coding_harness.config.load_config", lambda *a: pytest.fail("model config accessed")
+    )
+    with pytest.raises(ValueError, match="cannot collect"):
+        paired.run_arm(args)
+    assert visited == ids
+    assert not args.out.exists()
+
+
+def test_lite_build_metadata_is_part_of_clean_solver_baseline(paired, tmp_path, monkeypatch):
+    import lite_env
+
+    iid = "pytest-dev__pytest-7432"
+    project = tmp_path / "project"
+    source = project / "src/_pytest/__init__.py"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"from ._version import version\n")
+    baseline = lite_env.create_snapshot(project, tmp_path / "original")
+    monkeypatch.setitem(lite_env.BASELINE, iid, {"source_manifest_sha256": baseline.manifest_hash})
+    with pytest.raises(ValueError, match=lite_env.VERSION_FILE):
+        lite_env.check_manifest(iid, baseline)
+    generated = project / lite_env.VERSION_FILE
+    generated.write_bytes(lite_env.version_file(lite_env.CASES[iid]["scm_version"]))
+    clean = lite_env.create_snapshot(project, tmp_path / "clean")
+    lite_env.check_manifest(iid, clean)
+    assert clean.manifest_hash != baseline.manifest_hash
+    generated.write_bytes(b"version = 'changed'\n")
+    with pytest.raises(ValueError, match=lite_env.VERSION_FILE):
+        lite_env.check_manifest(
+            iid, lite_env.create_snapshot(project, tmp_path / "changed-version")
+        )
+    generated.write_bytes(lite_env.version_file(lite_env.CASES[iid]["scm_version"]))
+    source.write_bytes(b"# unexpected change\n")
+    with pytest.raises(ValueError, match="differs from the frozen baseline"):
+        lite_env.check_manifest(iid, lite_env.create_snapshot(project, tmp_path / "changed-code"))
+
+
+def test_lite_rejects_unverified_input_before_extraction(paired, tmp_path, monkeypatch):
+    import lite_env
+
+    iid = "demo__one-1"
+    monkeypatch.setattr(lite_env, "CASES", {iid: {"source_tar_sha256": "0" * 64}})
+    inputs = tmp_path / "inputs"
+    (inputs / iid).mkdir(parents=True)
+    (inputs / iid / "source.tar").write_bytes(b"tampered archive")
+    out = tmp_path / "output"
+    with pytest.raises(ValueError, match="archive hash mismatch"):
+        lite_env.prepare(inputs, tmp_path, out)
+    assert not (out / "resources.json").exists()
+
+
 def test_paired_runner_through_cli_and_patch_bound_score(paired, tmp_path, monkeypatch):
     project = tmp_path / "project"
     project.mkdir()

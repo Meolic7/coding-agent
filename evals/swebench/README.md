@@ -8,6 +8,34 @@ For a same-budget example with optional read-only assistants, see the [Pylint #6
 
 See the [ten-task SWE-bench Lite comparison with pi](lite-pi-harness-10.md) for paired official scores, token usage, timings, and failure analysis.
 
+### Lite 十题的求解环境
+
+准备这十题需要原对照实验的公开源码归档（每题一个 `inputs/<instance_id>/source.tar`）、
+本机 Docker 中[记录的求解镜像](lite-pi-harness-10.json)、构建用的
+`python:3.9-slim-bookworm` 镜像，以及仓库的 Python 3.12 虚拟环境。首次下载依赖时联网，
+逐题验证在断网容器内进行。以下命令从仓库根目录运行，输出目录必须是新目录。
+
+```powershell
+python -m pip download --only-binary=:all: --no-deps --require-hashes -r evals/swebench/requirements/flask20.txt -r evals/swebench/requirements/pylint213.txt -d swebench-results/lite-env-21/wheels
+.venv\Scripts\python.exe evals/swebench/lite_env.py --inputs swebench-results/lite-paired-18/inputs --wheels swebench-results/lite-env-21/wheels --out swebench-results/lite-env-21/prepared
+```
+
+准备程序核对归档和代码清单的 SHA-256，按原始提交为两道 pytest 题生成版本文件，
+为 Flask #4045 和 Pylint #5859 安装匹配的历史依赖。随后用普通用户、求解器的
+Python 和实际的工作区快照导入项目，确认加载的是工作区源码，收集指定公开测试模块，
+再执行其中一个既有用例。每题日志在输出目录的 `<instance_id>.json`。
+全部通过才会生成 `resources.json`。整个准备过程可以独立运行，无需模型 Key。
+
+运行下一轮 harness 对比时，给下方的 `paired.py run` 使用 `--split lite`、
+Lite 数据集和新生成的 `--resources`。该入口会在调用模型前重新验证十个环境。
+与 pi 对照时，两边使用同一个清单里的镜像和输入（`archive` 是交给 pi 的工作区归档）。
+公开用例用于确认求解环境可用，题目是否解出仍由官方评分器检查最终补丁。
+
+这批历史输入有一处已知的公开测试夹具差异。Flask #5063 的
+`tests/test_apps/.env` 被工作区的环境文件过滤规则排除。干净求解工作区运行整个
+`tests/test_cli.py` 时，54 项通过，`test_load_dotenv` 失败。公开冒烟测试检查的是
+CLI 能否运行。排查该题路由输出时，可将 dotenv 夹具的基线失败与候选补丁引起的失败分别记录。
+
 ### 固定题组的跨版本对比
 
 [`paired-suite.json`](paired-suite.json) 固定了两组 SWE-bench Verified 题的源码提交和题面摘要。

@@ -1,0 +1,46 @@
+{
+  "pallets__flask-4045": {
+    "source_tar_sha256": "f2493531803264267bc874d141f5bc5a80617a0fc4450e4132fd4439b1f0d6c8",
+    "public_smoke_test": "tests/test_blueprints.py::test_blueprint_specific_error_handling",
+    "requirements": "flask20"
+  },
+  "pytest-dev__pytest-7373": {
+    "source_tar_sha256": "7a7b0344430ab250274c3bf5b3618f3c38f323d25ced9c0e332c3561cb543b62",
+    "public_smoke_test": "testing/test_mark.py::TestMark::test_mark_with_param",
+    "scm_version": "5.4.1.dev522+g7b77fc086"
+  },
+  "sympy__sympy-12419": {
+    "source_tar_sha256": "f8cb65507b291ed2dbbe60943e2b26a13efb17a20fe21ce51614d362062a4dfb",
+    "public_smoke_test": "sympy/matrices/expressions/tests/test_matexpr.py::test_shape"
+  },
+  "pylint-dev__pylint-5859": {
+    "source_tar_sha256": "3d215a2292f691c38ad0644e336b1fc9f7c14e5f1b7708a845dde6c0e9a08058",
+    "public_smoke_test": "tests/checkers/unittest_misc.py::TestFixme::test_fixme_with_message",
+    "requirements": "pylint213"
+  },
+  "sphinx-doc__sphinx-8595": {
+    "source_tar_sha256": "abbe83f9c65afbf6e3b47f3d83e7d0b9a6c7ed4ea68662959de08e4593af87a1",
+    "public_smoke_test": "tests/test_ext_autodoc.py::test_parse_name"
+  },
+  "pallets__flask-5063": {
+    "source_tar_sha256": "111495a6a3679688f29a038c9e2254f31529314198ebeaba264ed9e4d7feaaba",
+    "public_smoke_test": "tests/test_cli.py::test_cli_name"
+  },
+  "pytest-dev__pytest-7432": {
+    "source_tar_sha256": "413ea1e55f72937a12e2a638ad08d2fa07029d4cf5524da90eaa44df893bddc3",
+    "public_smoke_test": "testing/test_skipping.py::TestEvaluation::test_no_marker",
+    "scm_version": "5.4.1.dev593+ge6e300e72"
+  },
+  "sympy__sympy-12454": {
+    "source_tar_sha256": "40d16c58f0991217fc4d3e275be43be1d3f0d333cf66ac146f865701103f6ada",
+    "public_smoke_test": "sympy/matrices/tests/test_matrices.py::test_addition"
+  },
+  "pylint-dev__pylint-6506": {
+    "source_tar_sha256": "73c6217e8430cee758dd435691ec3e4a5983b9d244d7b3f5cb61c8aaa35c0cfb",
+    "public_smoke_test": "tests/config/test_argparse_config.py::TestArgparseOptionsProviderMixin::test_logger_without_options"
+  },
+  "sphinx-doc__sphinx-8627": {
+    "source_tar_sha256": "c55b871022a773938bb77946ee8e807ec49d3eec3a5dcf66a0a54b6ff46c5a89",
+    "public_smoke_test": "tests/test_util_typing.py::test_restify_type_hints_containers"
+  }
+}

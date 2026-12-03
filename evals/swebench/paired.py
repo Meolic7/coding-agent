@@ -36,22 +36,32 @@ def git(project, *args):
 
 
 def select_cases(split, dataset):
-    pins = read(SUITE)[split]
+    if split == "lite":
+        from lite_env import BASELINE
+
+        pins = {iid: (row["base_commit"], row["task_sha256"]) for iid, row in BASELINE.items()}
+    else:
+        pins = {iid: (p["base_commit"], p["issue_sha256"]) for iid, p in read(SUITE)[split].items()}
     selected = {}
     for row in dataset:
         iid = row["instance_id"]
         if iid not in pins:
             continue
-        issue = row["problem_statement"].strip()
-        if iid in selected or pins[iid] != {
-            "base_commit": row["base_commit"],
-            "issue_sha256": digest(issue.encode()),
-        }:
+        issue = task_text(split, row)
+        if iid in selected or pins[iid] != (row["base_commit"], digest(issue.encode())):
             raise ValueError(f"{iid}: duplicate or changed dataset row")
         selected[iid] = row
     if missing := pins.keys() - selected.keys():
         raise ValueError(f"Missing dataset instances: {sorted(missing)}")
     return [selected[iid] for iid in pins]
+
+
+def task_text(split, row):
+    if split == "lite":
+        from lite_env import TASK_PREFIX
+
+        return TASK_PREFIX + row["problem_statement"]
+    return row["problem_statement"].strip()
 
 
 def candidate(folder, issue):
@@ -73,7 +83,7 @@ def candidate(folder, issue):
     if (
         run["purpose"] != "agent"
         or run["execution_mode"] != "docker"
-        or run["task_text"].strip() != issue
+        or run["task_text"].strip() != issue.strip()
         or not re.fullmatch(r"run_[0-9a-f]{32}", run["run_id"])
     ):
         raise ValueError(f"{folder.name}: unexpected solver identity or task")
@@ -115,20 +125,25 @@ def run_arm(args):
     rows = select_cases(args.split, read(args.dataset))
     resources = read(args.resources)
     workspaces, images = {}, {}
+    environments = {}
     for row in rows:
         iid = row["instance_id"]
         spec = resources[iid]
         project = (args.resources.resolve().parent / spec["project"]).resolve(strict=True)
-        if (
+        if args.out.resolve().is_relative_to(project) or not re.fullmatch(
+            r"sha256:[0-9a-f]{64}", spec["image"]
+        ):
+            raise ValueError(f"{iid}: use an external output directory and an immutable image ID")
+        if args.split == "lite":
+            from lite_env import preflight
+
+            environments[iid] = preflight(iid, project, spec["image"])
+        elif (
             Path(git(project, "rev-parse", "--show-toplevel")).resolve() != project
             or git(project, "rev-parse", "HEAD") != row["base_commit"]
             or git(project, "status", "--porcelain", "--ignored", "--untracked-files=all")
         ):
             raise ValueError(f"{iid}: expected a pristine checkout at {row['base_commit']}")
-        if args.out.resolve().is_relative_to(project) or not re.fullmatch(
-            r"sha256:[0-9a-f]{64}", spec["image"]
-        ):
-            raise ValueError(f"{iid}: use an external output directory and an immutable image ID")
         workspaces[iid], images[iid] = project, spec["image"]
     # Persist only validated settings (credential variable names, never TOML comments).
     try:
@@ -154,6 +169,8 @@ def run_arm(args):
             raise ValueError("Configure an explicit context strategy for this experiment")
         varied = config["context"].pop("strategy")
     args.out.mkdir(parents=True, exist_ok=False)
+    if environments:
+        save(args.out / "solver-environments.json", environments)
     frozen_config = args.out.resolve() / "solver.json"
     save(frozen_config, profile.model_dump(mode="json", exclude_unset=True))
     label = "harness-" + uuid4().hex
@@ -176,7 +193,7 @@ def run_arm(args):
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": str(runtime / "src")}
     with (args.out / "predictions.jsonl").open("x", encoding="utf-8", newline="\n") as predictions:
         for row in rows:
-            iid, issue = row["instance_id"], row["problem_statement"].strip()
+            iid, issue = row["instance_id"], task_text(args.split, row)
             folder = args.out.resolve() / iid
             folder.mkdir()
             with (folder / "agent.json").open("xb") as output:
@@ -285,7 +302,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="Start a live, potentially billable arm")
-    run.add_argument("--split", required=True, choices=["dev", "holdout"])
+    run.add_argument("--split", required=True, choices=["dev", "holdout", "lite"])
     run.add_argument("--runtime", type=Path, default=ROOT, help="Harness Git checkout to execute")
     run.add_argument(
         "--vary",
