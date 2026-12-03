@@ -10,7 +10,9 @@ from coding_harness.contracts.types import (
     ExecutionRequest,
     ToolResult,
     content_hash,
+    new_id,
 )
+from coding_harness.tools.file_pages import file_page
 from coding_harness.tools.replacements import ReplacementError, replace_text
 from coding_harness.tools.schema import EditFile, ListFiles, ReadFile, Search
 from coding_harness.tools.search_context import merge_search_context
@@ -27,6 +29,7 @@ class InMemoryRunner:
         self.files = dict(files)
         self.command_results = dict(command_results)
         self.executions: list[ExecutionRequest] = []
+        self.read_snapshots: dict[tuple[str, str, str], bytes] = {}
 
     @staticmethod
     def _error(code: str) -> HarnessError:
@@ -50,11 +53,24 @@ class InMemoryRunner:
         truncated = False
         if name == "read_file":
             read = ReadFile.model_validate(args)
-            if read.path not in self.files:
+            if read.read_ref:
+                raw = self.read_snapshots.get((request.run_id, read.path, read.read_ref))
+                if raw is None:
+                    raise self._error("READ_REFERENCE_UNAVAILABLE")
+            elif read.path in self.files:
+                raw = self.files[read.path].encode()
+            else:
                 raise self._error("FILE_NOT_FOUND")
-            original = self.files[read.path]
-            content, truncated = read.excerpt(original)
-            data.update(content=content, content_hash=content_hash(original))
+
+            def save(path: str, data: bytes) -> str:
+                ref = new_id("artifact")
+                self.read_snapshots[request.run_id, path, ref] = data
+                return ref
+
+            try:
+                return file_page(read, raw, request.tool_call_id, save, simulated=True)
+            except ValueError as exc:
+                raise self._error(str(exc)) from exc
         elif name == "edit_file":
             edit = EditFile.model_validate(args)
             old = self.files.get(edit.path)

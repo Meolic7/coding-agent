@@ -271,7 +271,8 @@ class Investigations:
                     )
                     # Preserve native JSON output when it fits. Oversized tool results
                     # stay in the runner's artifacts and can be narrowed with another read.
-                    if len(result.model_dump_json()) > 7000:
+                    # File pages already have an exact continuation cursor.
+                    if call.tool_name != "read_file" and len(result.model_dump_json()) > 7000:
                         result = result.model_copy(
                             update={
                                 "data": {"excerpt": _excerpt(preview, 6000)},

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from coding_harness.contracts.types import ExecutionRequest, ToolResult, new_id
 from coding_harness.runtime.fingerprint import fingerprint_workspace
+from coding_harness.tools.file_pages import file_page
 from coding_harness.tools.replacements import ReplacementError, replace_text
 from coding_harness.tools.schema import (
     EditFile,
@@ -148,13 +149,13 @@ class WorkspaceTools:
         truncated = False
         if name == "read_file":
             params = ReadFile.model_validate(args)
+            if params.read_ref:
+                raise WorkerError("READ_REFERENCE_UNAVAILABLE")
             raw, _ = self.read_bytes(params.path)
             try:
-                decoded = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                raise WorkerError("UNSUPPORTED_ENCODING") from None
-            content, truncated = params.excerpt(decoded)
-            data.update(content=content, content_hash=hashlib.sha256(raw).hexdigest())
+                return file_page(params, raw, request.tool_call_id, None, simulated=False)
+            except ValueError as exc:
+                raise WorkerError(str(exc)) from exc
         elif name == "list_files":
             listing = ListFiles.model_validate(args)
             prefix = "" if listing.path == "." else listing.path + "/"

@@ -120,7 +120,11 @@ class BoundedProcess:
             raise
         assert process.stdout is not None and process.stderr is not None
         captured = [bytearray(), bytearray()]
-        remaining = min(limit, 1024 * 1024)
+        # A live file read carries at most a 2 MiB source plus its private framing.
+        capture_limit = (
+            2 * 1024 * 1024 + 1024 if source is None and destination is None else 1024 * 1024
+        )
+        remaining = min(limit, capture_limit)
         truncated = False
         written = 0
 

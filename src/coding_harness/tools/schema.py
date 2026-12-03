@@ -73,6 +73,14 @@ class ListFiles(Contract):
 class ReadFile(Contract):
     path: FilePath
     start_line: int = Field(default=1, ge=1)
+    start_column: int = Field(
+        default=1, ge=1, description="1-based character column on start_line."
+    )
+    read_ref: str | None = Field(
+        default=None,
+        pattern=r"^artifact_[a-f0-9]{32}$",
+        description="Return the saved version from this run. Omit to read the current file.",
+    )
     max_bytes: int = Field(default=32768, ge=1, le=32768)
     max_lines: int | None = Field(
         default=None,
@@ -80,15 +88,6 @@ class ReadFile(Contract):
         le=4096,
         description="Maximum lines starting at start_line. Use a small range around a search hit.",
     )
-
-    def excerpt(self, text: str) -> tuple[str, bool]:
-        lines = text.splitlines(keepends=True)
-        start = self.start_line - 1
-        stop = start + self.max_lines if self.max_lines is not None else len(lines)
-        raw = "".join(lines[start:stop]).encode("utf-8")
-        return raw[: self.max_bytes].decode("utf-8", errors="ignore"), (
-            stop < len(lines) or len(raw) > self.max_bytes
-        )
 
 
 class Search(Contract):
@@ -210,8 +209,10 @@ def normalize(
         normalized.pop("verification", None)
     if tool_name == "edit_file" and normalized.get("edits") is None:
         normalized.pop("edits", None)  # Preserve persisted legacy action hashes.
-    if tool_name == "read_file" and normalized["max_lines"] is None:
-        del normalized["max_lines"]
+    if tool_name == "read_file":
+        for key, default in (("max_lines", None), ("start_column", 1), ("read_ref", None)):
+            if normalized[key] == default:
+                del normalized[key]
     if tool_name == "search" and normalized["context_lines"] == 0:
         del normalized["context_lines"]
     return ProposedAction(
@@ -275,8 +276,9 @@ def definitions(
             "Set context_lines to see neighboring code in one call."
         ),
         "read_file": (
-            "Read a project-relative path. Start with start_line and max_lines near a search hit. "
-            "Once the relevant code is located, use it to make or test the requested change."
+            "Read near a search hit with start_line and max_lines. Default page: up to 80 lines "
+            "and 6 KiB. For more, reuse read_ref and the returned next_line/next_column "
+            "as start_line/start_column. Omit read_ref for the current version."
         ),
         "run_command": (
             "Run a project command. For a bug, use a small behavioral check to reproduce it, "

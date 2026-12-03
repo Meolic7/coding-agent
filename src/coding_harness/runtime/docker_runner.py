@@ -20,7 +20,9 @@ from coding_harness.contracts.types import (
 from coding_harness.runtime.docker_client import DockerOutput, DockerTransport
 from coding_harness.runtime.docker_plan import SandboxUnavailable, create_plan, require_sandbox
 from coding_harness.runtime.doctor import DockerReport
+from coding_harness.runtime.file_read import READ_WORKER, ReadSnapshots, page_frame
 from coding_harness.runtime.task_command import SUPERVISOR
+from coding_harness.tools.file_pages import MAX_FILE_BYTES
 from coding_harness.tools.schema import DesktopCheckCommand, relative_path
 from coding_harness.tools.search_context import merge_search_context
 
@@ -33,7 +35,7 @@ _INSPECT = (
 )
 
 
-class ArtifactWriter(Protocol):
+class ArtifactWriter(ReadSnapshots, Protocol):
     def save(self, kind: str, data: bytes) -> str: ...
 
 
@@ -79,7 +81,7 @@ class DockerRunner:
             params = DesktopCheckCommand.model_validate(request.action.arguments)
             command, cwd = params.argv, params.cwd
         else:
-            command, cwd = _WORKER, "."
+            command, cwd = READ_WORKER if request.action.tool_name == "read_file" else _WORKER, "."
         if self.task_mode:
             if self.identities or self.uncertain_launches:
                 raise ExecutionUncertain("Task container is busy or requires reconciliation")
@@ -342,6 +344,7 @@ class DockerRunner:
             raise ExecutionUncertain("Refusing to replay an existing execution")
         self.cancel_checkpoint()
         command = request.action.tool_name == "run_command"
+        reading = request.action.tool_name == "read_file"
         timeout = (
             min(
                 DesktopCheckCommand.model_validate(request.action.arguments).timeout_seconds,
@@ -371,12 +374,13 @@ class DockerRunner:
                     ]
                 )
             else:
-                arguments.extend([identity.execution_id, *_WORKER])
+                arguments.extend([identity.execution_id, *(READ_WORKER if reading else _WORKER)])
         task = asyncio.create_task(
             self.client.call(
                 arguments,
                 input_bytes=None if command else request.model_dump_json().encode("utf-8"),
                 timeout_seconds=timeout + 15,
+                limit=MAX_FILE_BYTES + 1024 if reading else 1024 * 1024,
             )
         )
         self.active[request.attempt_id] = task
@@ -459,6 +463,16 @@ class DockerRunner:
             raise ExecutionUncertain("Docker attach and exited state did not agree")
         if cancelled:
             error = CancellationRequested().error
+        if reading and output.stdout.startswith(b"READ/1 "):
+            try:
+                if output.truncated or code != 0:
+                    raise ValueError("Incomplete read")
+                page = page_frame(request, output.stdout, self.artifacts)
+                output = DockerOutput(
+                    output.returncode, page.model_dump_json().encode(), b"", False
+                )
+            except ValueError:
+                output = DockerOutput(output.returncode, b"", b"", True)
         refs = [
             self.artifacts.save(kind, raw)
             for kind, raw in (("stdout", output.stdout), ("stderr", output.stderr))

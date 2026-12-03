@@ -1,8 +1,11 @@
+import hashlib
 import json
 import re
 from pathlib import Path
 
 from coding_harness.contracts.types import new_id
+from coding_harness.evaluation.files import EvaluationDirectory, parse_control_json
+from coding_harness.tools.file_pages import MAX_FILE_BYTES
 
 
 class LocalArtifacts:
@@ -14,6 +17,7 @@ class LocalArtifacts:
         self.root, self.run_id, self.max_bytes = root / run_id / "artifacts", run_id, max_bytes
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.used = 0
+        self._read_refs: dict[tuple[str, str], str] = {}
         for count, entry in enumerate(self.root.iterdir(), 1):
             if count > 10000 or entry.is_symlink() or not entry.is_file():
                 raise ValueError("Invalid artifact directory")
@@ -22,8 +26,6 @@ class LocalArtifacts:
             raise ValueError("Artifact budget exceeded")
 
     def save(self, kind: str, data: bytes) -> str:
-        import hashlib
-
         if re.fullmatch(r"[a-z][a-z0-9_.-]{0,63}", kind) is None:
             raise ValueError("Invalid artifact kind")
 
@@ -53,3 +55,30 @@ class LocalArtifacts:
             raise
         self.used += len(data) + metadata_path.stat().st_size
         return reference
+
+    def save_read(self, path: str, raw: bytes) -> str:
+        key = (path, hashlib.sha256(raw).hexdigest())
+        if key not in self._read_refs:
+            self._read_refs[key] = self.save("file_snapshot", path.encode() + b"\0" + raw)
+        return self._read_refs[key]
+
+    def load_read(self, path: str, reference: str) -> bytes:
+        if not re.fullmatch(r"artifact_[a-f0-9]{32}", reference):
+            raise ValueError("READ_REFERENCE_UNAVAILABLE")
+        with EvaluationDirectory(self.root) as directory:
+            meta = parse_control_json(directory.read_relative(reference + ".json", 1024))
+            if not isinstance(meta, dict) or (
+                meta.get("kind"),
+                meta.get("run_id"),
+                meta.get("artifact_id"),
+            ) != ("file_snapshot", self.run_id, reference):
+                raise ValueError("READ_REFERENCE_UNAVAILABLE")
+            blob = directory.read_relative(reference, MAX_FILE_BYTES + 4097)
+        name, sep, raw = blob.partition(b"\0")
+        if (
+            not sep
+            or name != path.encode()
+            or hashlib.sha256(blob).hexdigest() != meta.get("content_hash")
+        ):
+            raise ValueError("READ_REFERENCE_UNAVAILABLE")
+        return raw
