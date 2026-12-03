@@ -5,9 +5,19 @@ from pathlib import Path
 import pytest
 from test_crash_recovery import cleanup_owned
 
-from coding_harness.bootstrap import build_docker_run
+from coding_harness.applying.execute import apply_in_worker
+from coding_harness.applying.prepare import prepare_apply
+from coding_harness.bootstrap import _tool, build_docker_run
 from coding_harness.config import Config
+from coding_harness.contracts.types import (
+    Budget,
+    StopReason,
+    TextDelta,
+    TurnCompleted,
+    content_hash,
+)
 from coding_harness.models.scripts import ScriptDefinition
+from coding_harness.policy.approvals import ApprovalService
 from coding_harness.runtime.desktop_trace import read_trace
 from coding_harness.state.sqlite import SQLiteStore
 
@@ -65,5 +75,141 @@ async def test_desktop_evidence_for_calculator_repair(docker_environment, tmp_pa
             "通过",
         )
         assert not check.before_edit and not trace.acceptance.unverified
+        assert trace.acceptance.delivery_check.status == "passed"
+    finally:
+        await cleanup_owned(state, config, report)
+
+
+async def test_last_edit_after_green_tests_keeps_reviewable_patch_on_budget_stop(
+    docker_environment, tmp_path
+):
+    case = docker_environment
+    config, report = case["runner"].config, case["runner"].report
+    project, state = case["project"], tmp_path / "last-edit"
+    definition = ScriptDefinition.model_validate_json(SCRIPT.read_bytes())
+    good = "def add(a: int, b: int) -> int:\n    return a + b\n"
+    bad = "def add(a, b):\nreturn a + b\n"
+    script = ScriptDefinition(
+        turns=[
+            *definition.turns[:3],
+            _tool(
+                "edit_file",
+                {
+                    "operation": "update",
+                    "path": "calculator.py",
+                    "expected_hash": content_hash(good),
+                    "content": bad,
+                },
+            ),
+        ]
+    )
+    try:
+        with closing(SQLiteStore(state / "state.sqlite3")) as store:
+            app, run, workspace = build_docker_run(
+                state,
+                Config(sandbox=config, run=Budget(max_model_turns=4)),
+                script,
+                project,
+                "修复加法",
+                lambda _: None,
+                store,
+                report,
+            )
+            summary = await app.execute(run.run_id)
+            assert summary.run.status == "BUDGET_EXCEEDED", summary.run.error
+            trace = read_trace(state, run.run_id)
+            assert trace.acceptance.checks[0].status == "通过"
+            assert trace.acceptance.checks[0].before_edit
+            check = summary.delivery_check
+            assert check.status == "failed" and "calculator.py:2" in check.details[0]
+            assert "IndentationError" in check.details[0]
+            assert trace.acceptance.delivery_check == check
+            assert any(step.title == "交付检查" and step.status == "失败" for step in trace.steps)
+            assert "+return a + b" in (workspace.root / "changes/changes.patch").read_text()
+            assert (project / "calculator.py").read_bytes() != bad.encode()
+            plan = (await prepare_apply(state, run.run_id, project)).operation
+            ApprovalService(store).decide(run.run_id, plan.approval_id, True)
+            assert (await apply_in_worker(state, plan.operation_id)).status == "APPLIED"
+            assert (project / "calculator.py").read_bytes() == bad.encode()
+    finally:
+        await cleanup_owned(state, config, report)
+
+
+@pytest.mark.parametrize("write_doc", [False, True], ids=["answer", "documentation"])
+async def test_non_python_delivery_needs_no_command(docker_environment, tmp_path, write_doc):
+    case = docker_environment
+    config, report = case["runner"].config, case["runner"].report
+    state = tmp_path / "non-python"
+    turns = (
+        [_tool("edit_file", {"operation": "create", "path": "guide.md", "content": "# 说明"})]
+        if write_doc
+        else []
+    )
+    turns.append([TextDelta(text="说明已提供。"), TurnCompleted(stop_reason=StopReason.END)])
+    try:
+        with closing(SQLiteStore(state / "state.sqlite3")) as store:
+            app, run, _ = build_docker_run(
+                state,
+                Config(sandbox=config),
+                ScriptDefinition(turns=turns),
+                case["project"],
+                "编写说明" if write_doc else "解释加法",
+                lambda _: None,
+                store,
+                report,
+            )
+            summary = await app.execute(run.run_id)
+            assert summary.run.status == "COMPLETED"
+            assert summary.delivery_check.status == "not_applicable"
+            trace = read_trace(state, run.run_id)
+            assert trace.acceptance.files == ([("create", "guide.md")] if write_doc else [])
+            assert not trace.acceptance.checks and not trace.acceptance.unverified
+            assert not any(a.action.tool_name == "run_command" for a in summary.attempts)
+    finally:
+        await cleanup_owned(state, config, report)
+
+
+async def test_shell_edit_is_checked_with_project_python_without_importing_it(
+    docker_environment, tmp_path
+):
+    case = docker_environment
+    config, report = case["runner"].config, case["runner"].report
+    state = tmp_path / "shell-edit"
+    script = ScriptDefinition(
+        turns=[
+            _tool(
+                "run_command",
+                {
+                    "argv": [
+                        "python",
+                        "-c",
+                        "import sys; from pathlib import Path; print(sys.version.split()[0]); "
+                        "Path('new module.py').write_text("
+                        "'import missing_delivery_dependency\\nraise RuntimeError\\n')",
+                    ]
+                },
+            ),
+            [TextDelta(text="已生成文件。"), TurnCompleted(stop_reason=StopReason.END)],
+        ]
+    )
+    try:
+        with closing(SQLiteStore(state / "state.sqlite3")) as store:
+            app, run, _ = build_docker_run(
+                state,
+                Config(sandbox=config),
+                script,
+                case["project"],
+                "生成一个 Python 文件",
+                lambda _: None,
+                store,
+                report,
+            )
+            summary = await app.execute(run.run_id)
+            assert summary.run.status == "COMPLETED"
+            (command,) = summary.attempts
+            version = command.result.stdout_preview.strip()
+            assert version and summary.delivery_check.status == "passed"
+            assert f"Python {version} " in summary.delivery_check.summary
+            assert read_trace(state, run.run_id).acceptance.files == [("create", "new module.py")]
     finally:
         await cleanup_owned(state, config, report)

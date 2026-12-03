@@ -9,6 +9,7 @@ from test_docker_runner import FakeDocker, report
 from coding_harness.config import SandboxConfig
 from coding_harness.contracts.errors import ExecutionUncertain
 from coding_harness.contracts.types import ExecutionRequest
+from coding_harness.runtime.delivery_check import CHECK_COMMAND
 from coding_harness.runtime.docker_client import DockerOutput
 from coding_harness.runtime.docker_runner import DockerRunner
 from coding_harness.runtime.docker_workspace import DockerWorkspace
@@ -88,6 +89,12 @@ class VolumeDocker(FakeDocker):
             if self.status == "exited" and not self.stop_event.is_set():
                 self.status = "running"
             return response
+        if arguments[0] == "start" and self.command == CHECK_COMMAND:
+            self.calls.append(arguments)
+            self.status = "exited"
+            count = len(json.loads(kwargs["input_bytes"]))
+            receipt = {"version": "fixture", "checked": count, "failed": 0, "errors": []}
+            return DockerOutput(0, json.dumps(receipt).encode(), b"")
         result = await super().call(arguments, **kwargs)
         if self.task_container and arguments[0] == "inspect":
             data = json.loads(result.stdout)

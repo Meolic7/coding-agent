@@ -285,6 +285,10 @@ function patches() {
       content.append(el('p','muted',patch.summary),fileRows(patch));
       if (patch.warning) content.append(el('p','patch-warning',patch.warning));
     }
+    const delivery = state.acceptance?.delivery_check;
+    if (delivery && ['failed','unavailable'].includes(delivery.status)) {
+      content.append(el('p','patch-warning',[delivery.summary,...delivery.details].join('\n')));
+    }
     if (patchRead?.error) {
       content.append(el('p','empty',patchRead.error), button('重新读取','',() => { patchRead=null; renderView(true); }));
     } else if (typeof patchRead?.text === 'string') {
@@ -315,10 +319,12 @@ function patches() {
 
 function checkSummary(report) {
   if (report.simulated) return '模拟运行';
+  const delivery = report.delivery_check?.summary;
   const checks = report.checks.filter(c => !c.superseded);
   const passed = checks.filter(c => c.status === '通过' && !c.before_edit).length;
-  if (checks.length) return '最近一次检查通过 '+passed+' / '+checks.length+' 项';
-  return report.grades.length ? '独立评分 '+report.grades.at(-1) : '没有项目检查记录';
+  const project = checks.length ? '最近一次项目检查通过 '+passed+' / '+checks.length+' 项' :
+    report.grades.length ? '独立评分 '+report.grades.at(-1) : '';
+  return [delivery,project].filter(Boolean).join(' · ') || '没有项目检查记录';
 }
 
 function evidenceGroup(label, populate) {
@@ -354,6 +360,9 @@ function acceptanceView() {
   if (report) {
     const section = el('section','acceptance');
     section.append(el('h2','','验收结果'),el('p','',report.files_label+' · '+checkSummary(report)));
+    for (const detail of report.delivery_check?.details || []) {
+      section.append(el('p','patch-warning',detail));
+    }
     if (report.files.length) section.append(evidenceGroup('文件清单',group => {
       for (const [op,path] of report.files) {
         const row = el('div','file');
@@ -372,10 +381,10 @@ function acceptanceView() {
     if (report.other_commands.length) section.append(evidenceGroup('其他命令（'+report.other_commands.length+'）',group => {
       for (const command of report.other_commands) group.append(commandEvidence(command));
     }));
-    section.append(el('h3','','未验证项'));
+    if (report.unverified.length || report.reported) section.append(el('h3','','未验证项'));
     for (const item of report.unverified) section.append(el('p','',item));
     if (report.reported) section.append(el('small','muted','模型在最终答复中列出'),el('p','result-text',report.reported));
-    if (!report.unverified.length && !report.reported) {
+    if (!report.unverified.length && !report.reported && !report.delivery_check) {
       section.append(el('p','muted','已记录的检查均已通过。其他要求尚未逐项核对。'));
     }
     section.append(evidenceGroup('对照本次用户要求',group => {

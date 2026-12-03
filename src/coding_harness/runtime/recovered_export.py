@@ -4,7 +4,7 @@ import hashlib
 import re
 from pathlib import Path
 
-from coding_harness.contracts.types import RunSummary
+from coding_harness.contracts.types import DeliveryCheck, RunSummary
 from coding_harness.evaluation.files import EvaluationDirectory, parse_control_json
 from coding_harness.runtime.run_setup import RunSetup, load_setup
 from coding_harness.runtime.run_summary import completed_summary
@@ -78,5 +78,6 @@ async def finish_recovered_export(
             messages=store.messages(run_id),
             attempts=store.attempts(run_id),
             model_requests=store.model_requests(run_id),
+            delivery_check=DeliveryCheck.from_events(store.events(run_id)),
             verification="NOT_GRADED",
         )

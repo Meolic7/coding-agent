@@ -636,6 +636,21 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                     )
                 )
     notes = verification_notes(attempts.values())
+    if acceptance and (delivery := acceptance.delivery_check):
+        steps.append(
+            Step(
+                "delivery-check",
+                "",
+                "交付检查",
+                {
+                    "passed": "通过",
+                    "failed": "失败",
+                    "not_applicable": "已核对",
+                    "unavailable": "未验证",
+                }[delivery.status],
+                "\n".join([acceptance.files_label, delivery.summary, *delivery.details]),
+            )
+        )
     latest = next(reversed(attempts.values())).result if attempts else None
     if run.status not in {"CREATED", "RUNNING"}:
         detail = run.final_output or (run.error.message if run.error else run.status)

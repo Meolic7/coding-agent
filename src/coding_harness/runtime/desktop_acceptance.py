@@ -5,7 +5,7 @@ import shlex
 from pathlib import Path, PurePosixPath
 
 from coding_harness.contracts.evaluation import GradingResult
-from coding_harness.contracts.types import Contract, Event, Run, ToolAttempt
+from coding_harness.contracts.types import Contract, DeliveryCheck, Event, Run, ToolAttempt
 from coding_harness.contracts.workspace import ChangeSet
 from coding_harness.evaluation.candidates import manifest_hash
 from coding_harness.evaluation.files import EvaluationDirectory
@@ -36,6 +36,7 @@ class Acceptance(Contract):
     requirements: list[str]
     grades: list[str]
     simulated: bool
+    delivery_check: DeliveryCheck | None = None
 
 
 def _files(state: Path, run: Run, events: list[Event]) -> tuple[str, ChangeSet | None]:
@@ -241,15 +242,20 @@ def summarize(
 ) -> Acceptance:
     label, changes = _files(state, run, events)
     checks, other, unresolved = _commands(attempts)
+    delivery = DeliveryCheck.from_events(events) if changes else None
     grades, ungraded = _grades(store, run, changes) if changes and changes.complete else ([], [])
     unresolved.extend(ungraded)
     if not checks and not grades:
-        unresolved.append("本次没有记录可核对用户要求的项目检查。")
+        if delivery is None:
+            unresolved.append("本次没有记录可核对用户要求的项目检查。")
+        elif delivery.status == "passed":
+            unresolved.append("已检查最终 Python 语法，功能行为尚无项目检查记录。")
     requirements = [run.task_text] + [
         str(e.payload["text"]) for e in events if e.kind == "user.instruction_queued"
     ]
     return Acceptance(
         files_label=label,
+        delivery_check=delivery,
         files=[(c.operation, c.path) for c in changes.changes] if changes else [],
         checks=checks,
         other_commands=other,

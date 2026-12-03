@@ -494,10 +494,27 @@ ToolAttempt.model_rebuild()
 Run.model_rebuild()
 
 
+class DeliveryCheck(Contract):
+    status: Literal["passed", "failed", "not_applicable", "unavailable"]
+    summary: str
+    details: list[str] = Field(default_factory=list)
+
+    @classmethod
+    def from_events(cls, events: list[Event]) -> DeliveryCheck | None:
+        for event in reversed(events):
+            if event.kind == "workspace.exported":
+                data = event.payload.get("delivery_check")
+                return cls.model_validate(data) if data is not None else None
+        return None
+
+
 class RunSummary(Contract):
     run: Run
     usage: list[Usage]
     messages: list[Message]
     attempts: list[ToolAttempt]
+    delivery_check: DeliveryCheck | None = Field(
+        default=None, exclude_if=lambda check: check is None
+    )
     model_requests: list[ModelRequestRecord] = Field(default_factory=list)
     verification: Literal["SIMULATED_NOT_GRADED", "NOT_GRADED"] = "SIMULATED_NOT_GRADED"

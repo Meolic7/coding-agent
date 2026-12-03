@@ -17,6 +17,7 @@ from coding_harness.contracts.interfaces import (
 )
 from coding_harness.contracts.types import (
     Budget,
+    DeliveryCheck,
     ErrorInfo,
     Message,
     Run,
@@ -278,6 +279,9 @@ class Application:
             messages=self.store.messages(run_id),
             attempts=self.store.attempts(run_id),
             model_requests=self.store.model_requests(run_id),
+            delivery_check=DeliveryCheck.from_events(self.store.events(run_id))
+            if run.execution_mode == "docker"
+            else None,
             verification="SIMULATED_NOT_GRADED"
             if run.execution_mode == "simulated"
             else "NOT_GRADED",

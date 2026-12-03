@@ -23,6 +23,7 @@ from coding_harness.contracts.types import (
     new_id,
 )
 from coding_harness.contracts.workspace import EXPORT_ATTEMPT_LAYOUT, WorkspaceFingerprint
+from coding_harness.runtime.delivery_check import CHECK_COMMAND, check_delivery
 from coding_harness.runtime.docker_cleanup import cleanup_stopped_containers
 from coding_harness.runtime.docker_plan import create_plan
 from coding_harness.runtime.docker_recovery import (
@@ -79,7 +80,11 @@ class DockerWorkspace:
 
     def cancel_checkpoint(self) -> None:
         run = self.store.read_run(self.runner.run_id)
-        if self.reading_cancelled_volume and run.status == "CANCELLED" and not self.cancel_requested:
+        if (
+            self.reading_cancelled_volume
+            and run.status == "CANCELLED"
+            and not self.cancel_requested
+        ):
             return  # A new read-only export under the run lock, after confirmed cancellation.
         if self.cancel_requested or run.cancel_requested:
             self.cancel_requested = self.runner.cancel_requested = (
@@ -495,7 +500,7 @@ class DockerWorkspace:
             await self.exporter.ensure_quiescent()
             await self._verify_volume()
             readonly = self.exporter
-            request = self._helper_request(["true"])
+            request = self._helper_request(CHECK_COMMAND)
             intent: dict[str, object] = {
                 "attempt_id": request.attempt_id,
                 "volume_name": self.volume_name,
@@ -523,6 +528,11 @@ class DockerWorkspace:
         with self._export_step("对比原始快照并生成补丁"):
             result = await run_job("export", archive, self.root / "snapshot", staging / "changes")
             self.cancel_checkpoint()
+        check = await check_delivery(
+            staging / "changes", result["changeset_hash"], readonly.client, identity.execution_id
+        )
+        result["delivery_check"] = check.model_dump(mode="json")
+        self.cancel_checkpoint()
         with self._export_step("发布补丁并记录导出结果"):
             publish_export(self.root, staging)
             self.cancel_checkpoint()
@@ -863,6 +873,7 @@ class DockerWorkspace:
             "stop_reason": code,
             "changeset_hash": result["changeset_hash"],
             "complete_changes": result["complete"],
+            "delivery_check": result.get("delivery_check"),
         }
         reference = self.runner.artifacts.save("run-summary", json.dumps(record).encode())
         self.store.event(
