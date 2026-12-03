@@ -1,0 +1,879 @@
+{
+  "benchmark": "SWE-bench Lite, matched ten-case subset",
+  "token_cap_per_attempt": 1000000,
+  "model": "deepseek-flash",
+  "solver_commits": {
+    "new": "61fee9b",
+    "old": "39983e90f635eff70878c10c75429fbc8fe0c1c4",
+    "pi": "@earendil-works/pi-coding-agent@1.5.2"
+  },
+  "reused_new_case": "pytest-dev__pytest-7373",
+  "pricing_cny_per_million": {
+    "cached": "0.02",
+    "uncached": "1",
+    "output": "4"
+  },
+  "account_delta_nine": {
+    "delta": {
+      "CNY": "0.43"
+    },
+    "at": "2026-12-03T17:09:55.854991+00:00",
+    "scope": "nine new cases"
+  },
+  "totals": {
+    "new_harness": {
+      "resolved": 3,
+      "input_tokens": 5673520,
+      "cache_hit": 5447936,
+      "cache_miss": 225584,
+      "output_tokens": 72404,
+      "total_tokens": 5745924,
+      "requests": 310,
+      "receipts": 310,
+      "tools": 390,
+      "cost_cny": "0.62415872"
+    },
+    "old_harness": {
+      "resolved": 4,
+      "input_tokens": 5967339,
+      "cache_hit": 5665664,
+      "cache_miss": 301675,
+      "output_tokens": 73120,
+      "total_tokens": 6040459,
+      "requests": 311,
+      "receipts": 311,
+      "tools": 393,
+      "cost_cny": "0.70746828"
+    },
+    "pi": {
+      "resolved": 4,
+      "input_tokens": 3801900,
+      "cache_hit": 3650816,
+      "cache_miss": 151084,
+      "output_tokens": 50283,
+      "total_tokens": 3852183,
+      "requests": 311,
+      "receipts": 311,
+      "tools": 325,
+      "cost_cny": "0.42523232"
+    }
+  },
+  "cases": [
+    {
+      "instance_id": "pallets__flask-4045",
+      "new_harness": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 489224,
+        "cache_hit": 459264,
+        "cache_miss": 29960,
+        "output_tokens": 6413,
+        "total_tokens": 495637,
+        "cost_cny": "0.06479728",
+        "requests": 26,
+        "receipts": 26,
+        "tools": 41,
+        "stop": "COMPLETED",
+        "wall_seconds": 129.49,
+        "patch_sha256": "d92cb7cc58e040b932ebbe5d8cafe05f5172e9c11b36e656b9fb512e4b76dfa0",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 50,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T17:01:16.386128+00:00",
+        "run_id": "run_362152ad00ef4e5b8cb47feb4b5b937d"
+      },
+      "old_harness": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 833534,
+        "cache_hit": 742400,
+        "cache_miss": 91134,
+        "output_tokens": 6497,
+        "total_tokens": 840031,
+        "cost_cny": "0.13197",
+        "requests": 32,
+        "receipts": 32,
+        "tools": 48,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "wall_seconds": 132.77,
+        "patch_sha256": "82849bb9835bc5eb16c5596f6b0bc03e61e8ce763bdfd497855cd792842d4633",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 50,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:38:30.258892+00:00",
+        "run_id": "run_96736d128e884c90bcd6fcf0932631ec"
+      },
+      "pi": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 188596,
+        "cache_hit": 176512,
+        "cache_miss": 12084,
+        "output_tokens": 4505,
+        "total_tokens": 193101,
+        "cost_cny": "0.03363424",
+        "requests": 19,
+        "receipts": 19,
+        "tools": 28,
+        "stop": "stop",
+        "wall_seconds": 52.0,
+        "patch_sha256": "0967a9ce604a2717d5d01df184eeaad0b239859efd98d8cf93c43b19fd51abba",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 50,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:38:30.258892+00:00",
+        "run_id": null
+      }
+    },
+    {
+      "instance_id": "pytest-dev__pytest-7373",
+      "new_harness": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 410009,
+        "cache_hit": 391808,
+        "cache_miss": 18201,
+        "output_tokens": 5060,
+        "total_tokens": 415069,
+        "cost_cny": "0.04627716",
+        "requests": 29,
+        "receipts": 29,
+        "tools": 36,
+        "stop": "COMPLETED",
+        "wall_seconds": 106.39,
+        "patch_sha256": "91e3324f590312d83bfcc53439715e8f24f3a08f31a46d247f62d2999f9403d4",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 81,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T16:54:56.572465+00:00",
+        "run_id": "run_ee7d3567a41c47baad9f14ea246f483f"
+      },
+      "old_harness": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 788962,
+        "cache_hit": 760832,
+        "cache_miss": 28130,
+        "output_tokens": 7233,
+        "total_tokens": 796195,
+        "cost_cny": "0.07227864",
+        "requests": 44,
+        "receipts": 44,
+        "tools": 52,
+        "stop": "COMPLETED",
+        "wall_seconds": 230.91,
+        "patch_sha256": "1a6ff67d3064d2e3f9134bbba275f1e8bbfc45dca836af0a0f61a7978da3c485",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 81,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:38:30.266460+00:00",
+        "run_id": "run_28fc4f56d4ea44d1927c48c326f7ee43"
+      },
+      "pi": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 94681,
+        "cache_hit": 88704,
+        "cache_miss": 5977,
+        "output_tokens": 2757,
+        "total_tokens": 97438,
+        "cost_cny": "0.01877908",
+        "requests": 16,
+        "receipts": 16,
+        "tools": 15,
+        "stop": "stop",
+        "wall_seconds": 41.52,
+        "patch_sha256": "225fe26911335712726422e057721578df842ed66ac91463333851ebe2f87da9",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 81,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:38:30.266460+00:00",
+        "run_id": null
+      }
+    },
+    {
+      "instance_id": "sympy__sympy-12419",
+      "new_harness": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 859662,
+        "cache_hit": 832128,
+        "cache_miss": 27534,
+        "output_tokens": 12335,
+        "total_tokens": 871997,
+        "cost_cny": "0.09351656",
+        "requests": 37,
+        "receipts": 37,
+        "tools": 46,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "wall_seconds": 216.05,
+        "patch_sha256": "e969135ca26944c1c5c8d40de7927c3fbe4659fbf4c680e4efd45e9dedf12ed4",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 25,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T17:01:16.384638+00:00",
+        "run_id": "run_abda6eb702fb47af897ffac66832056d"
+      },
+      "old_harness": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 862377,
+        "cache_hit": 827776,
+        "cache_miss": 34601,
+        "output_tokens": 6574,
+        "total_tokens": 868951,
+        "cost_cny": "0.07745252",
+        "requests": 38,
+        "receipts": 38,
+        "tools": 46,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "wall_seconds": 212.84,
+        "patch_sha256": "e177c01043f1da1ecf3a3384967c8e7254bb29c9178d48c9c5be30ba9d33c525",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 25,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:39:22.265586+00:00",
+        "run_id": "run_b6fc98c86145476bb3e10f479952acc9"
+      },
+      "pi": {
+        "resolved": false,
+        "result": "empty",
+        "input_tokens": 574653,
+        "cache_hit": 555136,
+        "cache_miss": 19517,
+        "output_tokens": 6581,
+        "total_tokens": 581234,
+        "cost_cny": "0.05694372",
+        "requests": 45,
+        "receipts": 45,
+        "tools": 46,
+        "stop": "MODEL_TURN_OR_TIME_BUDGET",
+        "wall_seconds": 121.81,
+        "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tests": {},
+        "start_utc": "2026-12-03T15:39:14.802781+00:00",
+        "run_id": null
+      }
+    },
+    {
+      "instance_id": "pylint-dev__pylint-5859",
+      "new_harness": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 837027,
+        "cache_hit": 813824,
+        "cache_miss": 23203,
+        "output_tokens": 8948,
+        "total_tokens": 845975,
+        "cost_cny": "0.07527148",
+        "requests": 45,
+        "receipts": 45,
+        "tools": 48,
+        "stop": "MODEL_TURN_BUDGET",
+        "wall_seconds": 191.11,
+        "patch_sha256": "e11e60850d0bde4f546a3aeade4963eab077e7bf63988e7b476c944433e14c63",
+        "tests": {},
+        "start_utc": "2026-12-03T17:01:16.386128+00:00",
+        "run_id": "run_6f6575318f384ba9b2ba5cb5f2de0766"
+      },
+      "old_harness": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 861467,
+        "cache_hit": 839040,
+        "cache_miss": 22427,
+        "output_tokens": 13430,
+        "total_tokens": 874897,
+        "cost_cny": "0.0929278",
+        "requests": 43,
+        "receipts": 43,
+        "tools": 52,
+        "stop": "COMPLETED",
+        "wall_seconds": 166.84,
+        "patch_sha256": "b7f3d0658f83ec014fceb39e5580212d3a165ed3f3a029a7d2f4ca0a31089c72",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 10,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:40:43.051105+00:00",
+        "run_id": "run_f272cfa250054f29ad3d21c1a6517531"
+      },
+      "pi": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 574721,
+        "cache_hit": 552704,
+        "cache_miss": 22017,
+        "output_tokens": 4578,
+        "total_tokens": 579299,
+        "cost_cny": "0.05138308",
+        "requests": 45,
+        "receipts": 45,
+        "tools": 47,
+        "stop": "MODEL_TURN_OR_TIME_BUDGET",
+        "wall_seconds": 74.92,
+        "patch_sha256": "6ccded20048007e7627c0e1377d18bcfb54f5fe13000146d98299d921d10721a",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 10,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:41:16.623136+00:00",
+        "run_id": null
+      }
+    },
+    {
+      "instance_id": "sphinx-doc__sphinx-8595",
+      "new_harness": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 102495,
+        "cache_hit": 91520,
+        "cache_miss": 10975,
+        "output_tokens": 2416,
+        "total_tokens": 104911,
+        "cost_cny": "0.0224694",
+        "requests": 12,
+        "receipts": 12,
+        "tools": 18,
+        "stop": "COMPLETED",
+        "wall_seconds": 76.98,
+        "patch_sha256": "4025c0bf8afbe4d44b4bf370b95a0d0c301f6ff49389d3a908974084790ad6c4",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 0,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T17:03:25.956503+00:00",
+        "run_id": "run_cf6329b12d7e4e2f92f8452d384d5cf2"
+      },
+      "old_harness": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 192928,
+        "cache_hit": 179840,
+        "cache_miss": 13088,
+        "output_tokens": 3249,
+        "total_tokens": 196177,
+        "cost_cny": "0.0296808",
+        "requests": 18,
+        "receipts": 18,
+        "tools": 26,
+        "stop": "COMPLETED",
+        "wall_seconds": 96.64,
+        "patch_sha256": "6fa6f929c6ccd89bd70b50cfb56683b80a1c16a1162cbc864a4d1a743d226feb",
+        "tests": {},
+        "start_utc": "2026-12-03T15:42:31.538663+00:00",
+        "run_id": "run_5ff4caf632104c2db66e1766d4a2965c"
+      },
+      "pi": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 91912,
+        "cache_hit": 82944,
+        "cache_miss": 8968,
+        "output_tokens": 1675,
+        "total_tokens": 93587,
+        "cost_cny": "0.01732688",
+        "requests": 15,
+        "receipts": 15,
+        "tools": 14,
+        "stop": "stop",
+        "wall_seconds": 24.22,
+        "patch_sha256": "6c852c6ce3532193fffbc0b050e66f2684c6fb54cd0364dbaf67810eee909908",
+        "tests": {},
+        "start_utc": "2026-12-03T15:42:21.183585+00:00",
+        "run_id": null
+      }
+    },
+    {
+      "instance_id": "pallets__flask-5063",
+      "new_harness": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 878829,
+        "cache_hit": 854144,
+        "cache_miss": 24685,
+        "output_tokens": 11659,
+        "total_tokens": 890488,
+        "cost_cny": "0.08840388",
+        "requests": 40,
+        "receipts": 40,
+        "tools": 52,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "wall_seconds": 143.69,
+        "patch_sha256": "070e51ca1447a0680be83e1b2c184841d0e9e9798525ada3de2dcd2bbd5f77c9",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 54,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T17:04:27.765847+00:00",
+        "run_id": "run_b5145d4067d242679e71fbc6f499ac85"
+      },
+      "old_harness": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 392252,
+        "cache_hit": 372480,
+        "cache_miss": 19772,
+        "output_tokens": 6161,
+        "total_tokens": 398413,
+        "cost_cny": "0.0518656",
+        "requests": 29,
+        "receipts": 29,
+        "tools": 40,
+        "stop": "COMPLETED",
+        "wall_seconds": 119.55,
+        "patch_sha256": "9b46eb1326da2689d3f8bc79e1a9485056d4b55c18f4404544184995bb9f7025",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 54,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:42:45.429941+00:00",
+        "run_id": "run_5a47f0c230944906b771a7cc96b07a0f"
+      },
+      "pi": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 353719,
+        "cache_hit": 340992,
+        "cache_miss": 12727,
+        "output_tokens": 7172,
+        "total_tokens": 360891,
+        "cost_cny": "0.04823484",
+        "requests": 33,
+        "receipts": 33,
+        "tools": 33,
+        "stop": "stop",
+        "wall_seconds": 71.64,
+        "patch_sha256": "305d202f40b28d4aa80184b8c3c7eb1332a3fdfb7bb1a9e01ce2b51bdcb0f746",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 52,
+            "failure": 2
+          }
+        },
+        "start_utc": "2026-12-03T15:42:55.112354+00:00",
+        "run_id": null
+      }
+    },
+    {
+      "instance_id": "pytest-dev__pytest-7432",
+      "new_harness": {
+        "resolved": false,
+        "result": "patch_apply_failed",
+        "input_tokens": 674098,
+        "cache_hit": 650880,
+        "cache_miss": 23218,
+        "output_tokens": 9096,
+        "total_tokens": 683194,
+        "cost_cny": "0.0726196",
+        "requests": 37,
+        "receipts": 37,
+        "tools": 46,
+        "stop": "COMPLETED",
+        "wall_seconds": 209.23,
+        "patch_sha256": "2b02defa5df333d520599529a60c6e67fb1e35f0c9f918019cb88d124d77f080",
+        "tests": {},
+        "start_utc": "2026-12-03T17:04:42.909704+00:00",
+        "run_id": "run_374d00dd7036435ebdab962fc097abfc"
+      },
+      "old_harness": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 514128,
+        "cache_hit": 496384,
+        "cache_miss": 17744,
+        "output_tokens": 8282,
+        "total_tokens": 522410,
+        "cost_cny": "0.06079968",
+        "requests": 30,
+        "receipts": 30,
+        "tools": 37,
+        "stop": "COMPLETED",
+        "wall_seconds": 273.05,
+        "patch_sha256": "6487db2b308f7f846d8b2e9eecd816031ca3707c75cac211ef0f536926c9b651",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 77,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:44:06.762158+00:00",
+        "run_id": "run_d870275c80a5487090695af19a64a748"
+      },
+      "pi": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 157826,
+        "cache_hit": 149504,
+        "cache_miss": 8322,
+        "output_tokens": 2873,
+        "total_tokens": 160699,
+        "cost_cny": "0.02280408",
+        "requests": 22,
+        "receipts": 22,
+        "tools": 23,
+        "stop": "stop",
+        "wall_seconds": 67.56,
+        "patch_sha256": "5849b135abe6ab3e286806f82d21d9600eb07e4cc146494579e157d7a5bf7f5a",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 77,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:43:29.936421+00:00",
+        "run_id": null
+      }
+    },
+    {
+      "instance_id": "sympy__sympy-12454",
+      "new_harness": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 243222,
+        "cache_hit": 221440,
+        "cache_miss": 21782,
+        "output_tokens": 4780,
+        "total_tokens": 248002,
+        "cost_cny": "0.0453308",
+        "requests": 17,
+        "receipts": 17,
+        "tools": 26,
+        "stop": "COMPLETED",
+        "wall_seconds": 155.26,
+        "patch_sha256": "267b5d5d2954e9fa60f7262d29f8c47563704e7f5d44ffeb225a2272903418c6",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 134,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T17:04:52.566739+00:00",
+        "run_id": "run_d1d540a07d124467a4bfa7eca2d3cb2e"
+      },
+      "old_harness": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 273820,
+        "cache_hit": 247424,
+        "cache_miss": 26396,
+        "output_tokens": 5458,
+        "total_tokens": 279278,
+        "cost_cny": "0.05317648",
+        "requests": 16,
+        "receipts": 16,
+        "tools": 22,
+        "stop": "COMPLETED",
+        "wall_seconds": 173.06,
+        "patch_sha256": "e958e7dec32432a6dcf443da843c50e63b78fb32f6b6f7ad32374e9ec7bd585d",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 134,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:44:08.212116+00:00",
+        "run_id": "run_a2850f88745946acb1a15c4b3484bf95"
+      },
+      "pi": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 485313,
+        "cache_hit": 471424,
+        "cache_miss": 13889,
+        "output_tokens": 9343,
+        "total_tokens": 494656,
+        "cost_cny": "0.06068948",
+        "requests": 37,
+        "receipts": 37,
+        "tools": 36,
+        "stop": "stop",
+        "wall_seconds": 225.33,
+        "patch_sha256": "05937bf81c4b6d22badc5d935bf65adfc543b6d798b10f3f26799c46289ce1f4",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 2,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 134,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:44:37.496653+00:00",
+        "run_id": null
+      }
+    },
+    {
+      "instance_id": "pylint-dev__pylint-6506",
+      "new_harness": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 331636,
+        "cache_hit": 315008,
+        "cache_miss": 16628,
+        "output_tokens": 4148,
+        "total_tokens": 335784,
+        "cost_cny": "0.03952016",
+        "requests": 24,
+        "receipts": 24,
+        "tools": 33,
+        "stop": "COMPLETED",
+        "wall_seconds": 144.27,
+        "patch_sha256": "45deafdb2db7e4693657807175403bf7fc7a8ecab0c598b62e10f66531ad3493",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 2,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 6,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T17:06:51.400965+00:00",
+        "run_id": "run_01f2a6094555405fa07a552cdeaa82f1"
+      },
+      "old_harness": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 391535,
+        "cache_hit": 370432,
+        "cache_miss": 21103,
+        "output_tokens": 4385,
+        "total_tokens": 395920,
+        "cost_cny": "0.04605164",
+        "requests": 25,
+        "receipts": 25,
+        "tools": 32,
+        "stop": "COMPLETED",
+        "wall_seconds": 157.53,
+        "patch_sha256": "b9b4b2a4a596f7b1852d23dfd53d5c3ae7c510510354bab19f1a3d41696d3e90",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 6,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:46:40.527972+00:00",
+        "run_id": "run_5bb4f6cbbc8649ab87fbb84c347e9981"
+      },
+      "pi": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 433680,
+        "cache_hit": 417536,
+        "cache_miss": 16144,
+        "output_tokens": 5820,
+        "total_tokens": 439500,
+        "cost_cny": "0.04777472",
+        "requests": 34,
+        "receipts": 34,
+        "tools": 33,
+        "stop": "stop",
+        "wall_seconds": 115.53,
+        "patch_sha256": "909d97e6dfb82b35ef89dba3624c4e936f374dad6f449560d88ec70fc6dc36cd",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 6,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:44:44.997643+00:00",
+        "run_id": null
+      }
+    },
+    {
+      "instance_id": "sphinx-doc__sphinx-8627",
+      "new_harness": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 847318,
+        "cache_hit": 817920,
+        "cache_miss": 29398,
+        "output_tokens": 7549,
+        "total_tokens": 854867,
+        "cost_cny": "0.0759524",
+        "requests": 43,
+        "receipts": 43,
+        "tools": 44,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "wall_seconds": 148.45,
+        "patch_sha256": "e457e6f6c36b48105e345d47686a17c2e38eae366421e3d3db349e042ae44376",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 17,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T17:07:28.003651+00:00",
+        "run_id": "run_09e12bfc013248d4b6210e60ae8ba47d"
+      },
+      "old_harness": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 856336,
+        "cache_hit": 829056,
+        "cache_miss": 27280,
+        "output_tokens": 11851,
+        "total_tokens": 868187,
+        "cost_cny": "0.09126512",
+        "requests": 36,
+        "receipts": 36,
+        "tools": 38,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "wall_seconds": 174.62,
+        "patch_sha256": "d9d511d06a864baaa0a7eeed6ed5f5b6bd09b65a448af598680d8424652d959e",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 16,
+            "failure": 1
+          }
+        },
+        "start_utc": "2026-12-03T15:47:01.305497+00:00",
+        "run_id": "run_d17ff7cc80604ecfaefb818623475fb8"
+      },
+      "pi": {
+        "resolved": false,
+        "result": "empty",
+        "input_tokens": 846799,
+        "cache_hit": 815360,
+        "cache_miss": 31439,
+        "output_tokens": 4979,
+        "total_tokens": 851778,
+        "cost_cny": "0.0676622",
+        "requests": 45,
+        "receipts": 45,
+        "tools": 50,
+        "stop": "MODEL_TURN_OR_TIME_BUDGET",
+        "wall_seconds": 87.38,
+        "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tests": {},
+        "start_utc": "2026-12-03T15:48:22.830758+00:00",
+        "run_id": null
+      }
+    }
+  ]
+}
