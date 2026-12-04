@@ -84,38 +84,6 @@ Intel Core Ultra 5 125H，ONNX Runtime CPU，AVX2 量化模型，4 个推理线�
 .\.venv\Scripts\python.exe evals/study_rag/rerank.py --output artifacts/study-rag/rerank-replay.json
 ```
 
-### 章节段落切分对照
-
-在同一套四篇论文、51 页和 72 个问题上复跑。证据标注仍是原文页内偏移，
-沿用同一向量模型、关键词缓存、每路 24 个候选和最终 6 段预算。两组选用同一个重排模型时均从前 20 段选取。
-BM25 和向量的输入仍为资料标题与片段正文；章节路径作为引用和回答模型的元数据保留。
-
-| 问法 | 固定窗口，混合检索 | 章节段落，混合检索 | 固定窗口，加重排 | 章节段落，加重排 |
-|---|---:|---:|---:|---:|
-| 英文原词 | 24/24 | 24/24 | 23/24 | 23/24 |
-| 英文同义改写 | 11/24 | 8/24 | 17/24 | 14/24 |
-| 中文问英文论文 | 18/24 | 13/24 | 19/24 | 18/24 |
-| 总 Recall@6 | 53/72（73.6%） | 45/72（62.5%） | 59/72（81.9%） | 55/72（76.4%） |
-
-固定窗口长 1,100 字、重叠 150 字，共 221 段。结构化切分保持同一长度上限，按页和章节隔离，
-在章内合并放得下的完整段落，超长段依次按句末、词间空白、字符边界拆开，无固定重叠。
-本次得到 295 段，长度中位数 727 个字符。24 个目标事实均至少有一处标注原文完整落入某个新片段。
-进入前 20 候选的问题由 63 降至 61 个；重排后的首位命中却由 34 升至 36 个。
-在这四篇论文上，固定窗口有更高的前六覆盖率。结构化切分提供了可追溯的章节和段落位置。
-[混合检索逐题结果](structured-hybrid.json) · [重排逐题结果](structured-reranked.json)
-
-Markdown 识别井号标题，Word 优先读取段落样式和大纲级别，PPTX 读取幻灯片标题占位符；
-论文 PDF 使用文本层的编号标题、常见章节名、空行和排版换行特征推断结构。片段携带
-`section`、页内从 1 开始的 `paragraph_start` / `paragraph_end`、以 Unicode 字符计数的
-`[start,end)` 和 `split_level`。扫描件没有文字层时，仍需先获得可检索文字。
-
-以下命令在临时库中复测结构化切分。历史基线的评测命令默认使用固定窗口。
-
-```powershell
-.\.venv\Scripts\python.exe evals/study_rag/run.py --retrieval hybrid --chunking structure --output artifacts/study-rag/structure-replay.json
-.\.venv\Scripts\python.exe evals/study_rag/rerank.py --chunking structure --control artifacts/study-rag/structure-replay.json --output artifacts/study-rag/structure-rerank-replay.json
-```
-
 ### BM25 对照
 
 使用本仓库由 `uv.lock` 锁定的 Python 环境。本次使用 Python 3.12.16、SQLite 3.53.1 和 pypdfium2 5.15.2。在项目根目录执行以下 PowerShell 命令。首次准备语料需要联网，本机已下载的 PDF 可直接用于回放。
