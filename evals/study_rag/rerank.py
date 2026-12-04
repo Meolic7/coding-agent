@@ -76,13 +76,17 @@ def metrics(rows, key):
 
 def evaluate(args):
     cases = run.load(run.HERE / "cases.json")
-    frozen = run.load(run.HERE / "hybrid.json")
+    frozen = run.load(args.control or run.HERE / "hybrid.json")
+    if frozen.get("chunking", "fixed") != args.chunking:
+        raise ValueError("Control and reranker must use the same chunking")
     control = {(r["case"], r["group"]): r for r in frozen["rows"]}
     reranker = Reranker()
     reranker.order("What is recall?", [{"title": "Retrieval", "excerpt": "Retrieving evidence."}])
     records = []
     with TemporaryDirectory() as directory:
-        lib = run.desktop.Library(Path(directory) / "study.db", retrieval="hybrid")
+        lib = run.desktop.Library(
+            Path(directory) / "study.db", retrieval="hybrid", chunking=args.chunking
+        )
         book = lib.create("NLP pretraining")
         titles, pages, _ = run.prepare(args.corpus, lib, book, cases)
         with patch.object(embeddings, "fuse", partial(embeddings.fuse, limit=POOL)):
@@ -141,6 +145,8 @@ def evaluate(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--install-model", action="store_true")
+    parser.add_argument("--chunking", choices=("fixed", "page_sentence"), default="fixed")
+    parser.add_argument("--control", type=Path, help="Hybrid run for the selected chunking")
     parser.add_argument("--corpus", type=Path, default=run.ROOT / "artifacts/study-rag")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
@@ -148,6 +154,8 @@ if __name__ == "__main__":
         install(MODEL_DIR, f"https://huggingface.co/{MODEL}/resolve/{REVISION}", FILES)
     if args.output:
         result = evaluate(args)
+        if args.chunking != "fixed":
+            result["chunking"] = args.chunking
         run.save(args.output, result)
         print(json.dumps(result["summary"], indent=2))
     elif not args.install_model:

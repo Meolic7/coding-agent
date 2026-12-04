@@ -84,6 +84,28 @@ Intel Core Ultra 5 125H，ONNX Runtime CPU，AVX2 量化模型，4 个推理线�
 .\.venv\Scripts\python.exe evals/study_rag/rerank.py --output artifacts/study-rag/rerank-replay.json
 ```
 
+### 页内句段与固定窗口对照
+
+使用相同的四篇英文论文（51 页）、24 个事实、72 道配对问题、查询扩展缓存和模型。每题以返回的前六段中至少一段完整覆盖一处标注证据为命中。候选超过六段时，重排从混合检索的前 20 段中选出前六段。固定窗口的混合检索结果已重新回放，输出与归档的 [hybrid.json](hybrid.json) 逐字节一致。
+
+| 切分与检索方式 | 英文原词 | 英文同义改写 | 中文问英文论文 | 总 Recall@6 | 证据排第一 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 固定窗口，混合检索 | 24/24 | 11/24 | 18/24 | 53/72（73.6%） | 29/72 |
+| 页内句段，混合检索 | 23/24 | 10/24 | 17/24 | 50/72（69.4%） | 35/72 |
+| 固定窗口，加重排 | 23/24 | 17/24 | 19/24 | 59/72（81.9%） | 34/72 |
+| 页内句段，加重排 | 22/24 | 13/24 | 18/24 | 53/72（73.6%） | 38/72 |
+
+固定窗口生成 221 段。页内句段生成 211 段，中位长度 1005 字符，其中 210 段用到句子边界，1 段按完整段落保留。本次论文没有触发单句超长滑窗，这条路径由边界测试覆盖。段内保留 PDF 排版产生的单个换行，优先识别空行分段，每段最多 1100 字符。只有单句或无句界文本超长时才以 150 字符重叠滑窗。
+
+页内句段让更多正确证据排到首位，但进入前 20 的题数从固定窗口的 63 道降到 60 道。24 个事实中有 23 个的标注证据可由新方案的单块完整覆盖。剩下的 BERT 训练长度配比在 PDF 第 13 页，90% 的短序列和 10% 的长序列分属相邻两句，刚好落在两块。原词题在固定窗口中排第 4，重排后第 1；换用页内句段后三种问法都无法返回包含两个比例的单块。以单块 Recall@6 为目标，桌面继续默认使用固定窗口。逐题证据位置及重排前后排名见[混合检索结果](page-sentence-hybrid.json)和[重排结果](page-sentence-reranked.json)。
+
+使用已准备的本地语料和模型复测。
+
+```powershell
+.\.venv\Scripts\python.exe evals/study_rag/run.py --retrieval hybrid --chunking page_sentence --output artifacts/study-rag/page-sentence-hybrid.json
+.\.venv\Scripts\python.exe evals/study_rag/rerank.py --chunking page_sentence --control artifacts/study-rag/page-sentence-hybrid.json --output artifacts/study-rag/page-sentence-reranked.json
+```
+
 ### BM25 对照
 
 使用本仓库由 `uv.lock` 锁定的 Python 环境。本次使用 Python 3.12.16、SQLite 3.53.1 和 pypdfium2 5.15.2。在项目根目录执行以下 PowerShell 命令。首次准备语料需要联网，本机已下载的 PDF 可直接用于回放。

@@ -88,10 +88,15 @@ def score(passages, case, titles, pages):
         paper, page = titles[passage["source"]], passage["page"]
         text = pages[paper, page]
         excerpt = passage["excerpt"]
-        start = text.index(excerpt)
-        if text.find(excerpt, start + 1) != -1:
-            raise ValueError(f"Ambiguous excerpt in {paper} page {page}")
-        end = start + len(excerpt)
+        if "start" in passage:
+            start, end = passage["start"], passage["end"]
+            if not 0 <= start < end <= len(text) or text[start:end] != excerpt:
+                raise ValueError(f"Invalid excerpt offsets in {paper} page {page}")
+        else:
+            start = text.index(excerpt)
+            if text.find(excerpt, start + 1) != -1:
+                raise ValueError(f"Ambiguous excerpt in {paper} page {page}")
+            end = start + len(excerpt)
         hit = paper == case["paper"] and any(
             page == gold["page"] and start <= gold["start"] and end >= gold["end"]
             for gold in case["evidence"]
@@ -183,7 +188,12 @@ def evaluate(args, directory):
     cases = load(HERE / "cases.json")
     db_path = Path(directory) / "study.sqlite3"
     app = desktop.StudyDesktop(
-        db_path, lambda: MODEL, lambda: None, lambda: None, retrieval=args.retrieval
+        db_path,
+        lambda: MODEL,
+        lambda: None,
+        lambda: None,
+        retrieval=args.retrieval,
+        chunking=args.chunking,
     )
     book = app.action("create", {"title": "NLP pretraining"})["book"]
     lib = app._library
@@ -218,12 +228,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--corpus", type=Path, default=ROOT / "artifacts/study-rag")
     parser.add_argument("--retrieval", choices=("bm25", "hybrid"), default="bm25")
+    parser.add_argument("--chunking", choices=("fixed", "page_sentence"), default="fixed")
     parser.add_argument("--live", action="store_true", help="Call the configured keyword service")
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     with TemporaryDirectory() as directory:
         result = evaluate(args, directory)
+    if args.chunking != "fixed":
+        result["chunking"] = args.chunking
     if args.retrieval == "hybrid":
         from study_embeddings import ENCODER
 
