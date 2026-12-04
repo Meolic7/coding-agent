@@ -173,6 +173,7 @@ class StudyDesktop:
                 english = ""
             if english:
                 passages = retrieve(english + " " + query)
+        passages = lib.answer_context(book, passages)
         refs = [r | {"n": i} for i, r in enumerate(passages, 1)]
         if not refs:
             raise ValueError("所选资料中没有可用的文字片段。")

@@ -293,3 +293,81 @@ def test_switch_chunking_and_migrate_retired_notebooks(study, tmp_path, monkeypa
     with restored.db() as db:
         assert ids(db, book) == fixed_ids
         assert restored._book_chunking(db, book) == "fixed"
+
+
+def test_upgrade_keeps_vectors_and_locates_repeated_fixed_windows(study, tmp_path):
+    path = tmp_path / "old.db"
+    lib = study.Library(path, retrieval="bm25")
+    book = lib.create("existing notebook")
+    text = " " * 1100 + "x" * 4500
+    source = lib.add(book, "paper", "txt", text.encode())
+    with lib.db() as db:
+        before = list(map(tuple, db.execute("SELECT rowid,excerpt FROM passages ORDER BY rowid")))
+        db.executemany(
+            "INSERT INTO study_vectors VALUES('kept',?,x'1234')", [(i,) for i, _ in before]
+        )
+        db.execute("DELETE FROM passage_details")
+        db.execute("PRAGMA user_version=0")
+    restored = study.Library(path, retrieval="bm25")
+    with restored.db() as db:
+        assert before == list(
+            map(tuple, db.execute("SELECT rowid,excerpt FROM passages ORDER BY rowid"))
+        )
+        assert db.execute("SELECT COUNT(*) FROM study_vectors WHERE vector=x'1234'").fetchone()[
+            0
+        ] == len(before)
+    hits = restored.retrieve(book, "paper", source)
+    assert sorted(r["start"] for r in hits) == [1100, 1900, 2850, 3800, 4750]
+    for ref in hits:
+        assert text[ref["start"] : ref["end"]] == ref["excerpt"]
+    hit = next(r for r in hits if r["start"] == 2850)
+    (merged,) = restored.answer_context(book, [hit])
+    assert (merged["start"], merged["end"]) == (2650, 4150)
+
+
+def test_context_merges_in_page_order_and_cites_in_retrieval_order(study, tmp_path, monkeypatch):
+    app = study.StudyDesktop(
+        tmp_path / "study.db", lambda: "test", lambda: None, lambda: None, retrieval="bm25"
+    )
+    book = app.action("create", {"title": "citations"})["book"]
+    lib = app._library
+    a = lib.add(book, "first", "txt", b"a" * 6000 + b"next page")
+    b = lib.add(book, "second", "txt", b"other source")
+
+    def hit(source, page, start, end):
+        doc = lib.read(book, source, page)
+        return dict(
+            source=source,
+            page=page,
+            title=doc["title"],
+            kind=doc["kind"],
+            origin="",
+            start=start,
+            end=end,
+            excerpt=doc["text"][start:end],
+        )
+
+    # Three out-of-order windows form one group, with a disjoint hit later on the same page.
+    selected = [
+        hit(a, 1, 1900, 3000),
+        hit(b, 1, 0, 12),
+        hit(a, 2, 0, 9),
+        hit(a, 1, 4750, 5850),
+        hit(a, 1, 0, 1100),
+        hit(a, 1, 950, 2050),
+    ]
+    monkeypatch.setattr(lib, "retrieve", lambda *args, **kwargs: selected)
+
+    def answer(model, messages, *, update):
+        refs = json.loads(messages[-1]["content"])["本轮资料"]
+        assert [(r["n"], r["source"], r["page"], r["start"], r["end"]) for r in refs] == [
+            (1, a, 1, 0, 3200),
+            (2, b, 1, 0, 12),
+            (3, a, 2, 0, 9),
+            (4, a, 1, 4550, 6000),
+        ]
+        return "Supported by [1] and [4]."
+
+    monkeypatch.setattr(study.services, "complete", answer)
+    lesson = app.action("ask", dict(book=book, question="Compare the evidence"))["lessons"][-1]
+    assert [(r["n"], len(r["excerpt"])) for r in lesson["refs"]] == [(1, 3200), (4, 1450)]

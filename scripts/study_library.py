@@ -10,7 +10,7 @@ import threading
 import zipfile
 from contextlib import closing, contextmanager
 from dataclasses import asdict
-from itertools import count
+from itertools import count, groupby
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -19,6 +19,7 @@ import study_chunks
 import study_embeddings as embeddings
 
 MAX_FILE = 32 * 1024 * 1024
+CONTEXT_MARGIN = 200
 PDF_LOCK = threading.Lock()
 RESEARCH = {
     "单篇精读": "按研究问题、方法、证据与局限精读所选文献。解释术语，列出待核实的问题。",
@@ -100,6 +101,16 @@ def document_pages(kind, data):
     return [text[i : i + 6000] for i in range(0, len(text), 6000)]
 
 
+def fixed_offsets(text):
+    step = study_chunks.MAX_CHARS - study_chunks.OVERLAP
+    for offset in range(0, len(text), step):
+        start, end = study_chunks.trimmed(
+            text, offset, min(offset + study_chunks.MAX_CHARS, len(text))
+        )
+        if start < end:
+            yield start, end
+
+
 def reference(row):
     ref = dict(row)
     metadata = ref.pop("metadata", None)
@@ -150,6 +161,29 @@ class Library:
             retired = db.execute("SELECT id FROM books WHERE chunking='structure'").fetchall()
             for row in retired:
                 self._reindex(db, row["id"], "fixed")
+            if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                self._backfill_fixed_offsets(db)
+                db.execute("PRAGMA user_version=1")
+
+    @staticmethod
+    def _backfill_fixed_offsets(db):
+        # Fixed windows have always been inserted in page order. Match by ordinal
+        # so identical text in two windows retains distinct citation offsets.
+        rows = db.execute("""
+            SELECT p.source,p.page,p.rowid AS pid FROM passages p JOIN books b ON b.id=p.book
+            WHERE b.chunking='fixed' ORDER BY p.source,p.page,p.rowid
+        """)
+        for key, hits in groupby(rows, key=lambda r: (r["source"], r["page"])):
+            page = db.execute("SELECT text FROM pages WHERE source=? AND number=?", key).fetchone()[
+                0
+            ]
+            db.executemany(
+                "INSERT OR IGNORE INTO passage_details VALUES(?,?)",
+                (
+                    (r["pid"], json.dumps(dict(start=a, end=b)))
+                    for r, (a, b) in zip(hits, fixed_offsets(page), strict=True)
+                ),
+            )
 
     @staticmethod
     def _book_chunking(db, book):
@@ -200,18 +234,14 @@ class Library:
                 ),
             ).lastrowid
 
-        if strategy == "fixed":
-            for number, page in enumerate(pages, 1):
-                for i in range(0, len(page), 950):
-                    if excerpt := page[i : i + 1100].strip():
-                        insert(number, excerpt)
-            return
         for number, page in enumerate(pages, 1):
-            for chunk in study_chunks.page_chunks(page, kind):
-                pid = insert(number, page[chunk.start : chunk.end])
-                db.execute(
-                    "INSERT INTO passage_details VALUES(?,?)", (pid, json.dumps(asdict(chunk)))
-                )
+            if strategy == "fixed":
+                details = (dict(start=a, end=b) for a, b in fixed_offsets(page))
+            else:
+                details = (asdict(chunk) for chunk in study_chunks.page_chunks(page, kind))
+            for metadata in details:
+                pid = insert(number, page[metadata["start"] : metadata["end"]])
+                db.execute("INSERT INTO passage_details VALUES(?,?)", (pid, json.dumps(metadata)))
 
     @contextmanager
     def db(self):
@@ -388,6 +418,37 @@ class Library:
                 args,
             )
             return [reference({k: r[k] for k in r.keys() if k != "n"}) for r in rows]
+
+    def answer_context(self, book, passages):
+        """Expand fixed-window hits on their source page and retain the best contributing rank."""
+        if not passages or "split_level" in passages[0]:
+            return passages
+        by_page = {}
+        for rank, hit in enumerate(passages):
+            by_page.setdefault((hit["source"], hit["page"]), []).append(rank)
+
+        merged = []
+        with self.db() as db:
+            for (source, number), ranks in by_page.items():
+                page = db.execute(
+                    "SELECT p.text FROM pages p JOIN sources s ON s.id=p.source "
+                    "WHERE s.book=? AND p.source=? AND p.number=?",
+                    (book, source, number),
+                ).fetchone()[0]
+                intervals = []
+                for rank in sorted(ranks, key=lambda i: passages[i]["start"]):
+                    hit = passages[rank]
+                    start = max(0, hit["start"] - CONTEXT_MARGIN)
+                    end = min(len(page), hit["end"] + CONTEXT_MARGIN)
+                    if intervals and start <= intervals[-1][1]:
+                        left, right, best = intervals[-1]
+                        intervals[-1] = (left, max(right, end), min(best, rank))
+                    else:
+                        intervals.append((start, end, rank))
+                for start, end, rank in intervals:
+                    ref = passages[rank] | dict(start=start, end=end, excerpt=page[start:end])
+                    merged.append((rank, ref))
+        return [ref for _, ref in sorted(merged)]
 
     def record(self, book, question, answer, mode, refs):
         with self.db() as db:
