@@ -193,3 +193,104 @@ def test_hybrid_backfills_scoped_passages_and_reuses_vectors(study, tmp_path, mo
     lib.retrieve(book, "expanded words", semantic_query="doctor")
     assert calls == ["doctor"]
     assert lib.retrieve(other, "doctor", target) == []
+
+
+@pytest.mark.parametrize(
+    ("body", "level"),
+    [("One sentence. " * 200, "sentence"), ("oneword " * 340, "word"), ("很" * 2400, "character")],
+)
+def test_structure_offsets_and_fallbacks(study, body, level):
+    import study_chunks
+
+    pages = ["# Parent\n## Child\n\n" + body + "\n\n## Next\nOther text.", "Continued here."]
+    chunks = list(study_chunks.split_pages(pages, "md", {}))
+    assert level in {chunk.split_level for _, chunk in chunks}
+    for number, page in enumerate(pages, 1):
+        covered = 0
+        for n, chunk in chunks:
+            if n != number:
+                continue
+            assert chunk.start >= covered and not page[covered : chunk.start].strip()
+            assert 0 < chunk.end - chunk.start <= study_chunks.MAX_CHARS
+            assert chunk.paragraph_start <= chunk.paragraph_end
+            if body[:8] in page[chunk.start : chunk.end]:
+                assert chunk.section == ("Parent", "Child")
+            covered = chunk.end
+        assert not page[covered:].strip()
+    assert chunks[-1][1].section == ("Parent", "Next")
+
+
+def test_office_heading_metadata_and_slide_scope(study, tmp_path):
+    def archive(parts):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as z:
+            for path, xml in parts.items():
+                z.writestr(path, xml)
+        return buffer.getvalue()
+
+    lib = study.Library(tmp_path / "study.db", retrieval="bm25")
+    book = lib.create("Research")
+    word = archive(
+        {
+            "word/document.xml": '<doc><p><pPr><pStyle val="custom"/></pPr><r><t>Findings</t></r>'
+            "</p><p><r><t>WordEvidence</t></r></p></doc>",
+            "word/styles.xml": '<styles><style styleId="custom"><name val="Heading 2"/>'
+            "</style></styles>",
+        }
+    )
+    sid = lib.add(book, "report", "docx", word)
+    ref = lib.retrieve(book, "WordEvidence", sid)[0]
+    assert ref["section"] == ["Findings"]
+    assert lib.read(book, sid, 1)["text"][ref["start"] : ref["end"]] == ref["excerpt"]
+    slides = archive(
+        {
+            "ppt/slides/slide1.xml": '<slide><sp><nvSpPr><nvPr><ph type="title"/></nvPr></nvSpPr>'
+            "<p><t>Results</t></p></sp><sp><p><t>SlideOne</t></p></sp></slide>",
+            "ppt/slides/slide2.xml": "<slide><sp><p><t>SlideTwo</t></p></sp></slide>",
+        }
+    )
+    sid = lib.add(book, "slides", "pptx", slides)
+    assert lib.retrieve(book, "SlideOne", sid)[0]["section"] == ["Results"]
+    assert lib.retrieve(book, "SlideTwo", sid)[0]["section"] == []
+
+
+def test_change_existing_book_preserves_reader_history_and_rolls_back(study, tmp_path, monkeypatch):
+    path = tmp_path / "library.db"
+    lib = study.Library(path, retrieval="bm25", chunking="fixed")
+    book = lib.create("Old book")
+    other = lib.create("Other book")
+    source = lib.add(book, "Paper", "md", b"# Setup\n\nfirst\n\n## Data\n\nEvidence", "imported")
+    lib.add(other, "Untouched", "txt", b"Evidence")
+    other_refs = lib.retrieve(other, "Evidence")
+    old_refs = lib.retrieve(book, "Evidence")
+    lib.record(book, "Q", "A", "old", old_refs)
+    lib.annotate(book, source, 1, "My note")
+    page = lib.read(book, source, 1)
+    with lib.db() as db:
+        db.execute("ALTER TABLE books DROP COLUMN chunking")
+        old_id = db.execute("SELECT rowid FROM passages WHERE source=?", (source,)).fetchone()[0]
+        db.execute("INSERT INTO study_vectors VALUES(?,?,?)", ("old", old_id, b"old-vector"))
+    app = study.StudyDesktop(path, lambda: "unused", lambda: None, lambda: None, retrieval="bm25")
+    assert all(b["chunking"] == "fixed" for b in app.action("open", {})["books"])
+    app.action("chunking", {"book": book, "chunking": "structure"})
+    lib = app._library
+    ref = lib.retrieve(book, "Evidence")[0]
+    assert ref["section"] == ["Setup", "Data"] and ref["origin"] == "imported"
+    assert page["text"][ref["start"] : ref["end"]] == ref["excerpt"]
+    assert lib.read(book, source, 1) == page
+    assert lib.snapshot(book)["lessons"][0]["refs"] == old_refs
+    assert lib.retrieve(other, "Evidence") == other_refs
+    with lib.db() as db:
+        assert db.execute("SELECT COUNT(*) FROM study_vectors").fetchone()[0] == 0
+    with monkeypatch.context() as m:
+
+        def interrupted(*args):
+            raise RuntimeError("interrupted")
+
+        m.setattr(lib, "_index", interrupted)
+        lib.set_chunking(book, "structure")  # idempotent
+        with pytest.raises(RuntimeError, match="interrupted"):
+            lib.set_chunking(book, "fixed")
+    assert lib.retrieve(book, "Evidence") == [ref]
+    lib.set_chunking(book, "fixed")
+    assert lib.retrieve(book, "Evidence") == old_refs
