@@ -54,6 +54,36 @@
 .\.venv\Scripts\python.exe evals/study_rag/run.py --retrieval hybrid --output artifacts/study-rag/hybrid-replay.json
 ```
 
+### 多语交叉编码器重排
+
+在同样的 72 个问题上，将混合检索融合后的前 20 段交给 mMARCO mMiniLMv2-L12-H384，
+按相关性分数从高到低取 6 段。输入为原始问题及每个候选的论文标题和片段正文，平分时保留原顺序。
+中文扩展词沿用已记录的混合检索结果。逐题验证了对照组前六片段及顺序，也核对了标准证据在前 20 中的位置。
+这是本地离线实验，桌面笔记本默认运行混合检索。[模型卡](https://huggingface.co/cross-encoder/mmarco-mMiniLMv2-L12-H384-v1) · [逐题排名和耗时](reranked.json)
+
+| 问法 | Recall@6（混合 → 重排） | 首条命中数 | MRR@6 | 新增 / 丢失前六命中 |
+|---|---:|---:|---:|---:|
+| 英文原词 | 24/24 → 23/24 | 16 → 20 | 0.781 → 0.896 | 0 / 1 |
+| 英文同义改写 | 11/24 → 17/24 | 4 → 6 | 0.262 → 0.391 | 6 / 0 |
+| 中文问英文论文 | 18/24 → 19/24 | 9 → 8 | 0.498 → 0.501 | 3 / 2 |
+| 合计 | 53/72 → 59/72 | 29 → 34 | 0.514 → 0.596 | 9 / 3 |
+
+进入候选前 20 的标准证据共覆盖 63 题，重排后其中 59 题进了前六。英文改写问 RoBERTa 字节级词表大小，
+证据由第 20 升到第 1。退步的三题为 BERT 词表大小（英文原词第 4 → 8，中文第 5 → 10）
+和 DistilBERT 学生模型初始化（中文第 2 → 8）。英文原词另有一题从第 1 降到第 2。
+
+Intel Core Ultra 5 125H，ONNX Runtime CPU，AVX2 量化模型，4 个推理线程，批量 4，
+每对输入上限 512 个 token。模型预热后按题串行测试一次，对 20 对输入分词、推理、排序的每题新增耗时
+中位数为 1.58 秒，P95 为 1.76 秒。计时不含下载、模型加载、候选检索和答案生成。
+英文改写获益最多；启用为桌面默认前，还应在独立论文上检查原词退步和中文首位命中。
+
+准备好本页的四篇 PDF 和混合检索模型后，可在项目根目录复测。
+
+```powershell
+.\.venv\Scripts\python.exe evals/study_rag/rerank.py --install-model
+.\.venv\Scripts\python.exe evals/study_rag/rerank.py --output artifacts/study-rag/rerank-replay.json
+```
+
 ### BM25 对照
 
 使用本仓库由 `uv.lock` 锁定的 Python 环境。本次使用 Python 3.12.16、SQLite 3.53.1 和 pypdfium2 5.15.2。在项目根目录执行以下 PowerShell 命令。首次准备语料需要联网，本机已下载的 PDF 可直接用于回放。
