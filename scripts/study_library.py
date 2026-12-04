@@ -9,13 +9,10 @@ import sqlite3
 import threading
 import zipfile
 from contextlib import closing, contextmanager
-from dataclasses import asdict
-from itertools import count
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import pypdfium2 as pdfium
-import study_chunks
 import study_embeddings as embeddings
 
 MAX_FILE = 32 * 1024 * 1024
@@ -57,84 +54,7 @@ def tokens(text):
     return parts
 
 
-def office_text(kind, data):
-    """Read text and explicit outline levels without changing paragraph order."""
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        names = (
-            ["word/document.xml"]
-            if kind == "docx"
-            else sorted(
-                (n for n in archive.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)),
-                key=lambda n: int(re.search(r"(\d+)\.xml", n)[1]),
-            )
-        )
-        styles_file = "word/styles.xml"
-        has_styles = kind == "docx" and styles_file in archive.namelist()
-        parts = names + ([styles_file] if has_styles else [])
-        if sum(archive.getinfo(n).file_size for n in parts) > MAX_FILE:
-            raise ValueError("解压后的文档太大。")
-        styles = {}
-        if has_styles:
-            for style in ET.fromstring(archive.read(styles_file)).findall("{*}style"):
-                sid = attribute(style, "styleId")
-                styles[sid] = outline_level(
-                    style.find("{*}pPr/{*}outlineLvl"), attribute(style.find("{*}name"), "val")
-                )
-        texts, headings = [], {}
-        for n, name in enumerate(names, 1):
-            root = ET.fromstring(archive.read(name))
-            slide_titles = set()
-            for shape in root.findall(".//{*}sp"):
-                ph = shape.find("{*}nvSpPr/{*}nvPr/{*}ph")
-                if ph is not None and ph.get("type") in {"title", "ctrTitle"}:
-                    slide_titles.update(shape.findall(".//{*}p"))
-            lines = []
-            pos = 0
-            for para in root.findall(".//{*}p"):
-                line = "".join(t.text or "" for t in para.findall(".//{*}t"))
-                style = attribute(para.find("{*}pPr/{*}pStyle"), "val")
-                level = (
-                    1
-                    if para in slide_titles
-                    else outline_level(para.find("{*}pPr/{*}outlineLvl"), style)
-                    or styles.get(style)
-                )
-                if level and line.strip():
-                    headings.setdefault(n, {})[pos] = (level, line.strip()[:200])
-                lines.append(line)
-                pos += len(line) + 1
-            texts.append("\n".join(lines))
-        return texts, headings
-
-
-def attribute(element, name):
-    if element is not None:
-        return next((v for k, v in element.attrib.items() if k.split("}")[-1] == name), "")
-    return ""
-
-
-def outline_level(outline, style):
-    level = attribute(outline, "val")
-    if level in tuple("012345678"):
-        return int(level) + 1
-    match = re.fullmatch(r"(?:heading|标题)\s*([1-9])", style, re.I)
-    return int(match[1]) if match else None
-
-
-def map_docx_headings(pages, headings):
-    mapped = {}
-    pos = 0
-    entries = iter(sorted(headings.get(1, {}).items()))
-    item = next(entries, None)
-    for page, text in enumerate(pages, 1):
-        while item and item[0] < pos + len(text):
-            mapped.setdefault(page, {})[item[0] - pos] = item[1]
-            item = next(entries, None)
-        pos += len(text)
-    return mapped
-
-
-def document_parts(kind, data, chunking):
+def document_pages(kind, data):
     if kind == "pdf":
         with PDF_LOCK, pdfium.PdfDocument(data) as doc:
             if len(doc) > 1200:
@@ -143,13 +63,30 @@ def document_parts(kind, data, chunking):
             for page in doc:
                 with closing(page), closing(page.get_textpage()) as text:
                     pages.append(text.get_text_bounded().replace("\r\n", "\n"))
-        return pages, {}
-    hints = {}
+        return pages
     if kind in {"docx", "pptx"}:
-        parts, hints = office_text(kind, data)
-        if kind == "pptx":
-            return parts, hints
-        text = parts[0]
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            names = (
+                ["word/document.xml"]
+                if kind == "docx"
+                else sorted(
+                    (s for s in archive.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", s)),
+                    key=lambda s: int(re.search(r"(\d+)\.xml", s)[1]),
+                )
+            )
+            if sum(archive.getinfo(s).file_size for s in names) > MAX_FILE:
+                raise ValueError("解压后的文档太大。")
+            pages = []
+            for name in names:
+                root = ET.fromstring(archive.read(name))
+                paragraphs = [
+                    "".join(t.text or "" for t in p.findall(".//{*}t"))
+                    for p in root.findall(".//{*}p")
+                ]
+                pages.append("\n".join(paragraphs))
+            if kind == "pptx":
+                return pages
+            text = "\n".join(pages)
     elif kind in {"txt", "md", "csv", "chat"}:
         try:
             text = data.decode("utf-8-sig")
@@ -157,31 +94,11 @@ def document_parts(kind, data, chunking):
             text = data.decode("gb18030")
     else:
         raise ValueError("支持 PDF、DOCX、PPTX、TXT、Markdown 和 CSV。")
-    pages = (
-        list(study_chunks.logical_pages(text))
-        if chunking == "structure"
-        else [text[i : i + 6000] for i in range(0, len(text), 6000)]
-    )
-    return pages, map_docx_headings(pages, hints) if hints else {}
-
-
-def document_pages(kind, data):
-    return document_parts(kind, data, "structure")[0]
-
-
-def reference(row):
-    ref = dict(row)
-    metadata = ref.pop("metadata", None)
-    if metadata:
-        ref.update(json.loads(metadata))
-    return ref
+    return [text[i : i + 6000] for i in range(0, len(text), 6000)]
 
 
 class Library:
-    def __init__(self, path, retrieval="auto", *, chunking="structure"):
-        if chunking not in {"structure", "fixed"}:
-            raise ValueError("未知切分方式。")
-        self.chunking = chunking
+    def __init__(self, path, retrieval="auto"):
         if retrieval == "auto":
             retrieval = "hybrid" if embeddings.model_installed() else "bm25"
         if retrieval not in {"bm25", "hybrid"}:
@@ -204,7 +121,6 @@ class Library:
                 PRIMARY KEY(source,number), FOREIGN KEY(source,number) REFERENCES pages);
             CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(words, book UNINDEXED,
                 source UNINDEXED, page UNINDEXED, excerpt UNINDEXED);
-            CREATE TABLE IF NOT EXISTS passage_details(passage INTEGER PRIMARY KEY, metadata TEXT);
             CREATE TABLE IF NOT EXISTS study_vectors(encoder TEXT NOT NULL,
                 passage INTEGER NOT NULL, vector BLOB NOT NULL,
                 PRIMARY KEY(encoder,passage)) WITHOUT ROWID;
@@ -212,81 +128,6 @@ class Library:
                 book INTEGER REFERENCES books,
                 question TEXT, answer TEXT, mode TEXT, refs TEXT);
             """)
-
-            db.execute("BEGIN IMMEDIATE")
-            if "chunking" not in {r["name"] for r in db.execute("PRAGMA table_info(books)")}:
-                db.execute("ALTER TABLE books ADD COLUMN chunking TEXT NOT NULL DEFAULT 'fixed'")
-
-    @staticmethod
-    def _book_chunking(db, book):
-        row = db.execute("SELECT chunking FROM books WHERE id=?", (book,)).fetchone()
-        if not row:
-            raise ValueError("找不到这本笔记本。")
-        return row[0]
-
-    def set_chunking(self, book, strategy):
-        if strategy not in {"structure", "fixed"}:
-            raise ValueError("未知切分方式。")
-        with self.db() as db:
-            db.execute("BEGIN IMMEDIATE")
-            if self._book_chunking(db, book) == strategy:
-                return
-            # Rebuild only this notebook. Old vectors must never identify a new passage.
-            rowids = count(
-                db.execute("SELECT coalesce(max(rowid),0)+1 FROM passages").fetchone()[0]
-            )
-            old_ids = "SELECT rowid FROM passages WHERE book=?"
-            db.execute(f"DELETE FROM study_vectors WHERE passage IN ({old_ids})", (book,))
-            db.execute(f"DELETE FROM passage_details WHERE passage IN ({old_ids})", (book,))
-            db.execute("DELETE FROM passages WHERE book=?", (book,))
-            for src in db.execute(
-                "SELECT id,title,kind FROM sources WHERE book=? ORDER BY id", (book,)
-            ):
-                pages = [
-                    r[0]
-                    for r in db.execute(
-                        "SELECT text FROM pages WHERE source=? ORDER BY number", (src["id"],)
-                    )
-                ]
-                hints = {}
-                if strategy == "structure" and src["kind"] in {"docx", "pptx"}:
-                    raw = db.execute(
-                        "SELECT data FROM sources WHERE id=?", (src["id"],)
-                    ).fetchone()[0]
-                    _, hints = office_text(src["kind"], raw)
-                    if src["kind"] == "docx":
-                        hints = map_docx_headings(pages, hints)
-                self._index(
-                    db, book, src["id"], src["title"], src["kind"], pages, hints, strategy, rowids
-                )
-            db.execute("UPDATE books SET chunking=? WHERE id=?", (strategy, book))
-
-    def _index(self, db, book, source, title, kind, pages, hints, strategy, rowids=None):
-        def insert(number, excerpt):
-            return db.execute(
-                "INSERT INTO passages(rowid,words,book,source,page,excerpt) VALUES(?,?,?,?,?,?)",
-                (
-                    next(rowids) if rowids is not None else None,
-                    " ".join(tokens(title + " " + excerpt)),
-                    book,
-                    source,
-                    number,
-                    excerpt,
-                ),
-            ).lastrowid
-
-        if strategy == "fixed":
-            for number, page in enumerate(pages, 1):
-                for i in range(0, len(page), 950):
-                    if excerpt := page[i : i + 1100].strip():
-                        insert(number, excerpt)
-            return
-        for number, chunk in study_chunks.split_pages(pages, kind, hints):
-            pid = insert(number, pages[number - 1][chunk.start : chunk.end])
-            db.execute(
-                "INSERT INTO passage_details VALUES(?,?)",
-                (pid, json.dumps(asdict(chunk), ensure_ascii=False)),
-            )
 
     @contextmanager
     def db(self):
@@ -323,8 +164,7 @@ class Library:
             raise ValueError("笔记本名称需为 1 至 180 个字符。")
         with self.db() as db:
             return db.execute(
-                "INSERT INTO books(title,mode,chunking) VALUES(?,?,?)",
-                (title.strip(), "互动家教", self.chunking),
+                "INSERT INTO books(title,mode) VALUES(?,?)", (title.strip(), "互动家教")
             ).lastrowid
 
     def mode(self, book, mode):
@@ -337,9 +177,7 @@ class Library:
         if not data or len(data) > MAX_FILE:
             raise ValueError("文件为空或超过 32 MiB。")
         digest = hashlib.sha256(data).hexdigest()
-        with self.db() as db:
-            strategy = self._book_chunking(db, book)
-        pages, hints = document_parts(kind, data, strategy)
+        pages = document_pages(kind, data)
         if not pages or sum(map(len, pages)) > 4_000_000:
             raise ValueError("资料为空或正文超过 400 万字符。")
         with self.db() as db:
@@ -364,7 +202,19 @@ class Library:
             source = row[0]
             for number, page in enumerate(pages, 1):
                 db.execute("INSERT INTO pages VALUES(?,?,?)", (source, number, page))
-            self._index(db, book, source, title, kind, pages, hints, self._book_chunking(db, book))
+                for i in range(0, len(page), 950):
+                    excerpt = page[i : i + 1100].strip()
+                    if excerpt:
+                        db.execute(
+                            "INSERT INTO passages VALUES(?,?,?,?,?)",
+                            (
+                                " ".join(tokens(title + " " + excerpt)),
+                                book,
+                                source,
+                                number,
+                                excerpt,
+                            ),
+                        )
             return source
 
     def read(self, book, source, number, pixel_width=None):
@@ -421,13 +271,11 @@ class Library:
         if source is not None:
             filters += " AND p.source=?"
             args.append(source)
-        select = """SELECT s.id AS source,s.title,s.kind,s.origin,p.page,p.excerpt,d.metadata
-                    FROM passages p JOIN sources s ON s.id=p.source
-                    LEFT JOIN passage_details d ON d.passage=p.rowid WHERE """
+        select = """SELECT s.id AS source,s.title,s.kind,p.page,p.excerpt FROM passages p
+                    JOIN sources s ON s.id=p.source WHERE """
         expression = " OR ".join('"' + t + '"' for t in terms)
         with self.db() as db:
             if self.retrieval == "hybrid":
-                dense = embeddings.dense_ranking(db, filters, args, semantic_query or query)
                 lexical = (
                     [
                         row[0]
@@ -441,11 +289,10 @@ class Library:
                     if terms
                     else []
                 )
+                dense = embeddings.dense_ranking(db, filters, args, semantic_query or query)
                 best = embeddings.fuse(lexical, dense)
                 return [
-                    reference(
-                        db.execute(select + filters + " AND p.rowid=?", (*args, pid)).fetchone()
-                    )
+                    dict(db.execute(select + filters + " AND p.rowid=?", (*args, pid)).fetchone())
                     for pid in best
                 ]
             if terms:
@@ -454,7 +301,7 @@ class Library:
                     (*args, expression),
                 ).fetchall()
                 if matches:
-                    return list(map(reference, matches))
+                    return list(map(dict, matches))
             # A request like "start the lesson" can have no vocabulary in common with a paper.
             rows = db.execute(
                 "SELECT * FROM (SELECT r.*, row_number() OVER "
@@ -464,7 +311,10 @@ class Library:
                 + ") r) ORDER BY n,source LIMIT 6",
                 args,
             )
-            return [reference({k: r[k] for k in r.keys() if k != "n"}) for r in rows]
+            return [
+                {key: r[key] for key in ("source", "title", "kind", "page", "excerpt")}
+                for r in rows
+            ]
 
     def record(self, book, question, answer, mode, refs):
         with self.db() as db:

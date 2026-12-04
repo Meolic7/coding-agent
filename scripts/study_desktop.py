@@ -18,13 +18,12 @@ GROUNDING = (
 
 
 class StudyDesktop:
-    def __init__(self, path, model, choose, save, *, retrieval="auto", chunking="structure"):
+    def __init__(self, path, model, choose, save, *, retrieval="auto"):
         self.path = path
         self.model = model
         self.choose = choose
         self.save = save
         self.retrieval = retrieval
-        self.chunking = chunking
         self._library = None
         self._operation = threading.Lock()
         self._preview_lock = threading.Lock()
@@ -53,7 +52,7 @@ class StudyDesktop:
             raise ValueError("笔记本正在处理上一步操作。")
         try:
             if self._library is None:
-                self._library = Library(self.path, self.retrieval, chunking=self.chunking)
+                self._library = Library(self.path, self.retrieval)
             return self._dispatch(self._library, name, data)
         except httpx.HTTPStatusError as exc:
             site = exc.request.url.host
@@ -71,8 +70,6 @@ class StudyDesktop:
             book = lib.create(data["title"])
         elif name == "mode":
             lib.mode(book, data["mode"])
-        elif name == "chunking":
-            lib.set_chunking(book, data["chunking"])
         elif name == "upload":
             file = self.choose()
             if file:
@@ -111,9 +108,7 @@ class StudyDesktop:
             turn = lib.lesson(book, data["lesson"])
             refs = "\n".join(
                 f"[{r['n']}] {r['title']} · 第 {r['page']} "
-                f"{'页' if r['kind'] in {'pdf', 'pptx'} else '段'}"
-                + (" · " + " › ".join(r["section"]) if r.get("section") else "")
-                + f"\n{r['excerpt']}"
+                f"{'页' if r['kind'] in {'pdf', 'pptx'} else '段'}\n{r['excerpt']}"
                 for r in json.loads(turn["refs"])
             )
             text = f"# {turn['question']}\n\n{turn['answer']}\n\n## 来源\n\n{refs}\n"

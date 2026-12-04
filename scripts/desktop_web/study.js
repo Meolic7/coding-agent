@@ -113,7 +113,6 @@
       setOutput(''); previewTab(false);
     }
     if (!book) { get('lessons').replaceChildren(); return; }
-    get('study-chunking').value=book.chunking;
     get('teach-mode').replaceChildren(...[['教学',notebook.modes],['科研',notebook.research]].map(([label,modes])=>{
       const group=el('optgroup'); group.label=label;
       group.append(...modes.map(m=>new Option(m,m,false,m===book.mode))); return group;
@@ -150,10 +149,7 @@
       const card=el('article','answer'); card.append(el('small','',turn.mode),el('h2','',turn.question),formatAnswer(turn.answer));
       const actions=el('div','lesson-actions');
       if (!turn.refs.length) card.append(el('small','muted','本次回答没有标注可核对的资料片段。'));
-      for (const ref of turn.refs) {
-        const section=ref.section?.length ? ' · '+ref.section.join(' › ') : '';
-        actions.append(button('['+ref.n+'] '+ref.title+' · 第 '+ref.page+' '+unit(ref.kind)+section,'preview-link',()=>read(ref.source,ref.page,ref.excerpt)));
-      }
+      for (const ref of turn.refs) actions.append(button('['+ref.n+'] '+ref.title+' · 第 '+ref.page+' '+unit(ref.kind),'preview-link',()=>read(ref.source,ref.page,ref.excerpt)));
       actions.append(button('预览输出','preview-link',()=>{setOutput(turn.answer); previewTab(true,true);}));
       actions.append(button('存为来源','',()=>perform('正在保存…',async()=>render(await api('keep',{book:book.id,lesson:turn.id})))),
         button('导出 Markdown','',()=>perform('导出中…',async()=>{await api('export',{book:book.id,lesson:turn.id});})));
@@ -163,11 +159,6 @@
     if (previous!==book.id || !output) setOutput(notebook.lessons.at(-1)?.answer || '');
     if (added || (!reading && notebook.sources.length)) read((added || notebook.sources[0]).id,1);
   }
-  get('study-chunking').onchange = () => perform('正在重建本笔记本的资料索引…',async()=>{
-    const box=get('study-chunking'), value=box.value;
-    box.value=notebook.books.find(b=>b.id===notebook.book).chunking;
-    render(await api('chunking',{book:notebook.book,chunking:value}));
-  });
   get('teach-mode').onchange = () => perform('保存教学方式…',async()=>{
     const old=notebook.books.find(b=>b.id===notebook.book).mode;
     try { render(await api('mode',{book:notebook.book,mode:get('teach-mode').value})); }

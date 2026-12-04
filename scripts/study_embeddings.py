@@ -59,7 +59,6 @@ def dense_ranking(db, filters, args, query):
     join = " FROM passages p LEFT JOIN study_vectors v ON v.passage=p.rowid AND v.encoder=? "
     scoped = [ENCODER, *args]
     last = 0
-    db.execute("BEGIN")
     while pending := db.execute(
         "SELECT p.rowid, s.title, p.excerpt"
         + join
@@ -68,19 +67,16 @@ def dense_ranking(db, filters, args, query):
         + " AND p.rowid>? AND v.passage IS NULL ORDER BY p.rowid LIMIT 16",
         [*scoped, last],
     ).fetchall():
-        db.rollback()  # Release the read snapshot while encoding this batch.
         vectors = encode([f"{r['title']}\n{r['excerpt']}" for r in pending])
         db.executemany(
-            "INSERT OR IGNORE INTO study_vectors(encoder,passage,vector) "
-            "SELECT ?,p.rowid,? FROM passages p WHERE p.rowid=?",
+            "INSERT OR IGNORE INTO study_vectors(encoder,passage,vector) VALUES(?,?,?)",
             [
-                (ENCODER, v.astype("<f4", copy=False).tobytes(), r[0])
+                (ENCODER, r[0], v.astype("<f4", copy=False).tobytes())
                 for r, v in zip(pending, vectors, strict=True)
             ],
         )
         db.commit()
         last = pending[-1][0]
-        db.execute("BEGIN")  # Pin the final dense, lexical and citation reads together.
 
     question = encode([query])[0]
     rows = db.execute(
