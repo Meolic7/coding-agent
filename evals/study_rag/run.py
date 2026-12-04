@@ -44,7 +44,7 @@ class CandidatesReady(Exception):
         self.passages = passages
 
 
-class KeywordFailure(Exception):
+class KeywordFailure(ValueError):
     """A real keyword request stopped the notebook before candidate delivery."""
 
 
@@ -110,12 +110,16 @@ def measure(app, book, case, group, titles, pages, fetch_keywords):
     error = None
 
     def keywords(query, model):
-        nonlocal expansion
-        expansion = fetch_keywords(query, model)
+        nonlocal expansion, error
+        try:
+            expansion = fetch_keywords(query, model)
+        except KeywordFailure as exc:
+            error = str(exc)
+            raise
         return expansion
 
-    def retrieve(book, terms, source=None):
-        found = original_retrieve(book, terms, source)
+    def retrieve(book, terms, source=None, **options):
+        found = original_retrieve(book, terms, source, **options)
         passes.append(score(found, case, titles, pages)[0])
         return found
 
@@ -166,7 +170,7 @@ def evaluate(args, directory):
     def fetch_keywords(query, model):
         if query not in cached["queries"] and query not in errors:
             if not args.live:
-                raise ValueError(f"Missing recorded expansion for {query}")
+                raise RuntimeError(f"Missing recorded expansion for {query}")
             try:
                 cached["queries"][query] = live_keywords(query, model)
             except (ValueError, httpx.HTTPError) as exc:
@@ -178,7 +182,9 @@ def evaluate(args, directory):
 
     cases = load(HERE / "cases.json")
     db_path = Path(directory) / "study.sqlite3"
-    app = desktop.StudyDesktop(db_path, lambda: MODEL, lambda: None, lambda: None)
+    app = desktop.StudyDesktop(
+        db_path, lambda: MODEL, lambda: None, lambda: None, retrieval=args.retrieval
+    )
     book = app.action("create", {"title": "NLP pretraining"})["book"]
     lib = app._library
     titles, pages, chunks = prepare(args.corpus, lib, book, cases)
@@ -211,11 +217,16 @@ def evaluate(args, directory):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--corpus", type=Path, default=ROOT / "artifacts/study-rag")
+    parser.add_argument("--retrieval", choices=("bm25", "hybrid"), default="bm25")
     parser.add_argument("--live", action="store_true", help="Call the configured keyword service")
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     with TemporaryDirectory() as directory:
         result = evaluate(args, directory)
+    if args.retrieval == "hybrid":
+        from study_embeddings import ENCODER
+
+        result.update(retrieval="hybrid", encoder=ENCODER, onnxruntime=version("onnxruntime"))
     save(args.output, result)
     print(json.dumps(result["summary"], indent=2))

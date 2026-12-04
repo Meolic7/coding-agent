@@ -31,6 +31,31 @@
 
 ## 复现
 
+### 混合检索对照
+
+在相同的 221 个片段和 72 个问题上重跑，BM25 对照的逐题结果与历史基线文件完全一致。
+混合检索使用 CPU 版 ONNX Runtime 和 384 维多语 MiniLM。BM25 和余弦相似度各取前 24 段，
+以等权倒数排名融合（RRF 常数 10），最终仍取 6 段。中文关键词扩展沿用基线缓存，
+仅用于 BM25；向量检索使用原始问题。扩展出错时，混合检索交付首轮候选。
+[模型卡](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2) · [逐题结果](hybrid.json)
+
+| 问法 | BM25 Recall@6 | 混合 Recall@6 | BM25 首条命中 | 混合首条命中 |
+|---|---:|---:|---:|---:|
+| 英文原词 | 24/24（100%） | 24/24（100%） | 19/24 | 16/24 |
+| 英文同义改写 | 6/24（25.0%） | 11/24（45.8%） | 3/24 | 4/24 |
+| 中文问英文论文 | 11/24（45.8%） | 18/24（75.0%） | 8/24 | 9/24 |
+
+英文改写新增 6 个命中，丢失 1 个（RoBERTa 动态遮盖）。中文共有 7 题从未命中变为命中，
+其中 1 题来自扩展报错时保留的首轮候选。中文混合检索在扩展前为 8/24，扩展后为 18/24。
+这些结果来自用于开发的四篇论文，尚需独立论文验证。首次下载模型后，用如下命令复测。
+
+```powershell
+.\.venv\Scripts\python.exe scripts/install_study_model.py
+.\.venv\Scripts\python.exe evals/study_rag/run.py --retrieval hybrid --output artifacts/study-rag/hybrid-replay.json
+```
+
+### BM25 对照
+
 使用本仓库由 `uv.lock` 锁定的 Python 环境。本次使用 Python 3.12.16、SQLite 3.53.1 和 pypdfium2 5.15.2。在项目根目录执行以下 PowerShell 命令。首次准备语料需要联网，本机已下载的 PDF 可直接用于回放。
 
 ```powershell
