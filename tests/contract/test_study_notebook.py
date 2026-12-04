@@ -193,3 +193,103 @@ def test_hybrid_backfills_scoped_passages_and_reuses_vectors(study, tmp_path, mo
     lib.retrieve(book, "expanded words", semantic_query="doctor")
     assert calls == ["doctor"]
     assert lib.retrieve(other, "doctor", target) == []
+
+
+def test_page_chunks_prefer_whole_paragraphs_then_sentences(study):
+    from study_chunks import page_chunks
+
+    paragraphs = ["first\nwrapped line", "next paragraph", "末" * 1080]
+    page = "\n\n".join(paragraphs)
+    chunks = list(page_chunks(page, "pdf"))
+    assert [page[c.start : c.end] for c in chunks] == ["\n\n".join(paragraphs[:2]), paragraphs[2]]
+    assert [(c.paragraph_start, c.paragraph_end) for c in chunks] == [(1, 2), (3, 3)]
+    assert all(c.split_level == "paragraph" for c in chunks)
+
+    sentences = [
+        "甲" * 650 + "。",
+        "According to Fig. 2, the score was 3.14. " + "乙" * 555 + "！”",
+    ]
+    page = "".join(sentences)
+    chunks = list(page_chunks(page, "pdf"))
+    assert [page[c.start : c.end] for c in chunks] == [
+        sentences[0] + "According to Fig. 2, the score was 3.14.",
+        "乙" * 555 + "！”",
+    ]
+    assert all(c.split_level == "sentence" for c in chunks)
+    assert list(page_chunks("  \n\n", "pdf")) == []
+
+
+@pytest.mark.parametrize(
+    ("size", "spans"),
+    [
+        (1100, [(0, 1100)]),
+        (1101, [(0, 1100), (950, 1101)]),
+        (2050, [(0, 1100), (950, 2050)]),
+        (2250, [(0, 1100), (950, 2050), (1900, 2250)]),
+    ],
+)
+def test_page_window_fallback(study, size, spans):
+    from study_chunks import page_chunks
+
+    page = "段" * size + "\n\n下一段。"
+    chunks = list(page_chunks(page, "pdf"))
+    assert [(c.start, c.end) for c in chunks[:-1]] == spans
+    assert all(c.split_level == ("window" if size > 1100 else "paragraph") for c in chunks[:-1])
+    assert page[chunks[-1].start : chunks[-1].end] == "下一段。"
+    assert chunks[-1].paragraph_start == 2
+
+
+def test_switch_chunking_and_migrate_retired_notebooks(study, tmp_path, monkeypatch):
+    path = tmp_path / "library.db"
+    app = study.StudyDesktop(path, lambda: "test", lambda: None, lambda: None, retrieval="bm25")
+    book = app.action("create", {"title": "papers"})["book"]
+    lib = app._library
+    data = ("前" * 6000 + "evidence on page two.").encode()
+    source = lib.add(book, "paper", "txt", data)
+    strategy = {"book": book, "chunking": "page_sentence"}
+    app.action("chunking", strategy)
+    ref = lib.retrieve(book, "evidence", source)[0]
+    assert ref["page"] == 2
+    page = lib.read(book, source, 2)["text"]
+    assert page[ref["start"] : ref["end"]] == ref["excerpt"] == "evidence on page two."
+    lib.annotate(book, source, 2, "批注")
+    lib.record(book, "question", "answer", "单篇精读", [ref])
+    other = lib.create("other")
+    lib.set_chunking(other, "page_sentence")
+    lib.add(other, "other", "txt", b"another source")
+
+    def ids(db, target):
+        return [r[0] for r in db.execute("SELECT rowid FROM passages WHERE book=?", (target,))]
+
+    with lib.db() as db:
+        retired_ids = ids(db, book)
+        other_ids = ids(db, other)
+        db.executemany(
+            "INSERT INTO study_vectors VALUES('test',?,x'00')",
+            [(i,) for i in retired_ids + other_ids],
+        )
+        db.execute("UPDATE books SET chunking='structure' WHERE id=?", (book,))
+    restored = study.Library(path, retrieval="bm25")
+    state = restored.snapshot(book)
+    assert {b["id"]: b["chunking"] for b in state["books"]} == {
+        book: "fixed",
+        other: "page_sentence",
+    }
+    assert state["lessons"][0]["refs"] == [ref]
+    assert restored.read(book, source, 2)["note"] == "批注"
+    assert restored.add(book, "paper", "txt", data) == source
+    with restored.db() as db:
+        fixed_ids = ids(db, book)
+        assert set(fixed_ids).isdisjoint(retired_ids)
+        assert ids(db, other) == other_ids
+        assert [r[0] for r in db.execute("SELECT passage FROM study_vectors")] == other_ids
+
+    def fail(*args):
+        raise RuntimeError("test rollback")
+
+    monkeypatch.setattr(restored, "_index", fail)
+    with pytest.raises(RuntimeError, match="test rollback"):
+        restored.set_chunking(book, "page_sentence")
+    with restored.db() as db:
+        assert ids(db, book) == fixed_ids
+        assert restored._book_chunking(db, book) == "fixed"

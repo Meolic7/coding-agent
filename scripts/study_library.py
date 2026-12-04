@@ -9,10 +9,13 @@ import sqlite3
 import threading
 import zipfile
 from contextlib import closing, contextmanager
+from dataclasses import asdict
+from itertools import count
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import pypdfium2 as pdfium
+import study_chunks
 import study_embeddings as embeddings
 
 MAX_FILE = 32 * 1024 * 1024
@@ -97,8 +100,19 @@ def document_pages(kind, data):
     return [text[i : i + 6000] for i in range(0, len(text), 6000)]
 
 
+def reference(row):
+    ref = dict(row)
+    metadata = ref.pop("metadata", None)
+    if metadata:
+        ref.update(json.loads(metadata))
+    return ref
+
+
 class Library:
-    def __init__(self, path, retrieval="auto"):
+    def __init__(self, path, retrieval="auto", *, chunking="fixed"):
+        if chunking not in {"page_sentence", "fixed"}:
+            raise ValueError("未知切分方式。")
+        self.chunking = chunking
         if retrieval == "auto":
             retrieval = "hybrid" if embeddings.model_installed() else "bm25"
         if retrieval not in {"bm25", "hybrid"}:
@@ -121,6 +135,7 @@ class Library:
                 PRIMARY KEY(source,number), FOREIGN KEY(source,number) REFERENCES pages);
             CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(words, book UNINDEXED,
                 source UNINDEXED, page UNINDEXED, excerpt UNINDEXED);
+            CREATE TABLE IF NOT EXISTS passage_details(passage INTEGER PRIMARY KEY, metadata TEXT);
             CREATE TABLE IF NOT EXISTS study_vectors(encoder TEXT NOT NULL,
                 passage INTEGER NOT NULL, vector BLOB NOT NULL,
                 PRIMARY KEY(encoder,passage)) WITHOUT ROWID;
@@ -128,6 +143,75 @@ class Library:
                 book INTEGER REFERENCES books,
                 question TEXT, answer TEXT, mode TEXT, refs TEXT);
             """)
+
+            db.execute("BEGIN IMMEDIATE")
+            if "chunking" not in {r["name"] for r in db.execute("PRAGMA table_info(books)")}:
+                db.execute("ALTER TABLE books ADD COLUMN chunking TEXT NOT NULL DEFAULT 'fixed'")
+            retired = db.execute("SELECT id FROM books WHERE chunking='structure'").fetchall()
+            for row in retired:
+                self._reindex(db, row["id"], "fixed")
+
+    @staticmethod
+    def _book_chunking(db, book):
+        row = db.execute("SELECT chunking FROM books WHERE id=?", (book,)).fetchone()
+        if not row:
+            raise ValueError("找不到这本笔记本。")
+        return row[0]
+
+    def set_chunking(self, book, strategy):
+        if strategy not in {"page_sentence", "fixed"}:
+            raise ValueError("未知切分方式。")
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if self._book_chunking(db, book) == strategy:
+                return
+            self._reindex(db, book, strategy)
+
+    def _reindex(self, db, book, strategy):
+        # Rebuild only this notebook. Old vectors must never identify a new passage.
+        rowids = count(db.execute("SELECT coalesce(max(rowid),0)+1 FROM passages").fetchone()[0])
+        old_ids = "SELECT rowid FROM passages WHERE book=?"
+        db.execute(f"DELETE FROM study_vectors WHERE passage IN ({old_ids})", (book,))
+        db.execute(f"DELETE FROM passage_details WHERE passage IN ({old_ids})", (book,))
+        db.execute("DELETE FROM passages WHERE book=?", (book,))
+        for src in db.execute(
+            "SELECT id,title,kind FROM sources WHERE book=? ORDER BY id", (book,)
+        ):
+            pages = [
+                r[0]
+                for r in db.execute(
+                    "SELECT text FROM pages WHERE source=? ORDER BY number", (src["id"],)
+                )
+            ]
+            self._index(db, book, src["id"], src["title"], src["kind"], pages, strategy, rowids)
+        db.execute("UPDATE books SET chunking=? WHERE id=?", (strategy, book))
+
+    def _index(self, db, book, source, title, kind, pages, strategy, rowids=None):
+        def insert(number, excerpt):
+            return db.execute(
+                "INSERT INTO passages(rowid,words,book,source,page,excerpt) VALUES(?,?,?,?,?,?)",
+                (
+                    next(rowids) if rowids is not None else None,
+                    " ".join(tokens(title + " " + excerpt)),
+                    book,
+                    source,
+                    number,
+                    excerpt,
+                ),
+            ).lastrowid
+
+        if strategy == "fixed":
+            for number, page in enumerate(pages, 1):
+                for i in range(0, len(page), 950):
+                    if excerpt := page[i : i + 1100].strip():
+                        insert(number, excerpt)
+            return
+        for number, page in enumerate(pages, 1):
+            for chunk in study_chunks.page_chunks(page, kind):
+                pid = insert(number, page[chunk.start : chunk.end])
+                db.execute(
+                    "INSERT INTO passage_details VALUES(?,?)", (pid, json.dumps(asdict(chunk)))
+                )
 
     @contextmanager
     def db(self):
@@ -164,7 +248,8 @@ class Library:
             raise ValueError("笔记本名称需为 1 至 180 个字符。")
         with self.db() as db:
             return db.execute(
-                "INSERT INTO books(title,mode) VALUES(?,?)", (title.strip(), "互动家教")
+                "INSERT INTO books(title,mode,chunking) VALUES(?,?,?)",
+                (title.strip(), "互动家教", self.chunking),
             ).lastrowid
 
     def mode(self, book, mode):
@@ -202,19 +287,7 @@ class Library:
             source = row[0]
             for number, page in enumerate(pages, 1):
                 db.execute("INSERT INTO pages VALUES(?,?,?)", (source, number, page))
-                for i in range(0, len(page), 950):
-                    excerpt = page[i : i + 1100].strip()
-                    if excerpt:
-                        db.execute(
-                            "INSERT INTO passages VALUES(?,?,?,?,?)",
-                            (
-                                " ".join(tokens(title + " " + excerpt)),
-                                book,
-                                source,
-                                number,
-                                excerpt,
-                            ),
-                        )
+            self._index(db, book, source, title, kind, pages, self._book_chunking(db, book))
             return source
 
     def read(self, book, source, number, pixel_width=None):
@@ -271,11 +344,13 @@ class Library:
         if source is not None:
             filters += " AND p.source=?"
             args.append(source)
-        select = """SELECT s.id AS source,s.title,s.kind,p.page,p.excerpt FROM passages p
-                    JOIN sources s ON s.id=p.source WHERE """
+        select = """SELECT s.id AS source,s.title,s.kind,s.origin,p.page,p.excerpt,d.metadata
+                    FROM passages p JOIN sources s ON s.id=p.source
+                    LEFT JOIN passage_details d ON d.passage=p.rowid WHERE """
         expression = " OR ".join('"' + t + '"' for t in terms)
         with self.db() as db:
             if self.retrieval == "hybrid":
+                dense = embeddings.dense_ranking(db, filters, args, semantic_query or query)
                 lexical = (
                     [
                         row[0]
@@ -289,10 +364,11 @@ class Library:
                     if terms
                     else []
                 )
-                dense = embeddings.dense_ranking(db, filters, args, semantic_query or query)
                 best = embeddings.fuse(lexical, dense)
                 return [
-                    dict(db.execute(select + filters + " AND p.rowid=?", (*args, pid)).fetchone())
+                    reference(
+                        db.execute(select + filters + " AND p.rowid=?", (*args, pid)).fetchone()
+                    )
                     for pid in best
                 ]
             if terms:
@@ -301,7 +377,7 @@ class Library:
                     (*args, expression),
                 ).fetchall()
                 if matches:
-                    return list(map(dict, matches))
+                    return list(map(reference, matches))
             # A request like "start the lesson" can have no vocabulary in common with a paper.
             rows = db.execute(
                 "SELECT * FROM (SELECT r.*, row_number() OVER "
@@ -311,10 +387,7 @@ class Library:
                 + ") r) ORDER BY n,source LIMIT 6",
                 args,
             )
-            return [
-                {key: r[key] for key in ("source", "title", "kind", "page", "excerpt")}
-                for r in rows
-            ]
+            return [reference({k: r[k] for k in r.keys() if k != "n"}) for r in rows]
 
     def record(self, book, question, answer, mode, refs):
         with self.db() as db:
