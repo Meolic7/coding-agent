@@ -50,3 +50,29 @@ def test_qasper_ranking_respects_boundaries_cutoff_and_alternative_references(be
     summary = bench.summary([{"r": partial}, {"r": late}], "r")
     assert (summary["hit1"], summary["hit6"], summary["hit20"]) == (1, 1, 2)
     assert (summary["mrr6"], summary["mean_coverage6"], summary["complete6"]) == (0.5, 0.25, 0)
+
+
+def test_rerank_promotion_counts_churn_and_keeps_candidate_identity(bench):
+    import qasper_promotions as experiment
+
+    reverse = list(range(9, -1, -1))
+    policies = experiment.strategies(reverse, reverse)
+    assert policies["keep2_rrf"][:2] == [0, 1]
+    assert all(sorted(order) == list(range(10)) for order in policies.values())
+    with pytest.raises(ValueError, match="candidate pool"):
+        experiment.strategies(reverse, reverse[:-1] + [9])
+
+    def result(first, delivered):
+        return dict(
+            first=first, delivered_first=delivered, delivered_coverage=int(delivered is not None)
+        )
+
+    rows = [
+        {"results": {"hybrid": result(8, 3), "trial": result(1, 1)}},
+        {"results": {"hybrid": result(2, 2), "trial": result(9, None)}},
+        {"results": {"hybrid": result(None, None), "trial": result(None, 2)}},
+    ]
+    metrics = experiment.score(rows, "trial")
+    assert metrics["eligible"] == 1
+    assert metrics["raw"] == {"hit": 1, "gained": 1, "lost": 1}
+    assert metrics["delivered"] == {"hit": 2, "gained": 1, "lost": 1}

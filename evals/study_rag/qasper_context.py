@@ -9,6 +9,19 @@ import qasper
 import run
 
 
+def page_offsets(lib, src):
+    with lib.db() as db:
+        pages = dict(
+            db.execute("SELECT number,text FROM pages WHERE source=? ORDER BY number", (src,))
+        )
+    bases = {}
+    offset = 0
+    for number, page in pages.items():
+        bases[number] = offset
+        offset += len(page)
+    return pages, bases
+
+
 def spans(refs, pages, bases):
     result = []
     for ref in refs:
@@ -33,17 +46,7 @@ def evaluate(archive):
             lib = run.desktop.Library(Path(tmp) / "paper.db", retrieval="hybrid")
             book = lib.create("QASPER")
             src = lib.add(book, paper["title"], "txt", text.encode())
-            with lib.db() as db:
-                pages = dict(
-                    db.execute(
-                        "SELECT number,text FROM pages WHERE source=? ORDER BY number", (src,)
-                    )
-                )
-            bases = {}
-            offset = 0
-            for number, page in pages.items():
-                bases[number] = offset
-                offset += len(page)
+            pages, bases = page_offsets(lib, src)
             for qa in paper["qas"]:
                 gold, _ = qasper.evidence(text, qa)
                 if not gold:

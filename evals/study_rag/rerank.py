@@ -29,18 +29,20 @@ BATCH = 4
 
 
 class Reranker:
-    def __init__(self):
-        for name, expected in FILES.items():
-            with (MODEL_DIR / Path(name).name).open("rb") as stream:
+    def __init__(self, model_dir=MODEL_DIR, files=FILES, pad_token="<pad>"):
+        for name, expected in files.items():
+            with (model_dir / Path(name).name).open("rb") as stream:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
                     raise ValueError(f"Wrong reranker file: {name}")
-        self.tokenizer = Tokenizer.from_file(str(MODEL_DIR / "tokenizer.json"))
+        self.tokenizer = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
         self.tokenizer.enable_truncation(max_length=512, strategy="only_second")
-        self.tokenizer.enable_padding(pad_id=self.tokenizer.token_to_id("<pad>"), pad_token="<pad>")
+        self.tokenizer.enable_padding(
+            pad_id=self.tokenizer.token_to_id(pad_token), pad_token=pad_token
+        )
         options = ort.SessionOptions()
         options.intra_op_num_threads = 4
         self.session = ort.InferenceSession(
-            str(MODEL_DIR / WEIGHTS), options, providers=["CPUExecutionProvider"]
+            str(model_dir / WEIGHTS), options, providers=["CPUExecutionProvider"]
         )
         self.inputs = [node.name for node in self.session.get_inputs()]
 
