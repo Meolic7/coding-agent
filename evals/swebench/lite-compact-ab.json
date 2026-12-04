@@ -1,0 +1,910 @@
+{
+  "revision": "03c65cd061c6d886ea8598e2382458948616b96d",
+  "timing": {
+    "first_provider_receipt_utc": "2026-12-04T18:40:47.506070+00:00",
+    "last_provider_receipt_utc": "2026-12-04T19:09:30.730340+00:00"
+  },
+  "preparation_recoveries": [
+    {
+      "instance_id": "pylint-dev__pylint-7114",
+      "arm": "A",
+      "reason": "initial host snapshot timed out; 0 model requests",
+      "initial_run_id": "run_6a08a6e64eea4211913030b34460610f"
+    },
+    {
+      "instance_id": "pylint-dev__pylint-7114",
+      "arm": "B",
+      "reason": "initial host snapshot timed out; 0 model requests",
+      "initial_run_id": "run_b117313db24842d3a663d74333005127"
+    }
+  ],
+  "config_sha256": {
+    "A": "6d5781a448f6816bdaf983898fff32618a68728841b3f52a444f1f84f3ecf3a4",
+    "B": "e62482eefb9a7f28db2bd2c95f160765065878961223793306a7f774ca1ed835"
+  },
+  "official_solver": "deepseek-flash",
+  "official_grader": "SWE-bench 5.0.2",
+  "price_cny_per_million": {
+    "cached": 0.02,
+    "uncached": 1,
+    "output": 4
+  },
+  "per_run_cap": 1000000,
+  "summary": {
+    "A": {
+      "resolved": 4,
+      "requests": 356,
+      "tools": 432,
+      "missing": 0,
+      "cache_hit": 7107072,
+      "cache_miss": 273088,
+      "output": 66000,
+      "total": 7446160,
+      "raw_result_bytes": 821709,
+      "model_result_bytes": 821709,
+      "cost_cny": "0.67922944",
+      "changed": 9,
+      "median_first_turn": 11,
+      "shortened": {}
+    },
+    "B": {
+      "resolved": 5,
+      "requests": 377,
+      "tools": 438,
+      "missing": 0,
+      "cache_hit": 7048448,
+      "cache_miss": 243575,
+      "output": 73870,
+      "total": 7365893,
+      "raw_result_bytes": 746272,
+      "model_result_bytes": 715355,
+      "cost_cny": "0.68002396",
+      "changed": 9,
+      "median_first_turn": 10,
+      "shortened": {
+        "read_file": 8,
+        "run_command": 13,
+        "list_files": 3
+      }
+    }
+  },
+  "paired": {
+    "both_changed": 8,
+    "B_earlier": 6,
+    "tie": 0,
+    "B_later": 2,
+    "median_B_minus_A_turn": -3.0
+  },
+  "cases": [
+    {
+      "instance_id": "pytest-dev__pytest-5692",
+      "base_commit": "29e336bd9bf87eaef8e2683196ee1975f1ad4088",
+      "source_manifest": "6299e7d9ce65f0f8de3b45780235f86edebec9dbaad56e2ab87f2285f55e6e1d",
+      "solver_image": "sha256:9dfc71290583da5d87890dadb75830be18ec372da23143a478aea0fe3fb2b16c",
+      "grader_image": "sha256:0ca6254432397205ac9cdcaf100d7dbcb4cba7e38027aa1e85217fb652b61263",
+      "task_sha256": "7a45c620bf837375f15d1b1db6c3ba74c9691af1effa7b8a7e419dc8e2cb3f93",
+      "A": {
+        "run_id": "run_042b614973a445619f38ad2f326d82d5",
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "COMPLETED",
+        "requests": 28,
+        "tools": 41,
+        "missing": 0,
+        "cache_hit": 425600,
+        "cache_miss": 18680,
+        "output": 6864,
+        "total": 451144,
+        "cost_cny": "0.05464800",
+        "first_change": {
+          "turn": 9,
+          "model_turn_id": "turn_5579dcb4d3d94a45a72d90efa90fd4cc",
+          "tool": "edit_file",
+          "tool_call_id": "call_61899ac8fd6d4a319cc5be1ee134201b",
+          "status": "succeeded",
+          "paths": [
+            "src/_pytest/junitxml.py"
+          ]
+        },
+        "shortened": {},
+        "raw_result_bytes": 53632,
+        "model_result_bytes": 53632,
+        "patch_sha256": "e8e523dd8f4e0dee97755298b5023d0c21fb6a0290f1e7f72f7b88e43838faa6",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 68,
+            "failure": 0
+          }
+        }
+      },
+      "B": {
+        "run_id": "run_bb4473afd3824f0f84c42c96c35214e1",
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "COMPLETED",
+        "requests": 39,
+        "tools": 50,
+        "missing": 0,
+        "cache_hit": 700672,
+        "cache_miss": 30201,
+        "output": 8236,
+        "total": 739109,
+        "cost_cny": "0.07715844",
+        "first_change": {
+          "turn": 12,
+          "model_turn_id": "turn_32bd07ca5b1c4214a916c0e744d82171",
+          "tool": "edit_file",
+          "tool_call_id": "call_c892c0b56dcd42e6acd7f6e243f0c7b8",
+          "status": "succeeded",
+          "paths": [
+            "src/_pytest/junitxml.py"
+          ]
+        },
+        "shortened": {
+          "read_file": 1,
+          "run_command": 1
+        },
+        "raw_result_bytes": 87261,
+        "model_result_bytes": 87255,
+        "patch_sha256": "25a6fe4467912a23d1da93e6860dea79d628d9cce0026955ffa6c32e6fa4407c",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 68,
+            "failure": 0
+          }
+        }
+      }
+    },
+    {
+      "instance_id": "sphinx-doc__sphinx-7975",
+      "base_commit": "4ec6cbe341fd84468c448e20082c778043bbea4b",
+      "source_manifest": "b1f3cba3367fcfa6052a65b944488bfcbc424fabb1cd635274ddea9ae8579a83",
+      "solver_image": "sha256:05a5ed8c345175c621ca77d134434dde4163c0774c884bb2e63e9cd6fc57d5fa",
+      "grader_image": "sha256:d3f2fdaf40efeb5baedc99c9cfabe6635d6e7c3eef3a5135d565b60c9973226e",
+      "task_sha256": "5bd421c16558ff88448142ac29221131ef628b5c528dfcbc93edfd33de40c128",
+      "A": {
+        "run_id": "run_e6d0cb3e88e6447bab9019c8b2698d44",
+        "result": "resolved",
+        "resolved": true,
+        "stop": "COMPLETED",
+        "requests": 35,
+        "tools": 36,
+        "missing": 0,
+        "cache_hit": 783616,
+        "cache_miss": 32282,
+        "output": 5277,
+        "total": 821175,
+        "cost_cny": "0.06906232",
+        "first_change": {
+          "turn": 11,
+          "model_turn_id": "turn_a2f47048d0734b75a19c0ffd1020b3c8",
+          "tool": "edit_file",
+          "tool_call_id": "call_c16af4a2313f43b2846f33a58afc1313",
+          "status": "succeeded",
+          "paths": [
+            "tests/test_environment_indexentries.py"
+          ]
+        },
+        "shortened": {},
+        "raw_result_bytes": 95565,
+        "model_result_bytes": 95565,
+        "patch_sha256": "e14a410892e6570230b52a0864a99eddecf2b2ef895b0f2471a8367c10374ee9",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 7,
+            "failure": 0
+          }
+        }
+      },
+      "B": {
+        "run_id": "run_dd75699e4741493897e336c6d245eaf7",
+        "result": "resolved",
+        "resolved": true,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "requests": 37,
+        "tools": 42,
+        "missing": 0,
+        "cache_hit": 836224,
+        "cache_miss": 27749,
+        "output": 11662,
+        "total": 875635,
+        "cost_cny": "0.09112148",
+        "first_change": {
+          "turn": 8,
+          "model_turn_id": "turn_76f4f6f8c49a4c31813fbfa9fe76ad77",
+          "tool": "edit_file",
+          "tool_call_id": "call_ac78f1ea732341a4a1c2b60ded2304ea",
+          "status": "succeeded",
+          "paths": [
+            "tests/test_environment_indexentries.py"
+          ]
+        },
+        "shortened": {
+          "read_file": 2
+        },
+        "raw_result_bytes": 86594,
+        "model_result_bytes": 81158,
+        "patch_sha256": "0f5c394bc4c39006b90f44d2d5899900ce64ee1a8ca30a0f09176e3e73a581df",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 7,
+            "failure": 0
+          }
+        }
+      }
+    },
+    {
+      "instance_id": "pylint-dev__pylint-7114",
+      "base_commit": "397c1703e8ae6349d33f7b99f45b2ccaf581e666",
+      "source_manifest": "c422d0d4c8015846b4cfbadf3f0b25c48de813f0d722a6c68b46dcf580cb2fe5",
+      "solver_image": "sha256:2cb8b9f8ba5983894312858395eb006fde654ba5c8c88409c4950a688c4ae22e",
+      "grader_image": "sha256:9e0d078795b26e0d3be290ea23bce0cee1aff9ebd308a3de2224cbcccac4bbe8",
+      "task_sha256": "8ff1a730b13614a34583c4f57120578696a3d9ec64066b95a9782a6e595ff752",
+      "A": {
+        "run_id": "run_a8fd9fc9e74b4b1b97de8639625a1034",
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "MODEL_TURN_BUDGET",
+        "requests": 45,
+        "tools": 55,
+        "missing": 0,
+        "cache_hit": 836096,
+        "cache_miss": 25979,
+        "output": 5693,
+        "total": 867768,
+        "cost_cny": "0.06547292",
+        "first_change": {
+          "turn": 44,
+          "model_turn_id": "turn_d705e49ccd0641b9beda2054d2d3a06c",
+          "tool": "edit_file",
+          "tool_call_id": "call_f3475817d7914fe69465a42ea92d6966",
+          "status": "succeeded",
+          "paths": [
+            "pylint/lint/expand_modules.py"
+          ]
+        },
+        "shortened": {},
+        "raw_result_bytes": 74704,
+        "model_result_bytes": 74704,
+        "patch_sha256": "f221d7498706f62bf6541be6933dac69687b7297b9944c09d8326a6bc248ae34",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 56,
+            "failure": 0
+          }
+        }
+      },
+      "B": {
+        "run_id": "run_13d229e0fb69460f98330c05cf7abdb7",
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "MODEL_TURN_BUDGET",
+        "requests": 45,
+        "tools": 52,
+        "missing": 0,
+        "cache_hit": 811136,
+        "cache_miss": 23173,
+        "output": 6702,
+        "total": 841011,
+        "cost_cny": "0.06620372",
+        "first_change": {
+          "turn": 24,
+          "model_turn_id": "turn_36cf0c59dec94a0c8afccb824eebb2fc",
+          "tool": "edit_file",
+          "tool_call_id": "call_440951bdc2f540eabab5fb12191ac0ef",
+          "status": "succeeded",
+          "paths": [
+            "pylint/lint/expand_modules.py"
+          ]
+        },
+        "shortened": {
+          "run_command": 3,
+          "read_file": 1
+        },
+        "raw_result_bytes": 69232,
+        "model_result_bytes": 66105,
+        "patch_sha256": "1d5c433cf71f95fcd09e9844baf04fcbe3e5b8ce387d398ee65466a65603a80b",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 56,
+            "failure": 0
+          }
+        }
+      }
+    },
+    {
+      "instance_id": "sympy__sympy-15678",
+      "base_commit": "31c68eef3ffef39e2e792b0ec92cd92b7010eb2a",
+      "source_manifest": "d7d708fc717cab4df9f895011d36119b32d423f2dde56262d7e133c177c69595",
+      "solver_image": "sha256:13a674dbf1fde24f7f7b3f1045cabf8386b5f3e5a5c965015c659cb6df13ee55",
+      "grader_image": "sha256:21b08cae68906949287847364976ffb90659dc9bc6cc2707ad1290d34cd9622a",
+      "task_sha256": "a597c322aee48b853dfe96d259cf46b00c7bfc11369b293940c0bb37a436c2e9",
+      "A": {
+        "run_id": "run_d0f30664fd25483d891a0130a51cf589",
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "requests": 44,
+        "tools": 49,
+        "missing": 0,
+        "cache_hit": 856064,
+        "cache_miss": 25829,
+        "output": 13513,
+        "total": 895406,
+        "cost_cny": "0.09700228",
+        "first_change": {
+          "turn": 6,
+          "model_turn_id": "turn_39acdf2bce914ac89ebc9c0d29c7fa73",
+          "tool": "edit_file",
+          "tool_call_id": "call_f6e5a2c027824f20961d3408712c9e35",
+          "status": "succeeded",
+          "paths": [
+            "sympy/geometry/util.py"
+          ]
+        },
+        "shortened": {},
+        "raw_result_bytes": 68802,
+        "model_result_bytes": 68802,
+        "patch_sha256": "497b200f5620fa9609e0c894b1d3fe231f5d9476c5a595e2438fdd0f0365a696",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 3,
+            "failure": 0
+          }
+        }
+      },
+      "B": {
+        "run_id": "run_a63fe95bc6f5415397b6d09e5960c587",
+        "result": "resolved",
+        "resolved": true,
+        "stop": "COMPLETED",
+        "requests": 45,
+        "tools": 50,
+        "missing": 0,
+        "cache_hit": 811008,
+        "cache_miss": 20240,
+        "output": 12580,
+        "total": 843828,
+        "cost_cny": "0.08678016",
+        "first_change": {
+          "turn": 7,
+          "model_turn_id": "turn_7aaeab82b6744ff7918283ddf4896593",
+          "tool": "edit_file",
+          "tool_call_id": "call_ea2443bb2355470ab31b4f20c10388ab",
+          "status": "succeeded",
+          "paths": [
+            "sympy/geometry/util.py"
+          ]
+        },
+        "shortened": {
+          "run_command": 1
+        },
+        "raw_result_bytes": 50294,
+        "model_result_bytes": 49078,
+        "patch_sha256": "b4a1f4662052b833691ae888cca38d0ac3e546592f767604e570b12de03d1002",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 3,
+            "failure": 0
+          }
+        }
+      }
+    },
+    {
+      "instance_id": "pytest-dev__pytest-9359",
+      "base_commit": "e2ee3144ed6e241dea8d96215fcdca18b3892551",
+      "source_manifest": "528e8a9c956ec6760d009761bc019707d497c927e0733ef924dd3804ad886e07",
+      "solver_image": "sha256:c6f9f8099fcc4aa4211698b097466c09314ec2c31acc545c9b8977fdb17e0223",
+      "grader_image": "sha256:05b6b341a6dd4a1ac65c2e2e2bf01f908cd0f6e1865c4a57e3f473be5bf5ba5c",
+      "task_sha256": "5d7a19ecffb5e8d76c792df0c959195928de6d5fae485434a5164fb5a46bdf30",
+      "A": {
+        "run_id": "run_54ebcc1bac9e48e0a277b2e8a25bd184",
+        "result": "resolved",
+        "resolved": true,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "requests": 37,
+        "tools": 41,
+        "missing": 0,
+        "cache_hit": 808064,
+        "cache_miss": 35065,
+        "output": 6862,
+        "total": 849991,
+        "cost_cny": "0.07867428",
+        "first_change": {
+          "turn": 11,
+          "model_turn_id": "turn_40f0d801605444b98068863b791f0e65",
+          "tool": "edit_file",
+          "tool_call_id": "call_780b39eb21fc4833a949b563f60e1817",
+          "status": "succeeded",
+          "paths": [
+            "src/_pytest/_code/source.py"
+          ]
+        },
+        "shortened": {},
+        "raw_result_bytes": 107172,
+        "model_result_bytes": 107172,
+        "patch_sha256": "b82b0f77f962d4f44e77c2f1d54531441a245e800540f4b510b47624a4b1e160",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 54,
+            "failure": 0
+          }
+        }
+      },
+      "B": {
+        "run_id": "run_95e79cc3d4f64b7f97e96ae564e82589",
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "COMPLETED",
+        "requests": 36,
+        "tools": 38,
+        "missing": 0,
+        "cache_hit": 553984,
+        "cache_miss": 21409,
+        "output": 7267,
+        "total": 582660,
+        "cost_cny": "0.06155668",
+        "first_change": {
+          "turn": 7,
+          "model_turn_id": "turn_f016c6024b46427aa023c708a2c47cdb",
+          "tool": "edit_file",
+          "tool_call_id": "call_cacc42ae7e894d269c3c1f331aa63492",
+          "status": "succeeded",
+          "paths": [
+            "src/_pytest/_code/source.py"
+          ]
+        },
+        "shortened": {
+          "list_files": 1
+        },
+        "raw_result_bytes": 64795,
+        "model_result_bytes": 59377,
+        "patch_sha256": "7ad086a84c7cf80619415651ddd363ec8de969e49654a77b8ad42aa88fb8a643",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 54,
+            "failure": 0
+          }
+        }
+      }
+    },
+    {
+      "instance_id": "sphinx-doc__sphinx-8801",
+      "base_commit": "7ca279e33aebb60168d35e6be4ed059f4a68f2c1",
+      "source_manifest": "8c2d4965bd796d6103a89f051969be8ba7afc04b22ec2115dfac2420482ff723",
+      "solver_image": "sha256:05a5ed8c345175c621ca77d134434dde4163c0774c884bb2e63e9cd6fc57d5fa",
+      "grader_image": "sha256:6de7e9930aaae44f1ccccfbee7344a888075bcf185c95833a3fc563962d1daba",
+      "task_sha256": "d48955468e68f30146fbbd269f7f232ce4747acb6aaf009a710e41257aeafedf",
+      "A": {
+        "run_id": "run_508f69c165ee44e3a1eaebf2e77e894d",
+        "result": "resolved",
+        "resolved": true,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "requests": 38,
+        "tools": 49,
+        "missing": 0,
+        "cache_hit": 816128,
+        "cache_miss": 34847,
+        "output": 6434,
+        "total": 857409,
+        "cost_cny": "0.07690556",
+        "first_change": {
+          "turn": 14,
+          "model_turn_id": "turn_9a588fcf51e44b899e7c095097ea9d23",
+          "tool": "edit_file",
+          "tool_call_id": "call_90f5907d5a414c48a8e97d7c2ef9873e",
+          "status": "succeeded",
+          "paths": [
+            "tests/test_ext_autodoc.py"
+          ]
+        },
+        "shortened": {},
+        "raw_result_bytes": 114809,
+        "model_result_bytes": 114809,
+        "patch_sha256": "9bfc67467df21f795dcb32027c88b127199839b51dd06b8e1afa8f04f626c387",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 8,
+            "failure": 0
+          }
+        }
+      },
+      "B": {
+        "run_id": "run_f6f85a759e5d4b6ab6a7d01be2eef034",
+        "result": "resolved",
+        "resolved": true,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "requests": 38,
+        "tools": 50,
+        "missing": 0,
+        "cache_hit": 835840,
+        "cache_miss": 32410,
+        "output": 6291,
+        "total": 874541,
+        "cost_cny": "0.07429080",
+        "first_change": {
+          "turn": 11,
+          "model_turn_id": "turn_5a7360ad72634470b2c59656872bf487",
+          "tool": "edit_file",
+          "tool_call_id": "call_0feebbb6a9d242b48f2fd38dea29d77d",
+          "status": "succeeded",
+          "paths": [
+            "tests/roots/test-ext-autodoc/target/inheritance.py"
+          ]
+        },
+        "shortened": {
+          "list_files": 1,
+          "read_file": 2,
+          "run_command": 3
+        },
+        "raw_result_bytes": 108906,
+        "model_result_bytes": 106237,
+        "patch_sha256": "c9b95a6ea5b930f13c11595c3e758ae13f4f89026596ad368087222428b6a662",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 8,
+            "failure": 0
+          }
+        }
+      }
+    },
+    {
+      "instance_id": "pylint-dev__pylint-7080",
+      "base_commit": "3c5eca2ded3dd2b59ebaf23eb289453b5d2930f0",
+      "source_manifest": "8c2b16a2921c1d16b1f20e21669895f47d99222deb1869ba7a16a5648863649b",
+      "solver_image": "sha256:fd27f3d85127cbd4860170d7c760c19333783c0defd1d045566ce9f03fec7670",
+      "grader_image": "sha256:d81b3855816c07747fbfd694352ce24fb8152cec70d136b292de55ff6afe2db6",
+      "task_sha256": "79a89e4b09471c8a2f348dc3ce185a82aa95a7180af0dd55acc7e7efed5113a0",
+      "A": {
+        "run_id": "run_54fc8535484e490d95f904103aabc91b",
+        "result": "empty",
+        "resolved": false,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "requests": 34,
+        "tools": 45,
+        "missing": 0,
+        "cache_hit": 856832,
+        "cache_miss": 25261,
+        "output": 3818,
+        "total": 885911,
+        "cost_cny": "0.05766964",
+        "first_change": null,
+        "shortened": {},
+        "raw_result_bytes": 81385,
+        "model_result_bytes": 81385,
+        "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tests": null
+      },
+      "B": {
+        "run_id": "run_8f40a6ea81764927ab86024b350f0a07",
+        "result": "resolved",
+        "resolved": true,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "requests": 32,
+        "tools": 41,
+        "missing": 0,
+        "cache_hit": 819328,
+        "cache_miss": 26769,
+        "output": 6693,
+        "total": 852790,
+        "cost_cny": "0.06992756",
+        "first_change": {
+          "turn": 10,
+          "model_turn_id": "turn_1d2c35eb8e744e6195004aebd71db4cb",
+          "tool": "edit_file",
+          "tool_call_id": "call_386390bad7914ec4a267d7861533db2c",
+          "status": "succeeded",
+          "paths": [
+            "pylint/lint/pylinter.py"
+          ]
+        },
+        "shortened": {
+          "list_files": 1,
+          "read_file": 1
+        },
+        "raw_result_bytes": 96198,
+        "model_result_bytes": 86128,
+        "patch_sha256": "5448503908265a85d3e758407a2ea6bd118688ababc11178955e3ce151d7e832",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 120,
+            "failure": 0
+          }
+        }
+      }
+    },
+    {
+      "instance_id": "sympy__sympy-13915",
+      "base_commit": "5c1644ff85e15752f9f8721bc142bfbf975e7805",
+      "source_manifest": "a9ebf00ac43564c7a506988689e4984a694f0a1abf9b6e145e4408ea382daef0",
+      "solver_image": "sha256:13a674dbf1fde24f7f7b3f1045cabf8386b5f3e5a5c965015c659cb6df13ee55",
+      "grader_image": "sha256:65d097e05929e82201d40b8818c98f4283718ca9a06fe9d1843487b0ce252e53",
+      "task_sha256": "c433fd8c873ebf5d8b3d12a0f32b60bbfa365f0a57e928c2571b7721723b185b",
+      "A": {
+        "run_id": "run_7940b6a3a0a24edd99f75ec0f335ad75",
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "requests": 44,
+        "tools": 45,
+        "missing": 0,
+        "cache_hit": 775808,
+        "cache_miss": 32010,
+        "output": 5764,
+        "total": 813582,
+        "cost_cny": "0.07058216",
+        "first_change": {
+          "turn": 42,
+          "model_turn_id": "turn_e26f80648522422bb639ad7781fda3a2",
+          "tool": "edit_file",
+          "tool_call_id": "call_19d0ba12bbb74c34ab78427a6801da9b",
+          "status": "succeeded",
+          "paths": [
+            "sympy/core/mul.py"
+          ]
+        },
+        "shortened": {},
+        "raw_result_bytes": 98717,
+        "model_result_bytes": 98717,
+        "patch_sha256": "8e14892528698a4db1d62cf882cf95cf7c27794ccaa8d7cea7c096b76aa4109e",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 61,
+            "failure": 1
+          }
+        }
+      },
+      "B": {
+        "run_id": "run_b77a5bc9e6c24a0084eb23f1b47ccce8",
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "MODEL_TURN_BUDGET",
+        "requests": 45,
+        "tools": 50,
+        "missing": 0,
+        "cache_hit": 859648,
+        "cache_miss": 29442,
+        "output": 6695,
+        "total": 895785,
+        "cost_cny": "0.07341496",
+        "first_change": {
+          "turn": 21,
+          "model_turn_id": "turn_ebf3fd023ae44784b85f18af76c9e8a4",
+          "tool": "edit_file",
+          "tool_call_id": "call_eb0cb94016df42fdbe97aea78e9ec14d",
+          "status": "succeeded",
+          "paths": [
+            "sympy/core/mul.py"
+          ]
+        },
+        "shortened": {
+          "run_command": 2
+        },
+        "raw_result_bytes": 88649,
+        "model_result_bytes": 87734,
+        "patch_sha256": "856c2f42a1202d7ad8545c5b06cf8c0fbfecc00d4d2083644407cefd69cac16f",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 62,
+            "failure": 0
+          }
+        }
+      }
+    },
+    {
+      "instance_id": "sphinx-doc__sphinx-8713",
+      "base_commit": "3ed7590ed411bd93b26098faab4f23619cdb2267",
+      "source_manifest": "4f9e63008982357b75c4d20319f8d13b3b8711ee19db3c994b62819b8202057e",
+      "solver_image": "sha256:05a5ed8c345175c621ca77d134434dde4163c0774c884bb2e63e9cd6fc57d5fa",
+      "grader_image": "sha256:b303df10b29dfb38a39a00251ed7f2a764993ba3cba78cb66adff4e0ec35b70f",
+      "task_sha256": "8f14a2c0e3f87d87412a962564f603fa82e35c7b7b384c39c8f255a3c550ec55",
+      "A": {
+        "run_id": "run_66fcf45aee5f435eb27108f5b04542fc",
+        "result": "resolved",
+        "resolved": true,
+        "stop": "COMPLETED",
+        "requests": 16,
+        "tools": 23,
+        "missing": 0,
+        "cache_hit": 135040,
+        "cache_miss": 10825,
+        "output": 2983,
+        "total": 148848,
+        "cost_cny": "0.02545780",
+        "first_change": {
+          "turn": 6,
+          "model_turn_id": "turn_36f26fb25afc49758fe40c1fd01c9fa7",
+          "tool": "edit_file",
+          "tool_call_id": "call_39d1b84ca8cf4abbbd9b0039ac71be1b",
+          "status": "succeeded",
+          "paths": [
+            "sphinx/ext/napoleon/docstring.py"
+          ]
+        },
+        "shortened": {},
+        "raw_result_bytes": 30905,
+        "model_result_bytes": 30905,
+        "patch_sha256": "dd2e70d4c927db186efcc4be34007217348ff1682fcb0296728453a496744aff",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 45,
+            "failure": 0
+          }
+        }
+      },
+      "B": {
+        "run_id": "run_bcab04225c2b4a08ba160b004a222f0a",
+        "result": "resolved",
+        "resolved": true,
+        "stop": "COMPLETED",
+        "requests": 15,
+        "tools": 17,
+        "missing": 0,
+        "cache_hit": 132608,
+        "cache_miss": 10371,
+        "output": 2566,
+        "total": 145545,
+        "cost_cny": "0.02328716",
+        "first_change": {
+          "turn": 3,
+          "model_turn_id": "turn_0875b97b89424f3493c500a10fd73a93",
+          "tool": "edit_file",
+          "tool_call_id": "call_599f0d7adc7542eaa265595c958c384c",
+          "status": "succeeded",
+          "paths": [
+            "sphinx/ext/napoleon/docstring.py"
+          ]
+        },
+        "shortened": {
+          "run_command": 1
+        },
+        "raw_result_bytes": 31529,
+        "model_result_bytes": 31302,
+        "patch_sha256": "f60fb41424db968ed11a01039abefabd98cfbc5a12c0584210f5392cb315108e",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 45,
+            "failure": 0
+          }
+        }
+      }
+    },
+    {
+      "instance_id": "sympy__sympy-24909",
+      "base_commit": "d3b4158dea271485e3daa11bf82e69b8dab348ce",
+      "source_manifest": "01915d9cd1c64c2235ae41ec1e10f28c4ccb1b5f3edba968341a61001ea81e8e",
+      "solver_image": "sha256:13a674dbf1fde24f7f7b3f1045cabf8386b5f3e5a5c965015c659cb6df13ee55",
+      "grader_image": "sha256:8c5ded303b1bebea97939deb929d0010522726478c73a0d56b0cc03aa977bc04",
+      "task_sha256": "fa150df7e3a640154fdd1c71d6ae7201eba3851a8547e865c68df221d0c1fa5b",
+      "A": {
+        "run_id": "run_e293a0d9a3c44d6fa8eba079d5566d2b",
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "requests": 35,
+        "tools": 48,
+        "missing": 0,
+        "cache_hit": 813824,
+        "cache_miss": 32310,
+        "output": 8792,
+        "total": 854926,
+        "cost_cny": "0.08375448",
+        "first_change": {
+          "turn": 24,
+          "model_turn_id": "turn_73ad331838204e44b6e298c9ce280313",
+          "tool": "edit_file",
+          "tool_call_id": "call_f24ddde8417f4616b74b401695940b0b",
+          "status": "succeeded",
+          "paths": [
+            "sympy/physics/units/dimensions.py"
+          ]
+        },
+        "shortened": {},
+        "raw_result_bytes": 96018,
+        "model_result_bytes": 96018,
+        "patch_sha256": "1b6ba5635f717dc13f75dcc0d143536b950c174aef649cb8a88007f9c7133eb2",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 2,
+            "failure": 0
+          }
+        }
+      },
+      "B": {
+        "run_id": "run_1f87e23a60dc457fb56694de1227e613",
+        "result": "empty",
+        "resolved": false,
+        "stop": "MODEL_TURN_BUDGET",
+        "requests": 45,
+        "tools": 48,
+        "missing": 0,
+        "cache_hit": 688000,
+        "cache_miss": 21811,
+        "output": 5178,
+        "total": 714989,
+        "cost_cny": "0.05628300",
+        "first_change": null,
+        "shortened": {
+          "read_file": 1,
+          "run_command": 2
+        },
+        "raw_result_bytes": 62814,
+        "model_result_bytes": 60981,
+        "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tests": null
+      }
+    }
+  ]
+}
