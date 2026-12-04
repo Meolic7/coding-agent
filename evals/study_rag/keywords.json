@@ -1,0 +1,31 @@
+{
+  "model": "deepseek-flash",
+  "queries": {
+    "原版 BERT 的子词词表有多大？": "30522",
+    "BERT 的句对预训练中，后半段随机抽取的样本占多少？": "50",
+    "BERT 在清洗百科文章时排除了哪些非正文内容？": "",
+    "原版 BERT 在预训练结束前大致把全套语料学了几遍？": "40",
+    "原版 BERT 在谷歌加速器上完成一轮完整预训练要多久？": "BERT pretraining TPU time full",
+    "RoBERTa 训练所用的英文新闻是在什么时间范围内抓取的？": "RoBERTa Common Crawl English news 2016",
+    "用于 RoBERTa 开放网页语料的链接，至少要得到多少赞？": "Reddit upvote threshold RoBERTa web corpus",
+    "RoBERTa 再次读到同一条样本时，什么时候重新决定遮住哪些词？": "RoBERTa epoch",
+    "RoBERTa 按字节编码时使用的词表包含多少个子词单元？": "RoBERTa",
+    "RoBERTa 论文描述的静态遮盖方案里，同一条样本以完全相同的遮盖方式出现了几次？": "10 10 mask",
+    "标准 ALBERT 中相邻网络层会复用哪些权重？": "",
+    "ALBERT 的遮盖任务一次最多可以连续盖住几个完整的词？": "ALBERT MLM n-gram masking n-gram n",
+    "ALBERT 论文给自适应优化器设置的学习率是多少？": "ALBERT",
+    "ALBERT 随模型规模调整算力，训练时最少和最多各用了多少个加速单元？": "64 TPU 2048 TPU",
+    "ALBERT 团队观察到什么现象，才决定在最大模型上去掉随机失活？": "ALBERT dropout",
+    "DistilBERT 的手机问答演示里，去掉分词耗时后比原模型快了多少？": "",
+    "DistilBERT 用大模型的哪些层来给小模型设置初始权重？": "DistilBERT BERT-base",
+    "DistilBERT 训练完用来预测时，控制输出概率平滑程度的温度参数设为几？": "distilbert temperature scaling prediction",
+    "除了减少层数，DistilBERT 从原版编码器里删掉了哪两个组件？": "token-type embeddings pooler",
+    "DistilBERT 的余弦损失希望师生模型的内部表示在哪个方面保持一致？": "DistilBERT"
+  },
+  "errors": {
+    "BERT 先用短输入再用长输入，两阶段各占多少训练步数？": "模型回复不完整，请缩小问题范围后重试。",
+    "RoBERTa 的文档内拼接方案能把一篇的结尾和另一篇的开头放进同一个输入吗？": "模型回复不完整，请缩小问题范围后重试。",
+    "ALBERT 怎样把原本相邻的两个文本片段变成顺序预测的负例？": "模型回复不完整，请缩小问题范围后重试。",
+    "DistilBERT 的预训练用了什么显卡配置，总共大约花了多久？": "模型回复不完整，请缩小问题范围后重试。"
+  }
+}

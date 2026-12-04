@@ -1,0 +1,440 @@
+[
+  {
+    "id": "bert-vocab",
+    "paper": "bert",
+    "answer": "30,000 entries",
+    "questions": {
+      "original": "What is the size of BERT's WordPiece vocabulary?",
+      "paraphrase": "How many different subword entries can the original BERT encoder represent?",
+      "zh": "原版 BERT 的子词词表有多大？"
+    },
+    "evidence": [
+      {
+        "page": 4,
+        "start": 494,
+        "end": 564,
+        "sha256": "1af069bc6bf498d8b5c8655b27638f7519a7f7641f5dc3b091e0bdbe59711a4d"
+      }
+    ]
+  },
+  {
+    "id": "bert-nsp",
+    "paper": "bert",
+    "answer": "Half of pairs use a random second segment.",
+    "questions": {
+      "original": "In BERT next sentence prediction, how often is B a random sentence?",
+      "paraphrase": "For BERT's sentence-pair pretext task, what fraction of examples get an unrelated continuation?",
+      "zh": "BERT 的句对预训练中，后半段随机抽取的样本占多少？"
+    },
+    "evidence": [
+      {
+        "page": 4,
+        "start": 4310,
+        "end": 4472,
+        "sha256": "4e6165434bb2269e9001601fefdeda21b79d10bb2305e91873ec0524b2781dcd"
+      },
+      {
+        "page": 13,
+        "start": 1654,
+        "end": 1758,
+        "sha256": "94ad7330e6466809880acdfc38fcbe22980326dc430665999dab6243b09786ab"
+      }
+    ]
+  },
+  {
+    "id": "bert-wiki",
+    "paper": "bert",
+    "answer": "Lists, tables and headers are discarded.",
+    "questions": {
+      "original": "Which Wikipedia elements does BERT ignore when extracting text passages?",
+      "paraphrase": "When BERT cleans encyclopedia articles, which non-prose parts does it throw away?",
+      "zh": "BERT 在清洗百科文章时排除了哪些非正文内容？"
+    },
+    "evidence": [
+      {
+        "page": 5,
+        "start": 915,
+        "end": 1001,
+        "sha256": "53e1a25cc1f007a3de7211db23dd27eda20b6a1e20ad8f2babdb6a26e94ebe06"
+      }
+    ]
+  },
+  {
+    "id": "bert-epochs",
+    "paper": "bert",
+    "answer": "About forty passes.",
+    "questions": {
+      "original": "Approximately how many epochs over the corpus did BERT's pre-training steps represent?",
+      "paraphrase": "Roughly how often did the original BERT learner go through all its text before fine-tuning?",
+      "zh": "原版 BERT 在预训练结束前大致把全套语料学了几遍？"
+    },
+    "evidence": [
+      {
+        "page": 13,
+        "start": 2127,
+        "end": 2214,
+        "sha256": "03a20695e9a260d8b19f08a42694d4cf732a259adb2bda0d4ebcf55290af48d2"
+      }
+    ]
+  },
+  {
+    "id": "bert-duration",
+    "paper": "bert",
+    "answer": "Four days.",
+    "questions": {
+      "original": "How many days did each BERT pre-training take on Cloud TPUs?",
+      "paraphrase": "What was the elapsed wall-clock time for an original BERT training run on Google's accelerators?",
+      "zh": "原版 BERT 在谷歌加速器上完成一轮完整预训练要多久？"
+    },
+    "evidence": [
+      {
+        "page": 13,
+        "start": 2834,
+        "end": 2876,
+        "sha256": "e932fafc23efd6b85012055944fcba319e7b2d71aaf0d6412307ae1fb6387cb8"
+      }
+    ]
+  },
+  {
+    "id": "bert-length",
+    "paper": "bert",
+    "answer": "90% at length 128, the remaining 10% at 512.",
+    "questions": {
+      "original": "How did BERT split its pre-training steps between sequence lengths 128 and 512?",
+      "paraphrase": "In BERT's short-then-long input schedule, what share of updates did each stage get?",
+      "zh": "BERT 先用短输入再用长输入，两阶段各占多少训练步数？"
+    },
+    "evidence": [
+      {
+        "page": 13,
+        "start": 3053,
+        "end": 3157,
+        "sha256": "ca0e209c80ac3f3d9dd710b5d4f344a60353242eb3bef42e89f01d0ebe4fbea3"
+      }
+    ]
+  },
+  {
+    "id": "roberta-news",
+    "paper": "roberta",
+    "answer": "September 2016 to February 2019.",
+    "questions": {
+      "original": "Between what dates were the English news articles in RoBERTa's CC-NEWS crawled?",
+      "paraphrase": "What period does the web-collected journalism used to train RoBERTa cover?",
+      "zh": "RoBERTa 训练所用的英文新闻是在什么时间范围内抓取的？"
+    },
+    "evidence": [
+      {
+        "page": 3,
+        "start": 1819,
+        "end": 1900,
+        "sha256": "a9450d3fabf7395173d9d628267c847af583b253961e9e3d91271ad2419e63d1"
+      }
+    ]
+  },
+  {
+    "id": "roberta-reddit",
+    "paper": "roberta",
+    "answer": "A minimum of three upvotes.",
+    "questions": {
+      "original": "How many Reddit upvotes were required for a URL in RoBERTa's OpenWebText?",
+      "paraphrase": "What minimum community endorsement did a shared link need to enter RoBERTa's open web corpus?",
+      "zh": "用于 RoBERTa 开放网页语料的链接，至少要得到多少赞？"
+    },
+    "evidence": [
+      {
+        "page": 3,
+        "start": 2250,
+        "end": 2299,
+        "sha256": "bd44059eecbdf10808d226f8715a1dc9c1e68ef1fb2b9ae5c692cd4ef39cb828"
+      }
+    ]
+  },
+  {
+    "id": "roberta-mask",
+    "paper": "roberta",
+    "answer": "A fresh pattern on each presentation.",
+    "questions": {
+      "original": "When does RoBERTa generate the masking pattern under dynamic masking?",
+      "paraphrase": "In RoBERTa, when are the words to hide chosen again for a previously seen example?",
+      "zh": "RoBERTa 再次读到同一条样本时，什么时候重新决定遮住哪些词？"
+    },
+    "evidence": [
+      {
+        "page": 4,
+        "start": 1937,
+        "end": 2009,
+        "sha256": "a84ecb5c4f1ab4f48370c19292880aad820efcfa62e142e136cafe04031fcd30"
+      }
+    ]
+  },
+  {
+    "id": "roberta-doc",
+    "paper": "roberta",
+    "answer": "A packed input cannot span two documents.",
+    "questions": {
+      "original": "What document boundary constraint does RoBERTa impose in DOC-SENTENCES?",
+      "paraphrase": "In RoBERTa's within-document packing variant, can one input combine the end of one article with the start of another?",
+      "zh": "RoBERTa 的文档内拼接方案能把一篇的结尾和另一篇的开头放进同一个输入吗？"
+    },
+    "evidence": [
+      {
+        "page": 5,
+        "start": 1456,
+        "end": 1575,
+        "sha256": "1e56e8cea636bbd8a37f6f717ddc0dd663d7eae66d7413173266b5b9ad5c3ec2"
+      }
+    ]
+  },
+  {
+    "id": "roberta-bpe",
+    "paper": "roberta",
+    "answer": "50,000 units.",
+    "questions": {
+      "original": "How large is the byte-level BPE vocabulary considered for RoBERTa?",
+      "paraphrase": "How many distinct pieces are available to RoBERTa's byte-based tokenizer?",
+      "zh": "RoBERTa 按字节编码时使用的词表包含多少个子词单元？"
+    },
+    "evidence": [
+      {
+        "page": 6,
+        "start": 2472,
+        "end": 2527,
+        "sha256": "65e8ef8249f870acdd975898a89b16e6a9d89995e5fc8a1d7c9b2c5e286e69e7"
+      }
+    ]
+  },
+  {
+    "id": "roberta-static",
+    "paper": "roberta",
+    "answer": "Four presentations of an identical mask.",
+    "questions": {
+      "original": "In the static masking setup described by RoBERTa, how often was each training sequence seen with the same mask?",
+      "paraphrase": "In RoBERTa's fixed-corruption comparison, how many presentations reused one identical set of hidden positions for an example?",
+      "zh": "RoBERTa 论文描述的静态遮盖方案里，同一条样本以完全相同的遮盖方式出现了几次？"
+    },
+    "evidence": [
+      {
+        "page": 4,
+        "start": 1802,
+        "end": 1880,
+        "sha256": "a7529f347ab171e65129ee2bfc5b0069c21816f52b8473df9d8ce69475deb27a"
+      }
+    ]
+  },
+  {
+    "id": "albert-share",
+    "paper": "albert",
+    "answer": "All parameters are shared across layers by default.",
+    "questions": {
+      "original": "What is ALBERT's default decision for cross-layer parameter sharing?",
+      "paraphrase": "Which weights do successive blocks of a standard ALBERT reuse?",
+      "zh": "标准 ALBERT 中相邻网络层会复用哪些权重？"
+    },
+    "evidence": [
+      {
+        "page": 4,
+        "start": 1209,
+        "end": 1282,
+        "sha256": "eb697fe184084f04a98d18530101ae60a8d01a9ca6f1a9f285a02d76178e6c2c"
+      }
+    ]
+  },
+  {
+    "id": "albert-sop",
+    "paper": "albert",
+    "answer": "Reverse the same two consecutive segments.",
+    "questions": {
+      "original": "How does ALBERT construct negative examples for sentence-order prediction?",
+      "paraphrase": "How does ALBERT corrupt a genuine pair of adjacent passages for its ordering exercise?",
+      "zh": "ALBERT 怎样把原本相邻的两个文本片段变成顺序预测的负例？"
+    },
+    "evidence": [
+      {
+        "page": 5,
+        "start": 949,
+        "end": 1034,
+        "sha256": "b42219ade6bb71bbe5a91bd6a2623eab9fb298af02adb453ba9ebeed86a3920f"
+      }
+    ]
+  },
+  {
+    "id": "albert-ngram",
+    "paper": "albert",
+    "answer": "Three whole words.",
+    "questions": {
+      "original": "What maximum n-gram length does ALBERT allow for its MLM targets?",
+      "paraphrase": "How many consecutive whole words can ALBERT hide in one span at most?",
+      "zh": "ALBERT 的遮盖任务一次最多可以连续盖住几个完整的词？"
+    },
+    "evidence": [
+      {
+        "page": 6,
+        "start": 267,
+        "end": 309,
+        "sha256": "f1bec5401da5eec0e3359acf1129e181c246698927dfafda5ff1d82445ea68b8"
+      }
+    ]
+  },
+  {
+    "id": "albert-lr",
+    "paper": "albert",
+    "answer": "0.00176.",
+    "questions": {
+      "original": "What learning rate does ALBERT use with its LAMB optimizer?",
+      "paraphrase": "What step-size setting did the authors choose for ALBERT's adaptive weight updates?",
+      "zh": "ALBERT 论文给自适应优化器设置的学习率是多少？"
+    },
+    "evidence": [
+      {
+        "page": 6,
+        "start": 473,
+        "end": 514,
+        "sha256": "0b811b5e34ddcb20deb0cdd48fd360c8c79aea0f3532795254aeb487a8badddc"
+      }
+    ]
+  },
+  {
+    "id": "albert-tpu",
+    "paper": "albert",
+    "answer": "64–512 accelerators.",
+    "questions": {
+      "original": "What range of TPU counts was used for ALBERT training depending on model size?",
+      "paraphrase": "How few or how many accelerator units did the ALBERT runs need as the network grew?",
+      "zh": "ALBERT 随模型规模调整算力，训练时最少和最多各用了多少个加速单元？"
+    },
+    "evidence": [
+      {
+        "page": 6,
+        "start": 641,
+        "end": 695,
+        "sha256": "f400039d88e9391157dbdc223a01c34ca69da50d09fb7bb88d948f6c8430358e"
+      }
+    ]
+  },
+  {
+    "id": "albert-dropout",
+    "paper": "albert",
+    "answer": "Overfitting was absent even after long training, so capacity could be increased.",
+    "questions": {
+      "original": "Why did ALBERT remove dropout after checking whether its largest models overfit?",
+      "paraphrase": "What observation about memorizing the training set motivated turning off regularization in the biggest ALBERT runs?",
+      "zh": "ALBERT 团队观察到什么现象，才决定在最大模型上去掉随机失活？"
+    },
+    "evidence": [
+      {
+        "page": 8,
+        "start": 3503,
+        "end": 3643,
+        "sha256": "1b65397321025bf558895bf5d1d3cc8fce47a669586d1cc14df10325a70cd948"
+      }
+    ]
+  },
+  {
+    "id": "distil-phone",
+    "paper": "distilbert",
+    "answer": "71% faster, excluding tokenization.",
+    "questions": {
+      "original": "In the DistilBERT smartphone question answering experiment, how much faster was inference excluding tokenization?",
+      "paraphrase": "How large was the runtime speedup over the full encoder in DistilBERT's handset demo once text preprocessing was left out?",
+      "zh": "DistilBERT 的手机问答演示里，去掉分词耗时后比原模型快了多少？"
+    },
+    "evidence": [
+      {
+        "page": 4,
+        "start": 1327,
+        "end": 1394,
+        "sha256": "57579f7b71c6ef03d95de8547b0b094b2c3eba5ecff368e4b887044ddae1daf6"
+      }
+    ]
+  },
+  {
+    "id": "distil-init",
+    "paper": "distilbert",
+    "answer": "Copy alternating teacher layers.",
+    "questions": {
+      "original": "How does DistilBERT initialize the student from the teacher's layers?",
+      "paraphrase": "Which blocks of the larger network supply the starting weights of the compressed DistilBERT network?",
+      "zh": "DistilBERT 用大模型的哪些层来给小模型设置初始权重？"
+    },
+    "evidence": [
+      {
+        "page": 2,
+        "start": 4048,
+        "end": 4119,
+        "sha256": "fe0ffae57fc18a4056b5d35fb2f49853a56471cf046050d46106c6bd716babd6"
+      }
+    ]
+  },
+  {
+    "id": "distil-temp",
+    "paper": "distilbert",
+    "answer": "Set T to 1.",
+    "questions": {
+      "original": "At inference, what softmax temperature does DistilBERT use?",
+      "paraphrase": "After DistilBERT finishes learning, which value controls the sharpness of its output probabilities at prediction time?",
+      "zh": "DistilBERT 训练完用来预测时，控制输出概率平滑程度的温度参数设为几？"
+    },
+    "evidence": [
+      {
+        "page": 2,
+        "start": 2621,
+        "end": 2684,
+        "sha256": "ca40d6f5eb33ffa7a768b9d7b2ad44c16429820d404753c7da0caeefb27450f5"
+      }
+    ]
+  },
+  {
+    "id": "distil-arch",
+    "paper": "distilbert",
+    "answer": "Token-type embeddings and the pooler.",
+    "questions": {
+      "original": "Besides reducing the number of layers, which two BERT components are removed in DistilBERT's student architecture?",
+      "paraphrase": "Apart from making it shallower, which two pieces did the authors strip from the original encoder to build DistilBERT?",
+      "zh": "除了减少层数，DistilBERT 从原版编码器里删掉了哪两个组件？"
+    },
+    "evidence": [
+      {
+        "page": 2,
+        "start": 3187,
+        "end": 3235,
+        "sha256": "b7d32b57d07d13fab45bdab4f972cd963172b8201eb801ba45fd3374cc340384"
+      }
+    ]
+  },
+  {
+    "id": "distil-compute",
+    "paper": "distilbert",
+    "answer": "Eight 16 GB V100 GPUs for about 90 hours.",
+    "questions": {
+      "original": "What GPU configuration and training time are reported for DistilBERT?",
+      "paraphrase": "What hardware budget and elapsed training time did the smaller distilled encoder DistilBERT require?",
+      "zh": "DistilBERT 的预训练用了什么显卡配置，总共大约花了多久？"
+    },
+    "evidence": [
+      {
+        "page": 3,
+        "start": 1525,
+        "end": 1595,
+        "sha256": "dbb244ca2525f5217ce96e8024c0d48621d9f044f50eff2f0f7626dcf6663922"
+      }
+    ]
+  },
+  {
+    "id": "distil-cos",
+    "paper": "distilbert",
+    "answer": "Align the directions of student and teacher hidden representations.",
+    "questions": {
+      "original": "What does the cosine embedding loss align in DistilBERT?",
+      "paraphrase": "What property of the two networks' internal representations is encouraged to agree by DistilBERT's angular penalty?",
+      "zh": "DistilBERT 的余弦损失希望师生模型的内部表示在哪个方面保持一致？"
+    },
+    "evidence": [
+      {
+        "page": 2,
+        "start": 2909,
+        "end": 3027,
+        "sha256": "1cd19af6cf202b439b197afd7b3a1d2252fcdb9224c8dbb389c6d10563e7cf5a"
+      }
+    ]
+  }
+]
