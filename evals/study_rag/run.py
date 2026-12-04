@@ -5,6 +5,7 @@ import hashlib
 import json
 import sqlite3
 import sys
+from contextlib import nullcontext
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -199,9 +200,14 @@ def evaluate(args, directory):
     lib = app._library
     titles, pages, chunks = prepare(args.corpus, lib, book, cases)
     rows = []
-    for case in cases:
-        for group in GROUPS:
-            rows.append(measure(app, book, case, group, titles, pages, fetch_keywords))
+    with (
+        patch.object(lib, "answer_context", lambda book, hits: hits)
+        if args.raw_windows
+        else nullcontext()
+    ):
+        for case in cases:
+            for group in GROUPS:
+                rows.append(measure(app, book, case, group, titles, pages, fetch_keywords))
     summary = {}
     for group in GROUPS:
         subset = [r for r in rows if r["group"] == group]
@@ -229,12 +235,17 @@ if __name__ == "__main__":
     parser.add_argument("--corpus", type=Path, default=ROOT / "artifacts/study-rag")
     parser.add_argument("--retrieval", choices=("bm25", "hybrid"), default="bm25")
     parser.add_argument("--chunking", choices=("fixed", "page_sentence"), default="fixed")
+    parser.add_argument(
+        "--raw-windows", action="store_true", help="Replay the pre-expansion retrieval control"
+    )
     parser.add_argument("--live", action="store_true", help="Call the configured keyword service")
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     with TemporaryDirectory() as directory:
         result = evaluate(args, directory)
+    if not args.raw_windows and args.chunking == "fixed":
+        result["answer_context"] = "expanded_merged"
     if args.chunking != "fixed":
         result["chunking"] = args.chunking
     if args.retrieval == "hybrid":

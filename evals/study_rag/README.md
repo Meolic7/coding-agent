@@ -53,7 +53,7 @@
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/install_study_model.py
-.\.venv\Scripts\python.exe evals/study_rag/run.py --retrieval hybrid --output artifacts/study-rag/hybrid-replay.json
+.\.venv\Scripts\python.exe evals/study_rag/run.py --raw-windows --retrieval hybrid --output artifacts/study-rag/hybrid-replay.json
 ```
 
 ### 多语交叉编码器重排
@@ -108,6 +108,23 @@ Intel Core Ultra 5 125H，ONNX Runtime CPU，AVX2 量化模型，4 个推理线�
 .\.venv\Scripts\python.exe evals/study_rag/rerank.py --chunking page_sentence --control artifacts/study-rag/page-sentence-hybrid.json --output artifacts/study-rag/page-sentence-reranked.json
 ```
 
+### 固定窗口问答引用扩展
+
+使用相同的 4 篇 PDF、72 道题和已捕获的英文关键词，在桌面问答生成前检查最终引用。逐条核对实际 PDF 页码、页内字符位置与原文切片。原始混合检索对照已重新回放，输出与历史 hybrid.json 的 SHA-256 一致。
+
+| 问法 | 原始前六窗口命中 | 扩展合并后交付证据命中 |
+| --- | ---: | ---: |
+| 英文原词 | 24/24 | 24/24 |
+| 英文同义改写 | 11/24 | 12/24 |
+| 中文问英文论文 | 18/24 | 20/24 |
+| 合计 | 53/72 | 56/72 |
+
+复测默认走当前桌面问答的交付流程；回放早期原始窗口对照时使用 `--raw-windows`。结果中的 `initial_rank` 对应首次检索原始窗口，`rank` 对应最终交付给模型的引用。[逐题引用](fixed-answer-context.json) · [QASPER 交付证据对照](QASPER.md#固定窗口问答上下文)
+
+```powershell
+.\.venv\Scripts\python.exe evals/study_rag/run.py --retrieval hybrid --output artifacts/study-rag/fixed-answer-context.json
+```
+
 ### BM25 对照
 
 使用本仓库由 `uv.lock` 锁定的 Python 环境。本次使用 Python 3.12.16、SQLite 3.53.1 和 pypdfium2 5.15.2。在项目根目录执行以下 PowerShell 命令。首次准备语料需要联网，本机已下载的 PDF 可直接用于回放。
@@ -123,7 +140,7 @@ foreach ($paper in $papers) {
         if ($LASTEXITCODE -ne 0) { throw "下载失败 $($paper.version)" }
     }
 }
-.\.venv\Scripts\python.exe evals/study_rag/run.py --output artifacts/study-rag/replay.json
+.\.venv\Scripts\python.exe evals/study_rag/run.py --raw-windows --output artifacts/study-rag/replay.json
 ```
 
 [run.py](run.py) 新建临时笔记本，调用正式 `Library.add` 和桌面的 `ask` 入口，在最终生成答案前记录模型会收到的候选。默认回放已捕获的扩展，所有 PDF 解析、入库、查询、排序和评分都会重新执行。要重新测量在线模型，使用 `--live --cache artifacts/study-rag/fresh-keywords.json` 并指定 `--output`。选用新的缓存文件可得到新样本，沿用缓存文件可接续中断的测量。新模型输出可能改变中文得分。

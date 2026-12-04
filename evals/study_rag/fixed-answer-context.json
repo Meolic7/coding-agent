@@ -1,0 +1,2865 @@
+{
+  "model": "deepseek-flash",
+  "sqlite": "3.53.1",
+  "pypdfium2": "5.15.2",
+  "pages": 51,
+  "chunks": 221,
+  "summary": {
+    "original": {
+      "questions": 24,
+      "top1": 20,
+      "top6": 24,
+      "initial_top6": 24,
+      "expansions": 0,
+      "errors": 0
+    },
+    "paraphrase": {
+      "questions": 24,
+      "top1": 5,
+      "top6": 12,
+      "initial_top6": 11,
+      "expansions": 0,
+      "errors": 0
+    },
+    "zh": {
+      "questions": 24,
+      "top1": 11,
+      "top6": 20,
+      "initial_top6": 8,
+      "expansions": 20,
+      "errors": 4
+    }
+  },
+  "rows": [
+    {
+      "case": "bert-vocab",
+      "group": "original",
+      "rank": 3,
+      "initial_rank": 4,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "albert",
+          3,
+          1700,
+          4286
+        ],
+        [
+          "roberta",
+          6,
+          750,
+          2250
+        ],
+        [
+          "bert",
+          4,
+          0,
+          1300
+        ],
+        [
+          "albert",
+          2,
+          0,
+          1300
+        ]
+      ]
+    },
+    {
+      "case": "bert-vocab",
+      "group": "paraphrase",
+      "rank": 2,
+      "initial_rank": 2,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          6,
+          750,
+          2250
+        ],
+        [
+          "bert",
+          4,
+          0,
+          1300
+        ],
+        [
+          "albert",
+          3,
+          1700,
+          3200
+        ],
+        [
+          "bert",
+          9,
+          750,
+          2249
+        ],
+        [
+          "bert",
+          1,
+          2650,
+          3938
+        ],
+        [
+          "bert",
+          1,
+          0,
+          1300
+        ]
+      ]
+    },
+    {
+      "case": "bert-vocab",
+      "group": "zh",
+      "rank": 5,
+      "initial_rank": 5,
+      "expansion": "30522",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "bert",
+          14,
+          750,
+          2250
+        ],
+        [
+          "roberta",
+          2,
+          2651,
+          3974
+        ],
+        [
+          "bert",
+          1,
+          0,
+          1300
+        ],
+        [
+          "albert",
+          2,
+          750,
+          2250
+        ],
+        [
+          "bert",
+          4,
+          0,
+          1300
+        ],
+        [
+          "bert",
+          15,
+          0,
+          1300
+        ]
+      ]
+    },
+    {
+      "case": "bert-nsp",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "bert",
+          4,
+          2650,
+          4838
+        ],
+        [
+          "bert",
+          13,
+          750,
+          2250
+        ],
+        [
+          "roberta",
+          2,
+          1700,
+          3200
+        ],
+        [
+          "albert",
+          3,
+          1700,
+          3200
+        ],
+        [
+          "albert",
+          2,
+          750,
+          2250
+        ]
+      ]
+    },
+    {
+      "case": "bert-nsp",
+      "group": "paraphrase",
+      "rank": null,
+      "initial_rank": null,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "bert",
+          5,
+          750,
+          3200
+        ],
+        [
+          "albert",
+          5,
+          750,
+          2250
+        ],
+        [
+          "bert",
+          4,
+          0,
+          1300
+        ],
+        [
+          "roberta",
+          8,
+          1700,
+          3200
+        ],
+        [
+          "albert",
+          3,
+          750,
+          2250
+        ]
+      ]
+    },
+    {
+      "case": "bert-nsp",
+      "group": "zh",
+      "rank": 1,
+      "initial_rank": null,
+      "expansion": "50",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "bert",
+          13,
+          750,
+          2250
+        ],
+        [
+          "roberta",
+          2,
+          2651,
+          3974
+        ],
+        [
+          "roberta",
+          4,
+          750,
+          2250
+        ],
+        [
+          "bert",
+          14,
+          750,
+          2250
+        ],
+        [
+          "bert",
+          4,
+          3600,
+          4838
+        ],
+        [
+          "roberta",
+          5,
+          2650,
+          3696
+        ]
+      ]
+    },
+    {
+      "case": "bert-wiki",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 3,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "bert",
+          5,
+          0,
+          2249
+        ],
+        [
+          "albert",
+          3,
+          1700,
+          3200
+        ],
+        [
+          "bert",
+          11,
+          2650,
+          4150
+        ],
+        [
+          "roberta",
+          10,
+          2650,
+          4150
+        ],
+        [
+          "bert",
+          6,
+          1700,
+          3200
+        ]
+      ]
+    },
+    {
+      "case": "bert-wiki",
+      "group": "paraphrase",
+      "rank": null,
+      "initial_rank": null,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          3,
+          750,
+          2250
+        ],
+        [
+          "bert",
+          8,
+          1700,
+          3200
+        ],
+        [
+          "roberta",
+          2,
+          2651,
+          3974
+        ],
+        [
+          "bert",
+          16,
+          0,
+          1300
+        ],
+        [
+          "bert",
+          12,
+          2650,
+          3879
+        ]
+      ]
+    },
+    {
+      "case": "bert-wiki",
+      "group": "zh",
+      "rank": 6,
+      "initial_rank": null,
+      "expansion": "",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "bert",
+          1,
+          0,
+          1300
+        ],
+        [
+          "bert",
+          12,
+          1700,
+          3200
+        ],
+        [
+          "bert",
+          14,
+          750,
+          2250
+        ],
+        [
+          "roberta",
+          2,
+          2651,
+          3974
+        ],
+        [
+          "bert",
+          15,
+          0,
+          1300
+        ],
+        [
+          "bert",
+          5,
+          750,
+          2249
+        ]
+      ]
+    },
+    {
+      "case": "bert-epochs",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "bert",
+          13,
+          1700,
+          3200
+        ],
+        [
+          "roberta",
+          6,
+          3600,
+          4446
+        ],
+        [
+          "distilbert",
+          3,
+          750,
+          2249
+        ],
+        [
+          "bert",
+          14,
+          750,
+          2250
+        ],
+        [
+          "roberta",
+          7,
+          1700,
+          3200
+        ],
+        [
+          "bert",
+          7,
+          2651,
+          3698
+        ]
+      ]
+    },
+    {
+      "case": "bert-epochs",
+      "group": "paraphrase",
+      "rank": null,
+      "initial_rank": null,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "bert",
+          14,
+          750,
+          2250
+        ],
+        [
+          "roberta",
+          6,
+          1700,
+          3200
+        ],
+        [
+          "albert",
+          15,
+          751,
+          2249
+        ],
+        [
+          "bert",
+          5,
+          1700,
+          3200
+        ],
+        [
+          "bert",
+          15,
+          1700,
+          2352
+        ],
+        [
+          "distilbert",
+          3,
+          750,
+          2249
+        ]
+      ]
+    },
+    {
+      "case": "bert-epochs",
+      "group": "zh",
+      "rank": 4,
+      "initial_rank": null,
+      "expansion": "40",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          4,
+          750,
+          2250
+        ],
+        [
+          "bert",
+          14,
+          0,
+          2250
+        ],
+        [
+          "distilbert",
+          5,
+          0,
+          1299
+        ],
+        [
+          "bert",
+          13,
+          1700,
+          3200
+        ],
+        [
+          "distilbert",
+          3,
+          2650,
+          3433
+        ]
+      ]
+    },
+    {
+      "case": "bert-duration",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "bert",
+          13,
+          1700,
+          3703
+        ],
+        [
+          "albert",
+          6,
+          0,
+          1299
+        ],
+        [
+          "bert",
+          5,
+          1700,
+          3822
+        ],
+        [
+          "bert",
+          16,
+          0,
+          1300
+        ]
+      ]
+    },
+    {
+      "case": "bert-duration",
+      "group": "paraphrase",
+      "rank": null,
+      "initial_rank": null,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "distilbert",
+          3,
+          750,
+          2249
+        ],
+        [
+          "albert",
+          8,
+          750,
+          2250
+        ],
+        [
+          "roberta",
+          4,
+          750,
+          2250
+        ],
+        [
+          "albert",
+          4,
+          2650,
+          4036
+        ],
+        [
+          "roberta",
+          5,
+          2650,
+          3696
+        ],
+        [
+          "bert",
+          14,
+          750,
+          2250
+        ]
+      ]
+    },
+    {
+      "case": "bert-duration",
+      "group": "zh",
+      "rank": 2,
+      "initial_rank": null,
+      "expansion": "BERT pretraining TPU time full",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          5,
+          2650,
+          3696
+        ],
+        [
+          "bert",
+          13,
+          1700,
+          3703
+        ],
+        [
+          "distilbert",
+          4,
+          0,
+          1300
+        ],
+        [
+          "roberta",
+          12,
+          751,
+          2250
+        ],
+        [
+          "albert",
+          8,
+          1700,
+          3200
+        ]
+      ]
+    },
+    {
+      "case": "bert-length",
+      "group": "original",
+      "rank": 2,
+      "initial_rank": 4,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "bert",
+          14,
+          750,
+          2250
+        ],
+        [
+          "bert",
+          13,
+          1700,
+          3703
+        ],
+        [
+          "roberta",
+          3,
+          0,
+          1300
+        ],
+        [
+          "albert",
+          17,
+          0,
+          909
+        ],
+        [
+          "roberta",
+          5,
+          2650,
+          3696
+        ]
+      ]
+    },
+    {
+      "case": "bert-length",
+      "group": "paraphrase",
+      "rank": null,
+      "initial_rank": null,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          2,
+          2651,
+          3974
+        ],
+        [
+          "roberta",
+          3,
+          0,
+          1300
+        ],
+        [
+          "roberta",
+          4,
+          3600,
+          4214
+        ],
+        [
+          "roberta",
+          3,
+          2650,
+          4150
+        ],
+        [
+          "roberta",
+          5,
+          1700,
+          3200
+        ],
+        [
+          "bert",
+          6,
+          750,
+          2250
+        ]
+      ]
+    },
+    {
+      "case": "bert-length",
+      "group": "zh",
+      "rank": null,
+      "initial_rank": null,
+      "expansion": null,
+      "keyword_error": "模型回复不完整，请缩小问题范围后重试。",
+      "candidates": [
+        [
+          "bert",
+          14,
+          750,
+          2250
+        ],
+        [
+          "roberta",
+          1,
+          1701,
+          3714
+        ],
+        [
+          "roberta",
+          5,
+          2650,
+          3696
+        ],
+        [
+          "roberta",
+          4,
+          750,
+          2250
+        ],
+        [
+          "roberta",
+          2,
+          2651,
+          3974
+        ]
+      ]
+    },
+    {
+      "case": "roberta-news",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          3,
+          750,
+          3200
+        ],
+        [
+          "bert",
+          15,
+          750,
+          2250
+        ],
+        [
+          "roberta",
+          10,
+          2650,
+          4150
+        ],
+        [
+          "roberta",
+          11,
+          750,
+          2250
+        ],
+        [
+          "roberta",
+          12,
+          751,
+          2250
+        ]
+      ]
+    },
+    {
+      "case": "roberta-news",
+      "group": "paraphrase",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          3,
+          750,
+          3200
+        ],
+        [
+          "roberta",
+          7,
+          750,
+          2250
+        ],
+        [
+          "bert",
+          2,
+          1700,
+          3200
+        ],
+        [
+          "roberta",
+          10,
+          2650,
+          4150
+        ],
+        [
+          "albert",
+          6,
+          0,
+          1299
+        ]
+      ]
+    },
+    {
+      "case": "roberta-news",
+      "group": "zh",
+      "rank": 1,
+      "initial_rank": 6,
+      "expansion": "RoBERTa Common Crawl English news 2016",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          3,
+          750,
+          3200
+        ],
+        [
+          "roberta",
+          10,
+          2650,
+          4150
+        ],
+        [
+          "albert",
+          12,
+          750,
+          2250
+        ],
+        [
+          "roberta",
+          12,
+          751,
+          2250
+        ],
+        [
+          "roberta",
+          11,
+          750,
+          2250
+        ]
+      ]
+    },
+    {
+      "case": "roberta-reddit",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          3,
+          750,
+          3200
+        ],
+        [
+          "bert",
+          15,
+          750,
+          2250
+        ],
+        [
+          "roberta",
+          3,
+          3600,
+          4596
+        ],
+        [
+          "albert",
+          12,
+          1700,
+          3200
+        ],
+        [
+          "roberta",
+          7,
+          2650,
+          3674
+        ]
+      ]
+    },
+    {
+      "case": "roberta-reddit",
+      "group": "paraphrase",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          3,
+          750,
+          3200
+        ],
+        [
+          "roberta",
+          10,
+          2650,
+          4150
+        ],
+        [
+          "albert",
+          7,
+          2650,
+          3439
+        ],
+        [
+          "albert",
+          16,
+          750,
+          2250
+        ],
+        [
+          "albert",
+          7,
+          751,
+          2250
+        ]
+      ]
+    },
+    {
+      "case": "roberta-reddit",
+      "group": "zh",
+      "rank": 1,
+      "initial_rank": null,
+      "expansion": "Reddit upvote threshold RoBERTa web corpus",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          3,
+          750,
+          3200
+        ],
+        [
+          "roberta",
+          3,
+          3600,
+          4596
+        ],
+        [
+          "distilbert",
+          5,
+          3600,
+          4320
+        ],
+        [
+          "roberta",
+          10,
+          750,
+          2250
+        ],
+        [
+          "roberta",
+          10,
+          2650,
+          4150
+        ]
+      ]
+    },
+    {
+      "case": "roberta-mask",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          4,
+          750,
+          4150
+        ],
+        [
+          "bert",
+          16,
+          750,
+          3119
+        ],
+        [
+          "roberta",
+          6,
+          2650,
+          4150
+        ]
+      ]
+    },
+    {
+      "case": "roberta-mask",
+      "group": "paraphrase",
+      "rank": null,
+      "initial_rank": null,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "bert",
+          4,
+          2650,
+          4150
+        ],
+        [
+          "bert",
+          1,
+          2650,
+          3938
+        ],
+        [
+          "bert",
+          2,
+          1700,
+          3200
+        ],
+        [
+          "albert",
+          5,
+          2650,
+          3529
+        ],
+        [
+          "roberta",
+          7,
+          750,
+          2250
+        ],
+        [
+          "roberta",
+          2,
+          1700,
+          3200
+        ]
+      ]
+    },
+    {
+      "case": "roberta-mask",
+      "group": "zh",
+      "rank": 3,
+      "initial_rank": null,
+      "expansion": "RoBERTa epoch",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          8,
+          1700,
+          3200
+        ],
+        [
+          "roberta",
+          2,
+          3600,
+          3974
+        ],
+        [
+          "roberta",
+          4,
+          750,
+          2250
+        ],
+        [
+          "bert",
+          4,
+          2650,
+          4150
+        ],
+        [
+          "roberta",
+          9,
+          750,
+          3200
+        ]
+      ]
+    },
+    {
+      "case": "roberta-doc",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          5,
+          0,
+          3200
+        ],
+        [
+          "roberta",
+          4,
+          2651,
+          4150
+        ],
+        [
+          "bert",
+          5,
+          750,
+          2249
+        ],
+        [
+          "roberta",
+          10,
+          750,
+          2250
+        ]
+      ]
+    },
+    {
+      "case": "roberta-doc",
+      "group": "paraphrase",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          5,
+          750,
+          3200
+        ],
+        [
+          "bert",
+          5,
+          750,
+          2249
+        ],
+        [
+          "bert",
+          15,
+          0,
+          1300
+        ],
+        [
+          "albert",
+          5,
+          2650,
+          3529
+        ],
+        [
+          "roberta",
+          2,
+          3600,
+          3974
+        ]
+      ]
+    },
+    {
+      "case": "roberta-doc",
+      "group": "zh",
+      "rank": null,
+      "initial_rank": null,
+      "expansion": null,
+      "keyword_error": "模型回复不完整，请缩小问题范围后重试。",
+      "candidates": [
+        [
+          "roberta",
+          8,
+          1700,
+          3200
+        ],
+        [
+          "roberta",
+          2,
+          3600,
+          3974
+        ],
+        [
+          "roberta",
+          9,
+          0,
+          3200
+        ],
+        [
+          "bert",
+          5,
+          750,
+          2249
+        ]
+      ]
+    },
+    {
+      "case": "roberta-bpe",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 2,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          6,
+          0,
+          3200
+        ],
+        [
+          "albert",
+          3,
+          3600,
+          4286
+        ],
+        [
+          "albert",
+          6,
+          2650,
+          3668
+        ],
+        [
+          "albert",
+          2,
+          0,
+          1300
+        ]
+      ]
+    },
+    {
+      "case": "roberta-bpe",
+      "group": "paraphrase",
+      "rank": null,
+      "initial_rank": null,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          6,
+          750,
+          2250
+        ],
+        [
+          "roberta",
+          6,
+          2650,
+          4150
+        ],
+        [
+          "distilbert",
+          2,
+          750,
+          2249
+        ],
+        [
+          "albert",
+          12,
+          2650,
+          3625
+        ],
+        [
+          "roberta",
+          5,
+          750,
+          2250
+        ],
+        [
+          "roberta",
+          4,
+          2651,
+          4150
+        ]
+      ]
+    },
+    {
+      "case": "roberta-bpe",
+      "group": "zh",
+      "rank": null,
+      "initial_rank": null,
+      "expansion": "RoBERTa",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          9,
+          0,
+          2250
+        ],
+        [
+          "roberta",
+          6,
+          750,
+          2250
+        ],
+        [
+          "albert",
+          13,
+          1700,
+          3200
+        ],
+        [
+          "roberta",
+          7,
+          0,
+          1300
+        ],
+        [
+          "bert",
+          4,
+          0,
+          1300
+        ]
+      ]
+    },
+    {
+      "case": "roberta-static",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          4,
+          750,
+          4150
+        ],
+        [
+          "bert",
+          16,
+          750,
+          3119
+        ],
+        [
+          "albert",
+          6,
+          0,
+          1299
+        ]
+      ]
+    },
+    {
+      "case": "roberta-static",
+      "group": "paraphrase",
+      "rank": null,
+      "initial_rank": null,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "bert",
+          3,
+          1700,
+          3696
+        ],
+        [
+          "bert",
+          7,
+          750,
+          2250
+        ],
+        [
+          "distilbert",
+          2,
+          2650,
+          4150
+        ],
+        [
+          "roberta",
+          2,
+          1700,
+          3200
+        ],
+        [
+          "bert",
+          8,
+          2650,
+          4150
+        ]
+      ]
+    },
+    {
+      "case": "roberta-static",
+      "group": "zh",
+      "rank": 3,
+      "initial_rank": null,
+      "expansion": "10 10 mask",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "bert",
+          16,
+          1700,
+          3119
+        ],
+        [
+          "roberta",
+          2,
+          751,
+          3200
+        ],
+        [
+          "roberta",
+          4,
+          750,
+          3200
+        ],
+        [
+          "bert",
+          4,
+          2650,
+          4150
+        ]
+      ]
+    },
+    {
+      "case": "albert-share",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "albert",
+          4,
+          0,
+          2250
+        ],
+        [
+          "albert",
+          7,
+          751,
+          3200
+        ],
+        [
+          "albert",
+          2,
+          3600,
+          4578
+        ],
+        [
+          "albert",
+          5,
+          1701,
+          3200
+        ]
+      ]
+    },
+    {
+      "case": "albert-share",
+      "group": "paraphrase",
+      "rank": null,
+      "initial_rank": null,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "distilbert",
+          4,
+          0,
+          1300
+        ],
+        [
+          "albert",
+          16,
+          0,
+          1299
+        ],
+        [
+          "roberta",
+          2,
+          2651,
+          3974
+        ],
+        [
+          "roberta",
+          13,
+          0,
+          1244
+        ],
+        [
+          "distilbert",
+          2,
+          750,
+          2249
+        ],
+        [
+          "albert",
+          5,
+          1701,
+          3200
+        ]
+      ]
+    },
+    {
+      "case": "albert-share",
+      "group": "zh",
+      "rank": 1,
+      "initial_rank": 6,
+      "expansion": "",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "albert",
+          4,
+          750,
+          3200
+        ],
+        [
+          "albert",
+          6,
+          2650,
+          3668
+        ],
+        [
+          "albert",
+          15,
+          751,
+          2249
+        ],
+        [
+          "albert",
+          5,
+          750,
+          2250
+        ],
+        [
+          "albert",
+          16,
+          0,
+          1299
+        ]
+      ]
+    },
+    {
+      "case": "albert-sop",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "albert",
+          5,
+          0,
+          2250
+        ],
+        [
+          "roberta",
+          2,
+          1700,
+          3200
+        ],
+        [
+          "albert",
+          4,
+          2650,
+          4036
+        ],
+        [
+          "albert",
+          3,
+          750,
+          2250
+        ],
+        [
+          "roberta",
+          8,
+          1700,
+          3200
+        ]
+      ]
+    },
+    {
+      "case": "albert-sop",
+      "group": "paraphrase",
+      "rank": 4,
+      "initial_rank": null,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "albert",
+          3,
+          0,
+          3200
+        ],
+        [
+          "bert",
+          5,
+          750,
+          2249
+        ],
+        [
+          "albert",
+          10,
+          1700,
+          3200
+        ],
+        [
+          "albert",
+          5,
+          750,
+          2250
+        ]
+      ]
+    },
+    {
+      "case": "albert-sop",
+      "group": "zh",
+      "rank": 1,
+      "initial_rank": null,
+      "expansion": null,
+      "keyword_error": "模型回复不完整，请缩小问题范围后重试。",
+      "candidates": [
+        [
+          "albert",
+          5,
+          750,
+          3200
+        ],
+        [
+          "albert",
+          6,
+          1700,
+          3668
+        ],
+        [
+          "albert",
+          4,
+          1700,
+          3200
+        ],
+        [
+          "albert",
+          3,
+          1700,
+          3200
+        ]
+      ]
+    },
+    {
+      "case": "albert-ngram",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "albert",
+          6,
+          0,
+          1299
+        ],
+        [
+          "albert",
+          5,
+          1701,
+          3200
+        ],
+        [
+          "roberta",
+          2,
+          751,
+          2250
+        ],
+        [
+          "roberta",
+          13,
+          0,
+          1244
+        ],
+        [
+          "bert",
+          13,
+          0,
+          1300
+        ],
+        [
+          "albert",
+          6,
+          2650,
+          3668
+        ]
+      ]
+    },
+    {
+      "case": "albert-ngram",
+      "group": "paraphrase",
+      "rank": null,
+      "initial_rank": null,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "albert",
+          4,
+          0,
+          1300
+        ],
+        [
+          "albert",
+          5,
+          750,
+          2250
+        ],
+        [
+          "albert",
+          3,
+          0,
+          2250
+        ],
+        [
+          "albert",
+          5,
+          2650,
+          3529
+        ],
+        [
+          "bert",
+          4,
+          0,
+          1300
+        ]
+      ]
+    },
+    {
+      "case": "albert-ngram",
+      "group": "zh",
+      "rank": 1,
+      "initial_rank": null,
+      "expansion": "ALBERT MLM n-gram masking n-gram n",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "albert",
+          6,
+          0,
+          1299
+        ],
+        [
+          "albert",
+          6,
+          2650,
+          3668
+        ],
+        [
+          "bert",
+          13,
+          750,
+          2250
+        ],
+        [
+          "albert",
+          4,
+          1700,
+          3200
+        ],
+        [
+          "bert",
+          10,
+          751,
+          2250
+        ],
+        [
+          "albert",
+          5,
+          750,
+          2250
+        ]
+      ]
+    },
+    {
+      "case": "albert-lr",
+      "group": "original",
+      "rank": 6,
+      "initial_rank": 6,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "albert",
+          8,
+          750,
+          2250
+        ],
+        [
+          "albert",
+          10,
+          1700,
+          3200
+        ],
+        [
+          "bert",
+          13,
+          1700,
+          3200
+        ],
+        [
+          "albert",
+          15,
+          2650,
+          3391
+        ],
+        [
+          "roberta",
+          8,
+          2650,
+          4032
+        ],
+        [
+          "albert",
+          6,
+          0,
+          1299
+        ]
+      ]
+    },
+    {
+      "case": "albert-lr",
+      "group": "paraphrase",
+      "rank": 5,
+      "initial_rank": 5,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "roberta",
+          2,
+          2651,
+          3974
+        ],
+        [
+          "roberta",
+          13,
+          0,
+          1244
+        ],
+        [
+          "roberta",
+          3,
+          0,
+          1300
+        ],
+        [
+          "albert",
+          6,
+          2650,
+          3668
+        ],
+        [
+          "albert",
+          6,
+          0,
+          1299
+        ],
+        [
+          "bert",
+          7,
+          1700,
+          3200
+        ]
+      ]
+    },
+    {
+      "case": "albert-lr",
+      "group": "zh",
+      "rank": null,
+      "initial_rank": null,
+      "expansion": "ALBERT",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "albert",
+          6,
+          1700,
+          3668
+        ],
+        [
+          "albert",
+          8,
+          1700,
+          3200
+        ],
+        [
+          "albert",
+          5,
+          750,
+          3200
+        ],
+        [
+          "albert",
+          10,
+          1700,
+          3200
+        ]
+      ]
+    },
+    {
+      "case": "albert-tpu",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "albert",
+          6,
+          0,
+          1299
+        ],
+        [
+          "bert",
+          13,
+          1700,
+          3703
+        ],
+        [
+          "albert",
+          10,
+          0,
+          1300
+        ],
+        [
+          "bert",
+          14,
+          750,
+          2250
+        ],
+        [
+          "albert",
+          6,
+          1700,
+          3200
+        ]
+      ]
+    },
+    {
+      "case": "albert-tpu",
+      "group": "paraphrase",
+      "rank": null,
+      "initial_rank": null,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "albert",
+          15,
+          751,
+          3200
+        ],
+        [
+          "albert",
+          6,
+          1700,
+          3200
+        ],
+        [
+          "albert",
+          16,
+          0,
+          1299
+        ],
+        [
+          "albert",
+          5,
+          1701,
+          3200
+        ],
+        [
+          "bert",
+          2,
+          3600,
+          4506
+        ]
+      ]
+    },
+    {
+      "case": "albert-tpu",
+      "group": "zh",
+      "rank": 2,
+      "initial_rank": null,
+      "expansion": "64 TPU 2048 TPU",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "bert",
+          13,
+          1700,
+          3200
+        ],
+        [
+          "albert",
+          6,
+          0,
+          1299
+        ],
+        [
+          "albert",
+          5,
+          750,
+          2250
+        ],
+        [
+          "albert",
+          8,
+          2650,
+          3649
+        ],
+        [
+          "albert",
+          16,
+          0,
+          1299
+        ],
+        [
+          "albert",
+          6,
+          1700,
+          3200
+        ]
+      ]
+    },
+    {
+      "case": "albert-dropout",
+      "group": "original",
+      "rank": 2,
+      "initial_rank": 2,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "albert",
+          9,
+          0,
+          2250
+        ],
+        [
+          "albert",
+          8,
+          750,
+          3649
+        ],
+        [
+          "albert",
+          6,
+          1700,
+          3200
+        ]
+      ]
+    },
+    {
+      "case": "albert-dropout",
+      "group": "paraphrase",
+      "rank": 2,
+      "initial_rank": 4,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "albert",
+          6,
+          1700,
+          3200
+        ],
+        [
+          "albert",
+          8,
+          750,
+          3649
+        ],
+        [
+          "roberta",
+          1,
+          750,
+          2249
+        ],
+        [
+          "roberta",
+          7,
+          1700,
+          3200
+        ]
+      ]
+    },
+    {
+      "case": "albert-dropout",
+      "group": "zh",
+      "rank": 4,
+      "initial_rank": null,
+      "expansion": "ALBERT dropout",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "albert",
+          9,
+          0,
+          3175
+        ],
+        [
+          "roberta",
+          13,
+          0,
+          1244
+        ],
+        [
+          "albert",
+          5,
+          750,
+          2250
+        ],
+        [
+          "albert",
+          8,
+          2650,
+          3649
+        ]
+      ]
+    },
+    {
+      "case": "distil-phone",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "distilbert",
+          4,
+          750,
+          2250
+        ],
+        [
+          "distilbert",
+          3,
+          1700,
+          3200
+        ],
+        [
+          "bert",
+          13,
+          1700,
+          3200
+        ],
+        [
+          "bert",
+          4,
+          2650,
+          4150
+        ],
+        [
+          "distilbert",
+          2,
+          0,
+          1300
+        ],
+        [
+          "roberta",
+          9,
+          1700,
+          3200
+        ]
+      ]
+    },
+    {
+      "case": "distil-phone",
+      "group": "paraphrase",
+      "rank": 3,
+      "initial_rank": 3,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "distilbert",
+          3,
+          0,
+          3200
+        ],
+        [
+          "roberta",
+          6,
+          0,
+          1299
+        ],
+        [
+          "distilbert",
+          4,
+          0,
+          2250
+        ]
+      ]
+    },
+    {
+      "case": "distil-phone",
+      "group": "zh",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": "",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "distilbert",
+          4,
+          750,
+          2250
+        ],
+        [
+          "distilbert",
+          3,
+          0,
+          3433
+        ],
+        [
+          "bert",
+          13,
+          1700,
+          3200
+        ]
+      ]
+    },
+    {
+      "case": "distil-init",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 2,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "distilbert",
+          2,
+          750,
+          4392
+        ],
+        [
+          "distilbert",
+          4,
+          2650,
+          3797
+        ],
+        [
+          "distilbert",
+          5,
+          0,
+          1299
+        ]
+      ]
+    },
+    {
+      "case": "distil-init",
+      "group": "paraphrase",
+      "rank": 2,
+      "initial_rank": 4,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "distilbert",
+          2,
+          0,
+          1300
+        ],
+        [
+          "distilbert",
+          2,
+          2650,
+          4392
+        ],
+        [
+          "albert",
+          15,
+          751,
+          3200
+        ],
+        [
+          "distilbert",
+          4,
+          750,
+          2250
+        ]
+      ]
+    },
+    {
+      "case": "distil-init",
+      "group": "zh",
+      "rank": 2,
+      "initial_rank": null,
+      "expansion": "DistilBERT BERT-base",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "distilbert",
+          1,
+          1700,
+          2602
+        ],
+        [
+          "distilbert",
+          2,
+          2650,
+          4392
+        ],
+        [
+          "distilbert",
+          1,
+          0,
+          1300
+        ],
+        [
+          "distilbert",
+          3,
+          0,
+          1300
+        ],
+        [
+          "distilbert",
+          4,
+          2650,
+          3797
+        ]
+      ]
+    },
+    {
+      "case": "distil-temp",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "distilbert",
+          2,
+          1700,
+          3200
+        ],
+        [
+          "distilbert",
+          4,
+          0,
+          2250
+        ],
+        [
+          "distilbert",
+          2,
+          0,
+          1300
+        ],
+        [
+          "distilbert",
+          3,
+          0,
+          1300
+        ],
+        [
+          "distilbert",
+          3,
+          1700,
+          3200
+        ]
+      ]
+    },
+    {
+      "case": "distil-temp",
+      "group": "paraphrase",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "distilbert",
+          2,
+          750,
+          3200
+        ],
+        [
+          "albert",
+          8,
+          750,
+          2250
+        ],
+        [
+          "bert",
+          13,
+          1700,
+          3200
+        ],
+        [
+          "bert",
+          6,
+          2650,
+          4150
+        ],
+        [
+          "bert",
+          7,
+          2651,
+          3698
+        ]
+      ]
+    },
+    {
+      "case": "distil-temp",
+      "group": "zh",
+      "rank": 1,
+      "initial_rank": 2,
+      "expansion": "distilbert temperature scaling prediction",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "distilbert",
+          2,
+          750,
+          3200
+        ],
+        [
+          "bert",
+          8,
+          3600,
+          4470
+        ],
+        [
+          "distilbert",
+          1,
+          1700,
+          2602
+        ],
+        [
+          "bert",
+          7,
+          1700,
+          3200
+        ],
+        [
+          "bert",
+          13,
+          750,
+          2250
+        ]
+      ]
+    },
+    {
+      "case": "distil-arch",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "distilbert",
+          2,
+          2650,
+          4392
+        ],
+        [
+          "distilbert",
+          4,
+          750,
+          2250
+        ],
+        [
+          "bert",
+          3,
+          1700,
+          3200
+        ],
+        [
+          "albert",
+          3,
+          1700,
+          3200
+        ],
+        [
+          "distilbert",
+          4,
+          2650,
+          3797
+        ]
+      ]
+    },
+    {
+      "case": "distil-arch",
+      "group": "paraphrase",
+      "rank": null,
+      "initial_rank": null,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "distilbert",
+          3,
+          1700,
+          3200
+        ],
+        [
+          "albert",
+          3,
+          1700,
+          3200
+        ],
+        [
+          "bert",
+          3,
+          1700,
+          3200
+        ],
+        [
+          "distilbert",
+          1,
+          0,
+          1300
+        ],
+        [
+          "bert",
+          1,
+          2650,
+          3938
+        ],
+        [
+          "distilbert",
+          4,
+          750,
+          2250
+        ]
+      ]
+    },
+    {
+      "case": "distil-arch",
+      "group": "zh",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": "token-type embeddings pooler",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "distilbert",
+          2,
+          2650,
+          4150
+        ],
+        [
+          "bert",
+          9,
+          1700,
+          3199
+        ],
+        [
+          "distilbert",
+          3,
+          0,
+          1300
+        ],
+        [
+          "distilbert",
+          3,
+          1700,
+          3200
+        ],
+        [
+          "distilbert",
+          4,
+          750,
+          2250
+        ],
+        [
+          "bert",
+          5,
+          0,
+          1300
+        ]
+      ]
+    },
+    {
+      "case": "distil-compute",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 4,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "distilbert",
+          3,
+          0,
+          2249
+        ],
+        [
+          "bert",
+          6,
+          0,
+          1300
+        ],
+        [
+          "albert",
+          8,
+          750,
+          2250
+        ],
+        [
+          "distilbert",
+          4,
+          0,
+          1300
+        ],
+        [
+          "roberta",
+          7,
+          750,
+          2250
+        ]
+      ]
+    },
+    {
+      "case": "distil-compute",
+      "group": "paraphrase",
+      "rank": 2,
+      "initial_rank": 2,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "distilbert",
+          2,
+          0,
+          1300
+        ],
+        [
+          "distilbert",
+          3,
+          0,
+          2249
+        ],
+        [
+          "distilbert",
+          4,
+          0,
+          2250
+        ],
+        [
+          "distilbert",
+          1,
+          0,
+          1300
+        ]
+      ]
+    },
+    {
+      "case": "distil-compute",
+      "group": "zh",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": "模型回复不完整，请缩小问题范围后重试。",
+      "candidates": [
+        [
+          "distilbert",
+          3,
+          0,
+          2249
+        ],
+        [
+          "distilbert",
+          4,
+          0,
+          1300
+        ],
+        [
+          "distilbert",
+          2,
+          750,
+          2249
+        ],
+        [
+          "bert",
+          13,
+          2650,
+          3703
+        ],
+        [
+          "roberta",
+          7,
+          750,
+          2250
+        ]
+      ]
+    },
+    {
+      "case": "distil-cos",
+      "group": "original",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "distilbert",
+          2,
+          1700,
+          4150
+        ],
+        [
+          "albert",
+          4,
+          750,
+          3200
+        ],
+        [
+          "albert",
+          5,
+          0,
+          1300
+        ],
+        [
+          "distilbert",
+          4,
+          0,
+          1300
+        ]
+      ]
+    },
+    {
+      "case": "distil-cos",
+      "group": "paraphrase",
+      "rank": 1,
+      "initial_rank": 4,
+      "expansion": null,
+      "keyword_error": null,
+      "candidates": [
+        [
+          "distilbert",
+          2,
+          2650,
+          4392
+        ],
+        [
+          "albert",
+          5,
+          0,
+          1300
+        ],
+        [
+          "distilbert",
+          4,
+          750,
+          2250
+        ],
+        [
+          "albert",
+          4,
+          750,
+          2250
+        ],
+        [
+          "distilbert",
+          5,
+          0,
+          1299
+        ]
+      ]
+    },
+    {
+      "case": "distil-cos",
+      "group": "zh",
+      "rank": 1,
+      "initial_rank": 1,
+      "expansion": "DistilBERT",
+      "keyword_error": null,
+      "candidates": [
+        [
+          "distilbert",
+          2,
+          1700,
+          4150
+        ],
+        [
+          "distilbert",
+          4,
+          750,
+          2250
+        ],
+        [
+          "distilbert",
+          1,
+          750,
+          2250
+        ],
+        [
+          "distilbert",
+          3,
+          0,
+          2249
+        ]
+      ]
+    }
+  ],
+  "answer_context": "expanded_merged",
+  "retrieval": "hybrid",
+  "encoder": "multilingual-minilm:2c4055b12046f11709e9df2c122e59ffbdc2f900:title-body-window-mean-v1",
+  "onnxruntime": "1.32.0"
+}
