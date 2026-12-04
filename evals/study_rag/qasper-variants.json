@@ -1,0 +1,98 @@
+{
+  "7239c02a0dcc0c3c9d9cddb5e895bcf9cfcefee6": {
+    "paraphrase": "Where did the authors obtain the material for their study?",
+    "zh": "作者使用的数据来自哪些来源？"
+  },
+  "fe1a74449847755cd7a46647cc9d384abfee789e": {
+    "paraphrase": "Where can a reader obtain the data collection?",
+    "zh": "在哪里可以获取这个数据集？"
+  },
+  "000549a217ea24432c0656598279dbb85378c113": {
+    "paraphrase": "Does the evaluation include data in any language other than English?",
+    "zh": "评测用的数据集是否全是英文的？"
+  },
+  "ce23849e9e9a22626965f1ca8ca948a5c87280e9": {
+    "paraphrase": "Which values were chosen for the multi-task model's hyperparameters?",
+    "zh": "多任务学习模型的超参数是怎么设的？"
+  },
+  "044cb5ef850c0a2073682bb31d919d504667f907": {
+    "paraphrase": "What does the term versification mean?",
+    "zh": "什么是诗歌格律（versification）？"
+  },
+  "ebb4db9c24aa36db9954dd65ea079a798df80558": {
+    "paraphrase": "Which of the two approaches performs better?",
+    "zh": "两种策略中哪一种效果更好？"
+  },
+  "79258cea30cd6c0662df4bb712bf667589498a1f": {
+    "paraphrase": "How did the team that came first approach the problem?",
+    "zh": "得分最高的团队用了什么方法？"
+  },
+  "2e70d25f14357ad74c085a9454a2ce33bb988a6f": {
+    "paraphrase": "How well did the authors do on the task?",
+    "zh": "他们在这项任务上取得了什么结果？"
+  },
+  "075d6ab5dd132666e85d0b6ad238118271dfc147": {
+    "paraphrase": "How much did editing improve experimental performance over writing a new SQL query each time?",
+    "zh": "实验中，相比每次从零生成整条 SQL，采用编辑方法能带来多大收益？"
+  },
+  "c8cf20afd75eb583aef70fcb508c4f7e37f234e1": {
+    "paraphrase": "In countries that speak gender-neutral languages, did the researchers investigate how women are distributed in the actual workforce?",
+    "zh": "在使用性别中立语言的国家，作者是否考察了现实中女性就业者的分布？"
+  },
+  "7de0b2df60d3161dd581ed7915837d460020bc11": {
+    "paraphrase": "What is the size of the ENE label inventory?",
+    "zh": "ENE 标签集中有多少种标签？"
+  },
+  "97708d93bccc832ea671dc31a76dad6a121fcd60": {
+    "paraphrase": "What measures did the researchers consider for evaluation?",
+    "zh": "研究考虑了哪些评价指标？"
+  },
+  "14fdc8087f2a62baea9d50c4aa3a3f8310b38d17": {
+    "paraphrase": "What evidence favors applying enhancement during training when its strength at test time meets or exceeds the training level?",
+    "zh": "有什么证据支持这样的说法：只要测试时的增强强度不低于训练时，训练中就值得使用增强？"
+  },
+  "83db51da819adf6faeb950fe04b4df942a887fb5": {
+    "paraphrase": "Which collection of data did the researchers work with?",
+    "zh": "这项研究用了哪个数据集？"
+  },
+  "79e61134a6e29141cd19252571ffc92a0b4bc97f": {
+    "paraphrase": "Was any pretrained alternative to BERT included in the experiments?",
+    "zh": "除了 BERT，他们还测试了其他预训练模型吗？"
+  },
+  "8b8adb1d5a1824c8995b3eba668745c44f61c9c6": {
+    "paraphrase": "Does the analysis extend beyond English-language material?",
+    "zh": "这项分析是否只用了英语数据？"
+  },
+  "1f40adc719d8ccda81e7e90525b577f5698b5aad": {
+    "paraphrase": "Which surrounding information contributes to the vector representation of an entity?",
+    "zh": "计算实体的向量表示时，用了哪些上下文信息？"
+  },
+  "230ff86b7b90b87c33c53014bb1e9c582dfc107f": {
+    "paraphrase": "Which types of linguistic morphology does the study cover?",
+    "zh": "研究考虑了哪些语言形态类型？"
+  },
+  "9b868c7d17852f46a8fe725f24cb9548fdbd2b05": {
+    "paraphrase": "Which collection supplied the training examples?",
+    "zh": "训练用的是哪个数据集？"
+  },
+  "2b75df325c98b761faf2fecf6e71ac7366eb15ea": {
+    "paraphrase": "Does the model work equally well for languages with little morphology and those with rich morphology?",
+    "zh": "对于形态变化较少和形态复杂的语言，模型的表现有差别吗？"
+  },
+  "272defe245d1c5c091d3bc51399181da2da5e5f0": {
+    "paraphrase": "From which knowledge repository are the facts fetched?",
+    "zh": "他们从哪个知识库检索事实？"
+  },
+  "ff2b58c90784eda6dddd8a92028e6432442c1093": {
+    "paraphrase": "What is the margin of improvement over the comparison systems?",
+    "zh": "他们比基线方法高出多少？"
+  },
+  "38289bd9592db4d3670b65a0fef1fe8a309fee61": {
+    "paraphrase": "Which kinds of classification models were fitted in the study?",
+    "zh": "他们训练了哪些分类器？"
+  },
+  "361f330d3232681f1a13c6d59abb6c18246e7b35": {
+    "paraphrase": "Was the model trained to learn multiple tasks jointly?",
+    "zh": "他们有没有使用多任务学习？"
+  }
+}
