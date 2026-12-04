@@ -1,0 +1,1272 @@
+{
+  "benchmark": "SWE-bench Lite, original frozen ten-case subset",
+  "solver_revision": "ac67452bac14030075c2ae7c6c62ce4129fb7bc6",
+  "model": "deepseek-flash",
+  "solver_config_sha256": "6d5781a448f6816bdaf983898fff32618a68728841b3f52a444f1f84f3ecf3a4",
+  "start": "2026-12-04T13:46:54.921471+00:00",
+  "end": "2026-12-04T13:57:17.259826+00:00",
+  "account_delta": {
+    "CNY": "0.48"
+  },
+  "controls": {
+    "pallets__flask-4045": {
+      "image": "sha256:eb1dbad0bec80dc4db9f891ebe2fb46dcc244c525d587769f379a5f0a60023bb",
+      "source": "5aafe64c2d96d83df7583f3e0739ec652ddb385b194405820195b31edb42cccd",
+      "grader": "sha256:1425b0801ddf4b2607e552e56516cce3d389bab0a3ce06f58e6fa6a7835c703c",
+      "task_sha256": "5ee5fe9bedd6696ba071f2b47fc6b05374b723ae573bf8113506ccb5be1a6587",
+      "public_check": "tests/test_blueprints.py::test_blueprint_specific_error_handling"
+    },
+    "pytest-dev__pytest-7373": {
+      "image": "sha256:c6f9f8099fcc4aa4211698b097466c09314ec2c31acc545c9b8977fdb17e0223",
+      "source": "fe80e62cd17d7ce4cbbd0e9938d2f06be9be37ed63e326cd4b7f76e8767d6d45",
+      "grader": "sha256:f54aca361060d4daad66263a4233589286af074725785be8c893b7f30b697190",
+      "task_sha256": "dd29c291a6aeab4f67162f540d8211bcc9dcbada6eae3ef35876cad65ebe7947",
+      "public_check": "testing/test_mark.py::TestMark::test_mark_with_param"
+    },
+    "sympy__sympy-12419": {
+      "image": "sha256:13a674dbf1fde24f7f7b3f1045cabf8386b5f3e5a5c965015c659cb6df13ee55",
+      "source": "103ca4e7dd25585a7ffdf28dc49b630a9ee654619fbab389bfcf2e27e276c6e7",
+      "grader": "sha256:f78a02916b66645a5325eb515192081890cfc77a103202d5b611d3b2d4b77893",
+      "task_sha256": "b8d778b947dae8bdd52b8562c604a49bfc0f8bbe6ee92432c22f9c3b7988a715",
+      "public_check": "sympy/matrices/expressions/tests/test_matexpr.py::test_shape"
+    },
+    "pylint-dev__pylint-5859": {
+      "image": "sha256:e591f826ddd604b3ea6bb48f7475a44a63965bc38c098762d436ce55d0a5a7f8",
+      "source": "2c74d8e22c6f2e6347dcbaeb2c04cbfa1e1ec558965c0bb83df0ec50610f4caf",
+      "grader": "sha256:12412d9d1d7a06b8fa30dd0ff14ae67177fffee77d1e6ac277606fb7334837cf",
+      "task_sha256": "a3f432c468030211a00338287c131ee2c97721188a883e959445f69b50c2bdea",
+      "public_check": "tests/checkers/unittest_misc.py::TestFixme::test_fixme_with_message"
+    },
+    "sphinx-doc__sphinx-8595": {
+      "image": "sha256:05a5ed8c345175c621ca77d134434dde4163c0774c884bb2e63e9cd6fc57d5fa",
+      "source": "8f05917f50e5e2f0fe8a242befc0993481e305577c4e2a222303c66cf389b5d2",
+      "grader": "sha256:d24f9894d781546578028592ad7630cb40973b69af4705582b5e274afc573628",
+      "task_sha256": "37ab1d933b40a67b98016b8be6f4fedbec382bc328d5bf246e82dc74b99ad1bb",
+      "public_check": "tests/test_ext_autodoc.py::test_parse_name"
+    },
+    "pallets__flask-5063": {
+      "image": "sha256:2b67eeab56c0e30d00d5e4d6f2a2acd9f6544b686b74ee76f3fa837528dced6a",
+      "source": "86320b986a8b5d3b3b3b92537822e004baf94086ebd2e8d0791aa658d207d687",
+      "grader": "sha256:05369549db34553599f6f96d65ee9c75173c02d9285d283422f6b6e49f0b8df2",
+      "task_sha256": "568f6707cbd0d6ee1e95cd20bc4722352a4b241e2710310946c45f95f6a8c647",
+      "public_check": "tests/test_cli.py::test_cli_name"
+    },
+    "pytest-dev__pytest-7432": {
+      "image": "sha256:c6f9f8099fcc4aa4211698b097466c09314ec2c31acc545c9b8977fdb17e0223",
+      "source": "fd153367c4a897a66343473eac81501b77a474efecb201233834369b8e22bc1b",
+      "grader": "sha256:5ec7065f9477542610ea5137247539d8f1c9762112803b0690d5ccb2e64d2f07",
+      "task_sha256": "cedda1e16297cee3385b44c3e4e5dd70a17c0edab30589d916412c42c7330f01",
+      "public_check": "testing/test_skipping.py::TestEvaluation::test_no_marker"
+    },
+    "sympy__sympy-12454": {
+      "image": "sha256:13a674dbf1fde24f7f7b3f1045cabf8386b5f3e5a5c965015c659cb6df13ee55",
+      "source": "c3b0c918d29c3bd12fa50232073e6af89f1b09fe90ab72f3cc30c867dcfc8893",
+      "grader": "sha256:2eea525d4f7b0399e7b9de20458e0499ab364d4780f51c6a8252d32190716640",
+      "task_sha256": "e70568359b55e95e33e0166cf85f008b53924c79daf345a58944749771f7190d",
+      "public_check": "sympy/matrices/tests/test_matrices.py::test_addition"
+    },
+    "pylint-dev__pylint-6506": {
+      "image": "sha256:a129f4b10f8e72d7e2bf4435f90007f5768e0af8e823c2ca14db835d27e0f283",
+      "source": "406faf69fe6300c56b5bc081df27a66b510e236573e62d05d59d6835b3f58c10",
+      "grader": "sha256:f2304d2a6461bc098bc872efc4474b34b54eec72f5a87bacc0509a88ba52fb2d",
+      "task_sha256": "eb0b58497fee01ab2e2888260c7afcfb549ff609d9efa82ed6afc0976fa17fa1",
+      "public_check": "tests/config/test_argparse_config.py::TestArgparseOptionsProviderMixin::test_logger_without_options"
+    },
+    "sphinx-doc__sphinx-8627": {
+      "image": "sha256:05a5ed8c345175c621ca77d134434dde4163c0774c884bb2e63e9cd6fc57d5fa",
+      "source": "ddc3ebc8e6874e7ff7649f1a41cb08c17b4ddd3a05d8244dc52c6cf0564efe5f",
+      "grader": "sha256:04021b2c427e043e32f595a6de6c91e0f575eec3b23fbe50a42fc7c9249f0498",
+      "task_sha256": "62ff80d16fbf2cfd76b650db0b07d6eeda570f19e0931cafd6232ed7a6682c3b",
+      "public_check": "tests/test_util_typing.py::test_restify_type_hints_containers"
+    }
+  },
+  "totals": {
+    "current": {
+      "resolved": 6,
+      "cache_hit": 4895360,
+      "cache_miss": 224404,
+      "input_tokens": 5119764,
+      "output_tokens": 70983,
+      "total_tokens": 5190747,
+      "requests": 285,
+      "tools": 337,
+      "receipts": 285,
+      "cost_cny": "0.60624320"
+    },
+    "previous": {
+      "resolved": 3,
+      "cache_hit": 5447936,
+      "cache_miss": 225584,
+      "input_tokens": 5673520,
+      "output_tokens": 72404,
+      "total_tokens": 5745924,
+      "requests": 310,
+      "tools": 390,
+      "receipts": 310,
+      "cost_cny": "0.62415872"
+    },
+    "original": {
+      "resolved": 4,
+      "cache_hit": 5665664,
+      "cache_miss": 301675,
+      "input_tokens": 5967339,
+      "output_tokens": 73120,
+      "total_tokens": 6040459,
+      "requests": 311,
+      "tools": 393,
+      "receipts": 311,
+      "cost_cny": "0.70746828"
+    },
+    "pi": {
+      "resolved": 4,
+      "cache_hit": 3650816,
+      "cache_miss": 151084,
+      "input_tokens": 3801900,
+      "output_tokens": 50283,
+      "total_tokens": 3852183,
+      "requests": 311,
+      "tools": 325,
+      "receipts": 311,
+      "cost_cny": "0.42523232"
+    }
+  },
+  "cases": [
+    {
+      "instance_id": "pallets__flask-4045",
+      "current": {
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "COMPLETED",
+        "run_id": "run_1683f77191c7407491610742f01a9197",
+        "requests": 17,
+        "tools": 25,
+        "receipts": 17,
+        "cache_hit": 241024,
+        "cache_miss": 28939,
+        "input_tokens": 269963,
+        "output_tokens": 5000,
+        "total_tokens": 274963,
+        "cost_cny": "0.05375948",
+        "wall_seconds": 106.16,
+        "peak_requests": 0,
+        "delivery": {
+          "status": "passed",
+          "summary": "Python 3.9.25 语法检查通过（3 个文件）",
+          "details": []
+        },
+        "patch_sha256": "a68c3c4e21ec623fc096cd715bceb1a1072c4ae355b68ca242b8ba2142b5f4dc",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 50,
+            "failure": 0
+          }
+        }
+      },
+      "previous": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 489224,
+        "cache_hit": 459264,
+        "cache_miss": 29960,
+        "output_tokens": 6413,
+        "total_tokens": 495637,
+        "cost_cny": "0.06479728",
+        "requests": 26,
+        "receipts": 26,
+        "tools": 41,
+        "stop": "COMPLETED",
+        "wall_seconds": 129.49,
+        "patch_sha256": "d92cb7cc58e040b932ebbe5d8cafe05f5172e9c11b36e656b9fb512e4b76dfa0",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 50,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T17:01:16.386128+00:00",
+        "run_id": "run_362152ad00ef4e5b8cb47feb4b5b937d"
+      },
+      "original": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 833534,
+        "cache_hit": 742400,
+        "cache_miss": 91134,
+        "output_tokens": 6497,
+        "total_tokens": 840031,
+        "cost_cny": "0.13197",
+        "requests": 32,
+        "receipts": 32,
+        "tools": 48,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "wall_seconds": 132.77,
+        "patch_sha256": "82849bb9835bc5eb16c5596f6b0bc03e61e8ce763bdfd497855cd792842d4633",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 50,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:38:30.258892+00:00",
+        "run_id": "run_96736d128e884c90bcd6fcf0932631ec"
+      },
+      "pi": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 188596,
+        "cache_hit": 176512,
+        "cache_miss": 12084,
+        "output_tokens": 4505,
+        "total_tokens": 193101,
+        "cost_cny": "0.03363424",
+        "requests": 19,
+        "receipts": 19,
+        "tools": 28,
+        "stop": "stop",
+        "wall_seconds": 52.0,
+        "patch_sha256": "0967a9ce604a2717d5d01df184eeaad0b239859efd98d8cf93c43b19fd51abba",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 50,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:38:30.258892+00:00",
+        "run_id": null
+      }
+    },
+    {
+      "instance_id": "pytest-dev__pytest-7373",
+      "current": {
+        "result": "resolved",
+        "resolved": true,
+        "stop": "COMPLETED",
+        "run_id": "run_e155d330fca1492b81f2368ce100e7f4",
+        "requests": 22,
+        "tools": 23,
+        "receipts": 22,
+        "cache_hit": 165120,
+        "cache_miss": 9069,
+        "input_tokens": 174189,
+        "output_tokens": 3413,
+        "total_tokens": 177602,
+        "cost_cny": "0.02602340",
+        "wall_seconds": 114.22,
+        "peak_requests": 0,
+        "delivery": {
+          "status": "passed",
+          "summary": "Python 3.9.25 语法检查通过（2 个文件）",
+          "details": []
+        },
+        "patch_sha256": "ce757cb74a8bd6133f2f18a86262a53d0c9e1d4d73750f1d17b6cb384231e770",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 81,
+            "failure": 0
+          }
+        }
+      },
+      "previous": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 410009,
+        "cache_hit": 391808,
+        "cache_miss": 18201,
+        "output_tokens": 5060,
+        "total_tokens": 415069,
+        "cost_cny": "0.04627716",
+        "requests": 29,
+        "receipts": 29,
+        "tools": 36,
+        "stop": "COMPLETED",
+        "wall_seconds": 106.39,
+        "patch_sha256": "91e3324f590312d83bfcc53439715e8f24f3a08f31a46d247f62d2999f9403d4",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 81,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T16:54:56.572465+00:00",
+        "run_id": "run_ee7d3567a41c47baad9f14ea246f483f"
+      },
+      "original": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 788962,
+        "cache_hit": 760832,
+        "cache_miss": 28130,
+        "output_tokens": 7233,
+        "total_tokens": 796195,
+        "cost_cny": "0.07227864",
+        "requests": 44,
+        "receipts": 44,
+        "tools": 52,
+        "stop": "COMPLETED",
+        "wall_seconds": 230.91,
+        "patch_sha256": "1a6ff67d3064d2e3f9134bbba275f1e8bbfc45dca836af0a0f61a7978da3c485",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 81,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:38:30.266460+00:00",
+        "run_id": "run_28fc4f56d4ea44d1927c48c326f7ee43"
+      },
+      "pi": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 94681,
+        "cache_hit": 88704,
+        "cache_miss": 5977,
+        "output_tokens": 2757,
+        "total_tokens": 97438,
+        "cost_cny": "0.01877908",
+        "requests": 16,
+        "receipts": 16,
+        "tools": 15,
+        "stop": "stop",
+        "wall_seconds": 41.52,
+        "patch_sha256": "225fe26911335712726422e057721578df842ed66ac91463333851ebe2f87da9",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 81,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:38:30.266460+00:00",
+        "run_id": null
+      }
+    },
+    {
+      "instance_id": "sympy__sympy-12419",
+      "current": {
+        "result": "resolved",
+        "resolved": true,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "run_id": "run_8f174fb13cda4189a5f394c9160db298",
+        "requests": 37,
+        "tools": 46,
+        "receipts": 37,
+        "cache_hit": 822656,
+        "cache_miss": 32508,
+        "input_tokens": 855164,
+        "output_tokens": 17414,
+        "total_tokens": 872578,
+        "cost_cny": "0.11861712",
+        "wall_seconds": 294.45,
+        "peak_requests": 0,
+        "delivery": {
+          "status": "passed",
+          "summary": "Python 3.9.25 语法检查通过（1 个文件）",
+          "details": []
+        },
+        "patch_sha256": "a64c6c786419dcf3aedb577ea8793c4af7e6e4b3ef48a50e034f5d9109ded8b8",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 25,
+            "failure": 0
+          }
+        }
+      },
+      "previous": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 859662,
+        "cache_hit": 832128,
+        "cache_miss": 27534,
+        "output_tokens": 12335,
+        "total_tokens": 871997,
+        "cost_cny": "0.09351656",
+        "requests": 37,
+        "receipts": 37,
+        "tools": 46,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "wall_seconds": 216.05,
+        "patch_sha256": "e969135ca26944c1c5c8d40de7927c3fbe4659fbf4c680e4efd45e9dedf12ed4",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 25,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T17:01:16.384638+00:00",
+        "run_id": "run_abda6eb702fb47af897ffac66832056d"
+      },
+      "original": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 862377,
+        "cache_hit": 827776,
+        "cache_miss": 34601,
+        "output_tokens": 6574,
+        "total_tokens": 868951,
+        "cost_cny": "0.07745252",
+        "requests": 38,
+        "receipts": 38,
+        "tools": 46,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "wall_seconds": 212.84,
+        "patch_sha256": "e177c01043f1da1ecf3a3384967c8e7254bb29c9178d48c9c5be30ba9d33c525",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 25,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:39:22.265586+00:00",
+        "run_id": "run_b6fc98c86145476bb3e10f479952acc9"
+      },
+      "pi": {
+        "resolved": false,
+        "result": "empty",
+        "input_tokens": 574653,
+        "cache_hit": 555136,
+        "cache_miss": 19517,
+        "output_tokens": 6581,
+        "total_tokens": 581234,
+        "cost_cny": "0.05694372",
+        "requests": 45,
+        "receipts": 45,
+        "tools": 46,
+        "stop": "MODEL_TURN_OR_TIME_BUDGET",
+        "wall_seconds": 121.81,
+        "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tests": {},
+        "start_utc": "2026-12-03T15:39:14.802781+00:00",
+        "run_id": null
+      }
+    },
+    {
+      "instance_id": "pylint-dev__pylint-5859",
+      "current": {
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "run_id": "run_eb1246142abf4f9d94916aba653d3500",
+        "requests": 40,
+        "tools": 41,
+        "receipts": 40,
+        "cache_hit": 830464,
+        "cache_miss": 32339,
+        "input_tokens": 862803,
+        "output_tokens": 5768,
+        "total_tokens": 868571,
+        "cost_cny": "0.07202028",
+        "wall_seconds": 196.86,
+        "peak_requests": 0,
+        "delivery": {
+          "status": "passed",
+          "summary": "Python 3.9.25 语法检查通过（2 个文件）",
+          "details": []
+        },
+        "patch_sha256": "d3cc98a7710b3c8610a858d0b61b085ee0fe3144f6b9f00b23b88002ede6d3f0",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 4,
+            "failure": 6
+          }
+        }
+      },
+      "previous": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 837027,
+        "cache_hit": 813824,
+        "cache_miss": 23203,
+        "output_tokens": 8948,
+        "total_tokens": 845975,
+        "cost_cny": "0.07527148",
+        "requests": 45,
+        "receipts": 45,
+        "tools": 48,
+        "stop": "MODEL_TURN_BUDGET",
+        "wall_seconds": 191.11,
+        "patch_sha256": "e11e60850d0bde4f546a3aeade4963eab077e7bf63988e7b476c944433e14c63",
+        "tests": {},
+        "start_utc": "2026-12-03T17:01:16.386128+00:00",
+        "run_id": "run_6f6575318f384ba9b2ba5cb5f2de0766"
+      },
+      "original": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 861467,
+        "cache_hit": 839040,
+        "cache_miss": 22427,
+        "output_tokens": 13430,
+        "total_tokens": 874897,
+        "cost_cny": "0.0929278",
+        "requests": 43,
+        "receipts": 43,
+        "tools": 52,
+        "stop": "COMPLETED",
+        "wall_seconds": 166.84,
+        "patch_sha256": "b7f3d0658f83ec014fceb39e5580212d3a165ed3f3a029a7d2f4ca0a31089c72",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 10,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:40:43.051105+00:00",
+        "run_id": "run_f272cfa250054f29ad3d21c1a6517531"
+      },
+      "pi": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 574721,
+        "cache_hit": 552704,
+        "cache_miss": 22017,
+        "output_tokens": 4578,
+        "total_tokens": 579299,
+        "cost_cny": "0.05138308",
+        "requests": 45,
+        "receipts": 45,
+        "tools": 47,
+        "stop": "MODEL_TURN_OR_TIME_BUDGET",
+        "wall_seconds": 74.92,
+        "patch_sha256": "6ccded20048007e7627c0e1377d18bcfb54f5fe13000146d98299d921d10721a",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 10,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:41:16.623136+00:00",
+        "run_id": null
+      }
+    },
+    {
+      "instance_id": "sphinx-doc__sphinx-8595",
+      "current": {
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "COMPLETED",
+        "run_id": "run_dac3dd9698964b35b0eb1926930656c4",
+        "requests": 15,
+        "tools": 18,
+        "receipts": 15,
+        "cache_hit": 124032,
+        "cache_miss": 10687,
+        "input_tokens": 134719,
+        "output_tokens": 2600,
+        "total_tokens": 137319,
+        "cost_cny": "0.02356764",
+        "wall_seconds": 83.73,
+        "peak_requests": 0,
+        "delivery": {
+          "status": "passed",
+          "summary": "Python 3.9.25 语法检查通过（3 个文件）",
+          "details": []
+        },
+        "patch_sha256": "e1bd87d7dbf73d3cc0d977f877ecd1ca79ec48a051519801ac9189576737424e",
+        "tests": {}
+      },
+      "previous": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 102495,
+        "cache_hit": 91520,
+        "cache_miss": 10975,
+        "output_tokens": 2416,
+        "total_tokens": 104911,
+        "cost_cny": "0.0224694",
+        "requests": 12,
+        "receipts": 12,
+        "tools": 18,
+        "stop": "COMPLETED",
+        "wall_seconds": 76.98,
+        "patch_sha256": "4025c0bf8afbe4d44b4bf370b95a0d0c301f6ff49389d3a908974084790ad6c4",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 0,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T17:03:25.956503+00:00",
+        "run_id": "run_cf6329b12d7e4e2f92f8452d384d5cf2"
+      },
+      "original": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 192928,
+        "cache_hit": 179840,
+        "cache_miss": 13088,
+        "output_tokens": 3249,
+        "total_tokens": 196177,
+        "cost_cny": "0.0296808",
+        "requests": 18,
+        "receipts": 18,
+        "tools": 26,
+        "stop": "COMPLETED",
+        "wall_seconds": 96.64,
+        "patch_sha256": "6fa6f929c6ccd89bd70b50cfb56683b80a1c16a1162cbc864a4d1a743d226feb",
+        "tests": {},
+        "start_utc": "2026-12-03T15:42:31.538663+00:00",
+        "run_id": "run_5ff4caf632104c2db66e1766d4a2965c"
+      },
+      "pi": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 91912,
+        "cache_hit": 82944,
+        "cache_miss": 8968,
+        "output_tokens": 1675,
+        "total_tokens": 93587,
+        "cost_cny": "0.01732688",
+        "requests": 15,
+        "receipts": 15,
+        "tools": 14,
+        "stop": "stop",
+        "wall_seconds": 24.22,
+        "patch_sha256": "6c852c6ce3532193fffbc0b050e66f2684c6fb54cd0364dbaf67810eee909908",
+        "tests": {},
+        "start_utc": "2026-12-03T15:42:21.183585+00:00",
+        "run_id": null
+      }
+    },
+    {
+      "instance_id": "pallets__flask-5063",
+      "current": {
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "run_id": "run_3eada9896af543b4ac96d133bd02c00a",
+        "requests": 43,
+        "tools": 50,
+        "receipts": 43,
+        "cache_hit": 861184,
+        "cache_miss": 21611,
+        "input_tokens": 882795,
+        "output_tokens": 13594,
+        "total_tokens": 896389,
+        "cost_cny": "0.09321068",
+        "wall_seconds": 182.76,
+        "peak_requests": 0,
+        "delivery": {
+          "status": "passed",
+          "summary": "Python 3.9.25 语法检查通过（1 个文件）",
+          "details": []
+        },
+        "patch_sha256": "82f51ad2f667aa2ecb58846209ff39e7d0b4ebf71111cad7f2f09b00ac7874bb",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 53,
+            "failure": 1
+          }
+        }
+      },
+      "previous": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 878829,
+        "cache_hit": 854144,
+        "cache_miss": 24685,
+        "output_tokens": 11659,
+        "total_tokens": 890488,
+        "cost_cny": "0.08840388",
+        "requests": 40,
+        "receipts": 40,
+        "tools": 52,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "wall_seconds": 143.69,
+        "patch_sha256": "070e51ca1447a0680be83e1b2c184841d0e9e9798525ada3de2dcd2bbd5f77c9",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 54,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T17:04:27.765847+00:00",
+        "run_id": "run_b5145d4067d242679e71fbc6f499ac85"
+      },
+      "original": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 392252,
+        "cache_hit": 372480,
+        "cache_miss": 19772,
+        "output_tokens": 6161,
+        "total_tokens": 398413,
+        "cost_cny": "0.0518656",
+        "requests": 29,
+        "receipts": 29,
+        "tools": 40,
+        "stop": "COMPLETED",
+        "wall_seconds": 119.55,
+        "patch_sha256": "9b46eb1326da2689d3f8bc79e1a9485056d4b55c18f4404544184995bb9f7025",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 54,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:42:45.429941+00:00",
+        "run_id": "run_5a47f0c230944906b771a7cc96b07a0f"
+      },
+      "pi": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 353719,
+        "cache_hit": 340992,
+        "cache_miss": 12727,
+        "output_tokens": 7172,
+        "total_tokens": 360891,
+        "cost_cny": "0.04823484",
+        "requests": 33,
+        "receipts": 33,
+        "tools": 33,
+        "stop": "stop",
+        "wall_seconds": 71.64,
+        "patch_sha256": "305d202f40b28d4aa80184b8c3c7eb1332a3fdfb7bb1a9e01ce2b51bdcb0f746",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 52,
+            "failure": 2
+          }
+        },
+        "start_utc": "2026-12-03T15:42:55.112354+00:00",
+        "run_id": null
+      }
+    },
+    {
+      "instance_id": "pytest-dev__pytest-7432",
+      "current": {
+        "result": "resolved",
+        "resolved": true,
+        "stop": "COMPLETED",
+        "run_id": "run_db6487f13ad242eab180afb98d89f343",
+        "requests": 19,
+        "tools": 24,
+        "receipts": 19,
+        "cache_hit": 244224,
+        "cache_miss": 18660,
+        "input_tokens": 262884,
+        "output_tokens": 5119,
+        "total_tokens": 268003,
+        "cost_cny": "0.04402048",
+        "wall_seconds": 129.03,
+        "peak_requests": 0,
+        "delivery": {
+          "status": "passed",
+          "summary": "Python 3.9.25 语法检查通过（2 个文件）",
+          "details": []
+        },
+        "patch_sha256": "5cce40dc18f89f949e53b4450a0f54a263b60c870dc81639ccb99ca2df870068",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 77,
+            "failure": 0
+          }
+        }
+      },
+      "previous": {
+        "resolved": false,
+        "result": "patch_apply_failed",
+        "input_tokens": 674098,
+        "cache_hit": 650880,
+        "cache_miss": 23218,
+        "output_tokens": 9096,
+        "total_tokens": 683194,
+        "cost_cny": "0.0726196",
+        "requests": 37,
+        "receipts": 37,
+        "tools": 46,
+        "stop": "COMPLETED",
+        "wall_seconds": 209.23,
+        "patch_sha256": "2b02defa5df333d520599529a60c6e67fb1e35f0c9f918019cb88d124d77f080",
+        "tests": {},
+        "start_utc": "2026-12-03T17:04:42.909704+00:00",
+        "run_id": "run_374d00dd7036435ebdab962fc097abfc"
+      },
+      "original": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 514128,
+        "cache_hit": 496384,
+        "cache_miss": 17744,
+        "output_tokens": 8282,
+        "total_tokens": 522410,
+        "cost_cny": "0.06079968",
+        "requests": 30,
+        "receipts": 30,
+        "tools": 37,
+        "stop": "COMPLETED",
+        "wall_seconds": 273.05,
+        "patch_sha256": "6487db2b308f7f846d8b2e9eecd816031ca3707c75cac211ef0f536926c9b651",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 77,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:44:06.762158+00:00",
+        "run_id": "run_d870275c80a5487090695af19a64a748"
+      },
+      "pi": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 157826,
+        "cache_hit": 149504,
+        "cache_miss": 8322,
+        "output_tokens": 2873,
+        "total_tokens": 160699,
+        "cost_cny": "0.02280408",
+        "requests": 22,
+        "receipts": 22,
+        "tools": 23,
+        "stop": "stop",
+        "wall_seconds": 67.56,
+        "patch_sha256": "5849b135abe6ab3e286806f82d21d9600eb07e4cc146494579e157d7a5bf7f5a",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 77,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:43:29.936421+00:00",
+        "run_id": null
+      }
+    },
+    {
+      "instance_id": "sympy__sympy-12454",
+      "current": {
+        "result": "resolved",
+        "resolved": true,
+        "stop": "COMPLETED",
+        "run_id": "run_67e281c9a8004d9d96db1d0342585a8e",
+        "requests": 23,
+        "tools": 30,
+        "receipts": 23,
+        "cache_hit": 414464,
+        "cache_miss": 27673,
+        "input_tokens": 442137,
+        "output_tokens": 5616,
+        "total_tokens": 447753,
+        "cost_cny": "0.05842628",
+        "wall_seconds": 207.41,
+        "peak_requests": 0,
+        "delivery": {
+          "status": "passed",
+          "summary": "Python 3.9.25 语法检查通过（3 个文件）",
+          "details": []
+        },
+        "patch_sha256": "9769d5801464bb444f59e6fa4487fa6b9d332b75692240e770fcd9a13229d4c8",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 2,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 134,
+            "failure": 0
+          }
+        }
+      },
+      "previous": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 243222,
+        "cache_hit": 221440,
+        "cache_miss": 21782,
+        "output_tokens": 4780,
+        "total_tokens": 248002,
+        "cost_cny": "0.0453308",
+        "requests": 17,
+        "receipts": 17,
+        "tools": 26,
+        "stop": "COMPLETED",
+        "wall_seconds": 155.26,
+        "patch_sha256": "267b5d5d2954e9fa60f7262d29f8c47563704e7f5d44ffeb225a2272903418c6",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 134,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T17:04:52.566739+00:00",
+        "run_id": "run_d1d540a07d124467a4bfa7eca2d3cb2e"
+      },
+      "original": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 273820,
+        "cache_hit": 247424,
+        "cache_miss": 26396,
+        "output_tokens": 5458,
+        "total_tokens": 279278,
+        "cost_cny": "0.05317648",
+        "requests": 16,
+        "receipts": 16,
+        "tools": 22,
+        "stop": "COMPLETED",
+        "wall_seconds": 173.06,
+        "patch_sha256": "e958e7dec32432a6dcf443da843c50e63b78fb32f6b6f7ad32374e9ec7bd585d",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 134,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:44:08.212116+00:00",
+        "run_id": "run_a2850f88745946acb1a15c4b3484bf95"
+      },
+      "pi": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 485313,
+        "cache_hit": 471424,
+        "cache_miss": 13889,
+        "output_tokens": 9343,
+        "total_tokens": 494656,
+        "cost_cny": "0.06068948",
+        "requests": 37,
+        "receipts": 37,
+        "tools": 36,
+        "stop": "stop",
+        "wall_seconds": 225.33,
+        "patch_sha256": "05937bf81c4b6d22badc5d935bf65adfc543b6d798b10f3f26799c46289ce1f4",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 2,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 134,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:44:37.496653+00:00",
+        "run_id": null
+      }
+    },
+    {
+      "instance_id": "pylint-dev__pylint-6506",
+      "current": {
+        "result": "resolved",
+        "resolved": true,
+        "stop": "COMPLETED",
+        "run_id": "run_cb749d9ccab44a7cbbf61614cc2d40cd",
+        "requests": 26,
+        "tools": 32,
+        "receipts": 26,
+        "cache_hit": 348800,
+        "cache_miss": 16539,
+        "input_tokens": 365339,
+        "output_tokens": 4504,
+        "total_tokens": 369843,
+        "cost_cny": "0.04153100",
+        "wall_seconds": 141.77,
+        "peak_requests": 0,
+        "delivery": {
+          "status": "passed",
+          "summary": "Python 3.9.25 语法检查通过（2 个文件）",
+          "details": []
+        },
+        "patch_sha256": "e2d0aa7dff40244c594e43aa3ea8434e6131eea208e4386cc04462fd8ed192b0",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 2,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 6,
+            "failure": 0
+          }
+        }
+      },
+      "previous": {
+        "resolved": true,
+        "result": "resolved",
+        "input_tokens": 331636,
+        "cache_hit": 315008,
+        "cache_miss": 16628,
+        "output_tokens": 4148,
+        "total_tokens": 335784,
+        "cost_cny": "0.03952016",
+        "requests": 24,
+        "receipts": 24,
+        "tools": 33,
+        "stop": "COMPLETED",
+        "wall_seconds": 144.27,
+        "patch_sha256": "45deafdb2db7e4693657807175403bf7fc7a8ecab0c598b62e10f66531ad3493",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 2,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 6,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T17:06:51.400965+00:00",
+        "run_id": "run_01f2a6094555405fa07a552cdeaa82f1"
+      },
+      "original": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 391535,
+        "cache_hit": 370432,
+        "cache_miss": 21103,
+        "output_tokens": 4385,
+        "total_tokens": 395920,
+        "cost_cny": "0.04605164",
+        "requests": 25,
+        "receipts": 25,
+        "tools": 32,
+        "stop": "COMPLETED",
+        "wall_seconds": 157.53,
+        "patch_sha256": "b9b4b2a4a596f7b1852d23dfd53d5c3ae7c510510354bab19f1a3d41696d3e90",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 6,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:46:40.527972+00:00",
+        "run_id": "run_5bb4f6cbbc8649ab87fbb84c347e9981"
+      },
+      "pi": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 433680,
+        "cache_hit": 417536,
+        "cache_miss": 16144,
+        "output_tokens": 5820,
+        "total_tokens": 439500,
+        "cost_cny": "0.04777472",
+        "requests": 34,
+        "receipts": 34,
+        "tools": 33,
+        "stop": "stop",
+        "wall_seconds": 115.53,
+        "patch_sha256": "909d97e6dfb82b35ef89dba3624c4e936f374dad6f449560d88ec70fc6dc36cd",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 6,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T15:44:44.997643+00:00",
+        "run_id": null
+      }
+    },
+    {
+      "instance_id": "sphinx-doc__sphinx-8627",
+      "current": {
+        "result": "resolved",
+        "resolved": true,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "run_id": "run_8b5ac1dcc1ad48ebab4583c9f47ef94e",
+        "requests": 43,
+        "tools": 48,
+        "receipts": 43,
+        "cache_hit": 843392,
+        "cache_miss": 26379,
+        "input_tokens": 869771,
+        "output_tokens": 7955,
+        "total_tokens": 877726,
+        "cost_cny": "0.07506684",
+        "wall_seconds": 198.27,
+        "peak_requests": 0,
+        "delivery": {
+          "status": "passed",
+          "summary": "Python 3.9.25 语法检查通过（1 个文件）",
+          "details": []
+        },
+        "patch_sha256": "3672268901a21876cc4254a34fbbcaca2f1a2eb2e41f1ab5a83379765e42d014",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 2,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 17,
+            "failure": 0
+          }
+        }
+      },
+      "previous": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 847318,
+        "cache_hit": 817920,
+        "cache_miss": 29398,
+        "output_tokens": 7549,
+        "total_tokens": 854867,
+        "cost_cny": "0.0759524",
+        "requests": 43,
+        "receipts": 43,
+        "tools": 44,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "wall_seconds": 148.45,
+        "patch_sha256": "e457e6f6c36b48105e345d47686a17c2e38eae366421e3d3db349e042ae44376",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 17,
+            "failure": 0
+          }
+        },
+        "start_utc": "2026-12-03T17:07:28.003651+00:00",
+        "run_id": "run_09e12bfc013248d4b6210e60ae8ba47d"
+      },
+      "original": {
+        "resolved": false,
+        "result": "unresolved",
+        "input_tokens": 856336,
+        "cache_hit": 829056,
+        "cache_miss": 27280,
+        "output_tokens": 11851,
+        "total_tokens": 868187,
+        "cost_cny": "0.09126512",
+        "requests": 36,
+        "receipts": 36,
+        "tools": 38,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "wall_seconds": 174.62,
+        "patch_sha256": "d9d511d06a864baaa0a7eeed6ed5f5b6bd09b65a448af598680d8424652d959e",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 16,
+            "failure": 1
+          }
+        },
+        "start_utc": "2026-12-03T15:47:01.305497+00:00",
+        "run_id": "run_d17ff7cc80604ecfaefb818623475fb8"
+      },
+      "pi": {
+        "resolved": false,
+        "result": "empty",
+        "input_tokens": 846799,
+        "cache_hit": 815360,
+        "cache_miss": 31439,
+        "output_tokens": 4979,
+        "total_tokens": 851778,
+        "cost_cny": "0.0676622",
+        "requests": 45,
+        "receipts": 45,
+        "tools": 50,
+        "stop": "MODEL_TURN_OR_TIME_BUDGET",
+        "wall_seconds": 87.38,
+        "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tests": {},
+        "start_utc": "2026-12-03T15:48:22.830758+00:00",
+        "run_id": null
+      }
+    }
+  ]
+}
