@@ -15,24 +15,24 @@ FILES = {
 }
 
 
-def install():
-    MODEL_DIR.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=MODEL_DIR) as staging:
-        for remote, expected in FILES.items():
-            target = MODEL_DIR / Path(remote).name
+def install(model_dir=MODEL_DIR, base_url=BASE_URL, files=FILES):
+    model_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=model_dir) as staging:
+        for remote, expected in files.items():
+            target = model_dir / Path(remote).name
             if target.exists():
                 with target.open("rb") as stream:
                     if hashlib.file_digest(stream, "sha256").hexdigest() == expected:
                         continue
             temporary = Path(staging) / target.name
-            with urllib.request.urlopen(f"{BASE_URL}/{remote}", timeout=60) as response:
+            with urllib.request.urlopen(f"{base_url}/{remote}", timeout=60) as response:
                 with temporary.open("wb") as output:
                     shutil.copyfileobj(response, output)
             with temporary.open("rb") as stream:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
                     raise ValueError(f"Digest mismatch for {target.name}")
             temporary.replace(target)
-    print(MODEL_DIR)
+    print(model_dir)
 
 
 if __name__ == "__main__":

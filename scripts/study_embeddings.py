@@ -93,9 +93,9 @@ def dense_ranking(db, filters, args, query):
     return [-negative_id for _, negative_id in heapq.nlargest(DEPTH, scores())]
 
 
-def fuse(lexical, semantic):
+def fuse(lexical, semantic, *, limit=6):
     scores = {}
     for ranking in (lexical, semantic):
         for rank, passage in enumerate(ranking, 1):
             scores[passage] = scores.get(passage, 0.0) + 1 / (10 + rank)
-    return sorted(scores, key=lambda pid: -scores[pid])[:6]
+    return sorted(scores, key=lambda pid: -scores[pid])[:limit]
