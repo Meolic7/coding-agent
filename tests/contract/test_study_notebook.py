@@ -152,3 +152,44 @@ def test_office_text(study, tmp_path, kind, part):
     book = lib.create("资料")
     source = lib.add(book, "上传", kind, buf.getvalue())
     assert lib.read(book, source, 1)["text"] == "原文内容"
+
+
+def test_hybrid_backfills_scoped_passages_and_reuses_vectors(study, tmp_path, monkeypatch):
+    import numpy as np
+    import study_embeddings as embeddings
+
+    path = tmp_path / "library.db"
+    monkeypatch.setattr(embeddings, "model_installed", lambda: False)
+    old = study.Library(path)
+    assert old.retrieval == "bm25"
+    book = old.create("existing")
+    old.add(book, "document", "txt", b"weather")
+    target = old.add(book, "paper", "txt", b"physician")
+    other = old.create("private")
+    old.add(other, "private", "txt", b"another physician")
+    with old.db() as db:
+        db.execute("DROP TABLE study_vectors")
+
+    calls = []
+
+    def encode(texts):
+        calls.extend(texts)
+        return np.array(
+            [[1, 0] if "physician" in t or "doctor" in t else [0, 1] for t in texts],
+            dtype=np.float32,
+        )
+
+    monkeypatch.setattr(embeddings, "model_installed", lambda: True)
+    monkeypatch.setattr(embeddings, "encode", encode)
+    lib = study.Library(path)
+    assert lib.retrieval == "hybrid"
+    assert lib.retrieve(book, "doctor", target)[0]["source"] == target
+    assert calls == ["paper\nphysician", "doctor"]
+    calls.clear()
+    assert study.Library(path).retrieve(book, "doctor")[0]["source"] == target
+    assert calls == ["document\nweather", "doctor"]
+    calls.clear()
+    assert lib.add(book, "paper", "txt", b"physician") == target
+    lib.retrieve(book, "expanded words", semantic_query="doctor")
+    assert calls == ["doctor"]
+    assert lib.retrieve(other, "doctor", target) == []

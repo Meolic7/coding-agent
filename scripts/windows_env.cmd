@@ -7,7 +7,7 @@ if exist "%desktop_uv%" goto sync
 set "desktop_uv=uv.exe"
 where.exe uv.exe >nul 2>&1 && goto sync
 if exist ".venv\Scripts\python.exe" (
-    ".venv\Scripts\python.exe" -I -c "import coding_harness.cli.main, webview, pypdfium2, PIL" >nul 2>&1 && exit /b 0
+    ".venv\Scripts\python.exe" -I -c "import coding_harness.cli.main, webview, pypdfium2, PIL, numpy, onnxruntime, tokenizers" >nul 2>&1 && exit /b 0
 )
 echo Preparing uv for this Windows user. The first launch requires internet access.
 winget install --id astral-sh.uv --exact --source winget --scope user

@@ -97,6 +97,7 @@
     const previous = notebook?.book;
     const added = next.sources.find(s=>previous===next.book && !notebook?.sources.some(old=>old.id===s.id));
     notebook = next;
+    get('study-retrieval').textContent = next.retrieval === 'hybrid' ? '本地混合检索。' : '本地关键词检索。';
     const book = notebook.books.find(b=>b.id===notebook.book);
     get('book-title').textContent = book?.title || '创建第一本学习笔记本';
     for (const id of ['lesson-options','library','lesson-form']) get(id).hidden = !book;

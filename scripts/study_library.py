@@ -13,6 +13,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import pypdfium2 as pdfium
+import study_embeddings as embeddings
 
 MAX_FILE = 32 * 1024 * 1024
 PDF_LOCK = threading.Lock()
@@ -97,7 +98,14 @@ def document_pages(kind, data):
 
 
 class Library:
-    def __init__(self, path):
+    def __init__(self, path, retrieval="auto"):
+        if retrieval == "auto":
+            retrieval = "hybrid" if embeddings.model_installed() else "bm25"
+        if retrieval not in {"bm25", "hybrid"}:
+            raise ValueError("未知检索方式。")
+        if retrieval == "hybrid" and not embeddings.model_installed():
+            raise ValueError("请先运行 scripts/install_study_model.py 安装本地多语检索模型。")
+        self.retrieval = retrieval
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.db() as db:
@@ -113,6 +121,9 @@ class Library:
                 PRIMARY KEY(source,number), FOREIGN KEY(source,number) REFERENCES pages);
             CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(words, book UNINDEXED,
                 source UNINDEXED, page UNINDEXED, excerpt UNINDEXED);
+            CREATE TABLE IF NOT EXISTS study_vectors(encoder TEXT NOT NULL,
+                passage INTEGER NOT NULL, vector BLOB NOT NULL,
+                PRIMARY KEY(encoder,passage)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS lessons(id INTEGER PRIMARY KEY,
                 book INTEGER REFERENCES books,
                 question TEXT, answer TEXT, mode TEXT, refs TEXT);
@@ -142,6 +153,7 @@ class Library:
                 books=books,
                 book=book,
                 modes=list(MODES),
+                retrieval=self.retrieval,
                 research=list(RESEARCH),
                 sources=list(map(dict, sources)),
                 lessons=[dict(r) | {"refs": json.loads(r["refs"])} for r in lessons],
@@ -252,7 +264,7 @@ class Library:
                 raise ValueError("找不到资料或页码。")
             db.execute("INSERT OR REPLACE INTO reading_notes VALUES(?,?,?)", (source, page, note))
 
-    def retrieve(self, book, query, source=None):
+    def retrieve(self, book, query, source=None, *, semantic_query=None):
         terms = list(dict.fromkeys(tokens(query)))[:80]
         filters = "p.book=?"
         args = [book]
@@ -261,11 +273,32 @@ class Library:
             args.append(source)
         select = """SELECT s.id AS source,s.title,s.kind,p.page,p.excerpt FROM passages p
                     JOIN sources s ON s.id=p.source WHERE """
+        expression = " OR ".join('"' + t + '"' for t in terms)
         with self.db() as db:
+            if self.retrieval == "hybrid":
+                lexical = (
+                    [
+                        row[0]
+                        for row in db.execute(
+                            "SELECT p.rowid FROM passages p WHERE "
+                            + filters
+                            + " AND passages MATCH ? ORDER BY rank, p.rowid LIMIT ?",
+                            (*args, expression, embeddings.DEPTH),
+                        )
+                    ]
+                    if terms
+                    else []
+                )
+                dense = embeddings.dense_ranking(db, filters, args, semantic_query or query)
+                best = embeddings.fuse(lexical, dense)
+                return [
+                    dict(db.execute(select + filters + " AND p.rowid=?", (*args, pid)).fetchone())
+                    for pid in best
+                ]
             if terms:
                 matches = db.execute(
                     select + filters + " AND passages MATCH ? ORDER BY rank LIMIT 6",
-                    (*args, " OR ".join('"' + t + '"' for t in terms)),
+                    (*args, expression),
                 ).fetchall()
                 if matches:
                     return list(map(dict, matches))

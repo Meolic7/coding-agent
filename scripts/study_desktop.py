@@ -18,11 +18,12 @@ GROUNDING = (
 
 
 class StudyDesktop:
-    def __init__(self, path, model, choose, save):
+    def __init__(self, path, model, choose, save, *, retrieval="auto"):
         self.path = path
         self.model = model
         self.choose = choose
         self.save = save
+        self.retrieval = retrieval
         self._library = None
         self._operation = threading.Lock()
         self._preview_lock = threading.Lock()
@@ -51,7 +52,7 @@ class StudyDesktop:
             raise ValueError("笔记本正在处理上一步操作。")
         try:
             if self._library is None:
-                self._library = Library(self.path)
+                self._library = Library(self.path, self.retrieval)
             return self._dispatch(self._library, name, data)
         except httpx.HTTPStatusError as exc:
             site = exc.request.url.host
@@ -148,15 +149,25 @@ class StudyDesktop:
 
         def retrieve(terms):
             if mode == "跨论文比较":
-                return [p for sid in compared for p in lib.retrieve(book, terms, sid)[:3]]
-            return lib.retrieve(book, terms, source)
+                return [
+                    p
+                    for sid in compared
+                    for p in lib.retrieve(book, terms, sid, semantic_query=query)[:3]
+                ]
+            return lib.retrieve(book, terms, source, semantic_query=query)
 
         passages = retrieve(query)
         if re.search(r"[\u3400-\u9fff]", query) and any(
             len(re.findall(r"[a-zA-Z]{3,}", p["excerpt"][:500])) > 18 for p in passages
         ):
-            english = services.keywords(query, model)
-            passages = retrieve(english + " " + query)
+            try:
+                english = services.keywords(query, model)
+            except (ValueError, httpx.HTTPError):
+                if lib.retrieval != "hybrid":
+                    raise
+                english = ""
+            if english:
+                passages = retrieve(english + " " + query)
         refs = [r | {"n": i} for i, r in enumerate(passages, 1)]
         if not refs:
             raise ValueError("所选资料中没有可用的文字片段。")
