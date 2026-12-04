@@ -1080,11 +1080,15 @@ class SQLiteStore:
                 },
             )
 
-    def finish_attempt(self, attempt_id: str, result: ToolResult) -> None:
+    def finish_attempt(
+        self, attempt_id: str, result: ToolResult, *, observation: ToolResult | None = None
+    ) -> None:
         with self.transaction():
-            return self._finish_attempt(attempt_id, result)
+            return self._finish_attempt(attempt_id, result, observation=observation)
 
-    def _finish_attempt(self, attempt_id: str, result: ToolResult) -> None:
+    def _finish_attempt(
+        self, attempt_id: str, result: ToolResult, *, observation: ToolResult | None = None
+    ) -> None:
         attempt = self._attempt(attempt_id)
         if attempt.result is not None or result.tool_call_id != attempt.tool_call_id:
             raise ValueError("Duplicate or mismatched tool result")
@@ -1092,9 +1096,11 @@ class SQLiteStore:
             raise ValueError("Unknown execution requires an explicit recovery decision")
         if result.status in {"succeeded", "failed", "cancelled"} and attempt.status != "STARTED":
             raise ValueError("Execution result without started attempt")
-        self._record_attempt_result(attempt, result)
+        self._record_attempt_result(attempt, result, observation=observation)
 
-    def _record_attempt_result(self, attempt: ToolAttempt, result: ToolResult) -> None:
+    def _record_attempt_result(
+        self, attempt: ToolAttempt, result: ToolResult, *, observation: ToolResult | None = None
+    ) -> None:
         self._save_attempt(
             attempt.model_copy(
                 update={
@@ -1104,7 +1110,9 @@ class SQLiteStore:
                 }
             )
         )
-        self._message(Message(run_id=attempt.run_id, role="tool", tool_result=result))
+        self._message(
+            Message(run_id=attempt.run_id, role="tool", tool_result=observation or result)
+        )
         path = attempt.action.arguments.get("path")
         if (
             attempt.action.tool_name == "read_file"

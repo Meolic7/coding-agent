@@ -68,6 +68,7 @@ from coding_harness.state.recovered_runs import RecoveredRun, RecoveredRunReject
 from coding_harness.state.sqlite import SQLiteStore
 from coding_harness.state.trials import RegistryRejected, TrialRegistry
 from coding_harness.testing import InMemoryRunner
+from coding_harness.tools.compact import CompactResults
 from coding_harness.tools.executor import Gateway
 
 type DemoScenario = Literal["success", "denied", "budget", "model-error", "stream-interrupted"]
@@ -620,6 +621,9 @@ def _assemble_docker(
         result_capture=DockerResultCapture(state_dir / "runs", artifact_root=state_dir),
         dependency_approval=dependencies,
         investigations=investigations,
+        compact_results=CompactResults(artifacts)
+        if config.model and config.model.tool_result_format == "compact"
+        else None,
     )
     application = Application(
         model,

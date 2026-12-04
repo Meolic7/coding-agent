@@ -34,6 +34,7 @@ from coding_harness.contracts.types import (
     tool_operation_id,
 )
 from coding_harness.policy.approvals import ApprovalService
+from coding_harness.tools.compact import CompactResults
 from coding_harness.tools.progress import ToolProgress
 from coding_harness.tools.schema import definitions, normalize, validation_feedback
 from coding_harness.tools.verification import (
@@ -146,12 +147,14 @@ class Gateway:
         result_capture: ResultCapture | None = None,
         dependency_approval: "DependencyApproval | None" = None,
         investigations: "Investigations | None" = None,
+        compact_results: CompactResults | None = None,
     ) -> None:
         if runner.workspace_guard_required and guard is None:
             raise ValueError("Docker execution requires a workspace guard")
         self.runner = runner
         self.policy = policy
         self.store = store
+        self.compact_results = compact_results
         self.progress = ToolProgress()
         self.guard = guard
         self.approval_binder = approval_binder
@@ -509,7 +512,12 @@ class Gateway:
                 )
             )
         )
-        self.store.finish_attempt(attempt_id, result)
+        if self.compact_results is None:
+            self.store.finish_attempt(attempt_id, result)
+        else:
+            self.store.finish_attempt(
+                attempt_id, result, observation=self.compact_results.present(call, result)
+            )
         if captured and capture is not None:
             capture.discard(identity)
         try:

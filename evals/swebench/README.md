@@ -124,3 +124,7 @@ second independent HTTP server for the historical suite's cross-host redirect. T
 designated connection-timeout address is reserved without a listener. Only the grading
 container trusts the fixture certificate. Re-run preparation into a new output directory
 after recreating the services so the grader trusts the current certificate.
+
+## Tool-result comparison
+
+Set `tool_result_format = "compact"` in the solver TOML’s `[model]` section to enable smaller initial file and directory previews and head/tail previews for successful commands. The default is `"full"`. Continue a saved preview with `read_file` using its path and read reference. Explicit ranges, failed commands and the underlying tool attempts retain their original detail.
