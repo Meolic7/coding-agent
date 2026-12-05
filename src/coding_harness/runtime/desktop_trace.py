@@ -171,6 +171,11 @@ def turn_context(
         settings = ResolvedModel(config, "", record.reservation.profile.model, None)
         try:
             body = request_body(request, settings)
+            if hashlib.sha256(body).hexdigest() != record.reservation.prompt_hash:
+                previous_tools = definitions(
+                    desktop_checks=desktop_checks, investigations=investigations, legacy_edit=True
+                )
+                body = request_body(request.model_copy(update={"tools": previous_tools}), settings)
             if hashlib.sha256(body).hexdigest() == record.reservation.prompt_hash:
                 wire = json.loads(body)
                 sections = [f"模型　{wire['model']}"]

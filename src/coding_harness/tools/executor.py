@@ -36,7 +36,7 @@ from coding_harness.contracts.types import (
 from coding_harness.policy.approvals import ApprovalService
 from coding_harness.tools.compact import CompactResults
 from coding_harness.tools.progress import ToolProgress
-from coding_harness.tools.schema import definitions, normalize, validation_feedback
+from coding_harness.tools.schema import RequestedEdit, definitions, normalize, validation_feedback
 from coding_harness.tools.verification import (
     GUIDANCE,
     command_failed,
@@ -135,6 +135,10 @@ def _repeated_command_feedback(
     return result
 
 
+class FileReadRequired(ValueError):
+    """The call omitted a version and the model has no matching read in its history."""
+
+
 class Gateway:
     def __init__(
         self,
@@ -186,11 +190,36 @@ class Gateway:
             arguments_hash=action_hash(call.tool_name, call.arguments),
         )
 
+    def _resolve_action(
+        self, call: ToolCall, context: PolicyContext, *, approved: ProposedAction | None = None
+    ) -> ProposedAction:
+        args = call.arguments
+        if call.tool_name == "edit_file" and args.get("operation", "replace") == "replace":
+            edit = RequestedEdit.model_validate(args)
+            version: JsonValue = edit.expected_hash
+            if version is None:
+                # Resume against the reviewed version, even if newer evidence has arrived.
+                version = (
+                    approved.arguments.get("expected_hash")
+                    if approved
+                    else self.store.latest_read_hash(context.run_id, edit.path)
+                )
+                if not isinstance(version, str):
+                    raise FileReadRequired(edit.path)
+            args = {**args, "operation": "replace", "expected_hash": version}
+        return normalize(call.tool_name, args, investigations=self.investigations is not None)
+
     async def execute(self, call: ToolCall, context: PolicyContext) -> ToolResult:
         error: ErrorInfo | None = None
         try:
-            action = normalize(
-                call.tool_name, call.arguments, investigations=self.investigations is not None
+            action = self._resolve_action(call, context)
+        except FileReadRequired as exc:
+            action = self._raw_action(call)
+            error = ErrorInfo(
+                code="EDIT_REQUIRES_READ",
+                layer="tool",
+                retryable=True,
+                message=f"Read {exc} with read_file, then retry the edits.",
             )
         except (ValidationError, LookupError) as exc:
             action = self._raw_action(call)
@@ -345,8 +374,11 @@ class Gateway:
         ]
         if len(attempts) != 1 or len(grants) != 1:
             raise ApprovalRejected("APPROVAL_CHECKPOINT_MISSING")
-        action = normalize(call.tool_name, call.arguments)
         attempt, grant = attempts[0], grants[0]
+        try:
+            action = self._resolve_action(call, context, approved=attempt.action)
+        except (ValidationError, FileReadRequired, LookupError) as exc:
+            raise ApprovalRejected("APPROVAL_BINDING_MISMATCH") from exc
         if (
             action != attempt.action
             or attempt.status != "PREPARED"
@@ -472,6 +504,25 @@ class Gateway:
             raise ExecutionUncertain("Runner failed after execution intent") from exc
         if result.tool_call_id != call.tool_call_id:
             raise ExecutionUncertain("Runner returned a mismatched tool result")
+        if (
+            action.tool_name == "edit_file"
+            and action.arguments.get("operation") == "replace"
+            and result.error
+            and result.error.code == "FILE_CONFLICT"
+        ):
+            result = result.model_copy(
+                update={
+                    "error": result.error.model_copy(
+                        update={
+                            "retryable": True,
+                            "message": (
+                                "File version changed. Use read_file on the current path, "
+                                "then retry the edits."
+                            ),
+                        }
+                    )
+                }
+            )
         if action.tool_name == "run_command" and result.status == "failed":
             result = _repeated_command_feedback(action, result, attempts)
             dependency = missing_dependency(action, result)

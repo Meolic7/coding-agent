@@ -130,3 +130,5 @@ after recreating the services so the grader trusts the current certificate.
 Set `tool_result_format = "compact"` in the solver TOML’s `[model]` section to enable smaller initial file and directory previews and head/tail previews for successful commands. The default is `"full"`. Continue a saved preview with `read_file` using its path and read reference. Explicit ranges, failed commands and the underlying tool attempts retain their original detail.
 
 Compact mode saves the exact model-facing text with each new tool message. The trace keeps the full execution result. To compare UTF-8 body sizes and check status, diagnostics and read cursors on saved B runs, run `python evals/swebench/replay_tool_results.py <batch>/runs`. Replay runs offline.
+
+Local replacements accept a path and a list of unique old/new text pairs. Omitting the hash binds the edit to the most recent successful read of the path in the current chat lineage. The sandbox checks that version at execution. Complete rewrites and deletes still require an explicit version.

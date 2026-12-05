@@ -9,6 +9,7 @@ from datetime import date, datetime
 from decimal import Decimal, localcontext
 from pathlib import Path
 
+from coding_harness.context.history import conversation_turns
 from coding_harness.contracts.compaction import StructuredCompactionRecord
 from coding_harness.contracts.errors import (
     REPAIRABLE_MODEL_CODES,
@@ -1180,6 +1181,24 @@ class SQLiteStore:
                 "content_hash": result.data.get("content_hash"),
             },
         )
+
+    def latest_read_hash(self, run_id: str, path: str) -> str | None:
+        run = self.read_run(run_id)
+        lineage = conversation_turns(self, run) if run.inherit_session_history else [run]
+        for ancestor in reversed(lineage):
+            row = self.db.execute(
+                """SELECT json_extract(data, '$.result.data.content_hash') FROM tool_attempts
+                   WHERE run_id=? AND json_extract(data, '$.action.tool_name')='read_file'
+                   AND json_extract(data, '$.action.arguments.path')=?
+                   AND json_extract(data, '$.result.status')='succeeded'
+                   ORDER BY ordinal DESC LIMIT 1""",
+                (ancestor.run_id, path),
+            ).fetchone()
+            if row is not None:
+                return row[0] if isinstance(row[0], str) else None
+            if not ancestor.inherit_session_history:
+                break
+        return None
 
     def attempts(self, run_id: str) -> list[ToolAttempt]:
         return [

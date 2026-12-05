@@ -148,6 +148,19 @@ class EditFile(Contract):
         return value
 
 
+class RequestedEdit(EditFile):
+    # The worker accepts only the fully version-bound EditFile.
+
+    operation: Literal["create", "replace", "update", "delete"] = "replace"
+
+    @field_validator("expected_hash")
+    @classmethod
+    def check_hash(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if info.data.get("operation") == "replace" and value is None:
+            return None
+        return super().check_hash(value, info)
+
+
 class RunCommand(Contract):
     argv: list[Annotated[str, Field(min_length=1, max_length=8192, pattern=r"^[^\x00]*$")]] = Field(
         min_length=1, max_length=100
@@ -260,9 +273,15 @@ def validation_feedback(tool_name: str, exc: ValidationError) -> str:
 
 
 def definitions(
-    *, desktop_checks: bool = False, investigations: bool = False
+    *, desktop_checks: bool = False, investigations: bool = False, legacy_edit: bool = False
 ) -> list[ToolDefinition]:
     descriptions = {
+        "edit_file": (
+            "For a targeted change, read the file, then send path and edits containing "
+            "old_text/new_text. The runtime binds the last read version. Each old_text must "
+            "uniquely match the current file. Batch non-overlapping edits to one file. "
+            "If ambiguous, include surrounding lines. Use update only for a complete rewrite."
+        ),
         "investigate": (
             "Delegate independent codebase questions to read-only assistants. For complex work "
             "with separate leads, send both questions together so they investigate in parallel. "
@@ -289,22 +308,26 @@ def definitions(
             "the blocked check and its cause."
         ),
     }
+    schemas = dict(SCHEMAS)
+    if legacy_edit:
+        # Reconstruct historical request hashes for the desktop trace.
+        descriptions["edit_file"] = (
+            "For a targeted change, use replace with expected_hash from read_file and edits "
+            "containing old_text and new_text. Each old_text must uniquely match the current "
+            "file. Batch non-overlapping edits to one file. If missing, read the target again; "
+            "if ambiguous, include surrounding lines. Use update only for a complete rewrite."
+        )
+    else:
+        schemas["edit_file"] = RequestedEdit
+    if desktop_checks:
+        schemas["run_command"] = DesktopCheckCommand
+    if investigations:
+        schemas["investigate"] = Investigate
     return [
         ToolDefinition(
             name=name,
-            description=(
-                "For a targeted change, use replace with expected_hash from read_file and edits "
-                "containing old_text and new_text. Each old_text must uniquely match the current "
-                "file. Batch non-overlapping edits to one file. If missing, read the target again; "
-                "if ambiguous, include surrounding lines. Use update only for a complete rewrite."
-                if name == "edit_file"
-                else descriptions.get(name, f"Task workspace tool: {name}")
-            ),
-            parameters=(
-                DesktopCheckCommand if desktop_checks and name == "run_command" else schema
-            ).model_json_schema(),
+            description=descriptions.get(name, f"Task workspace tool: {name}"),
+            parameters=schema.model_json_schema(),
         )
-        for name, schema in (
-            SCHEMAS | {"investigate": Investigate} if investigations else SCHEMAS
-        ).items()
+        for name, schema in schemas.items()
     ]

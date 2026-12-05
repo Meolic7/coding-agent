@@ -218,8 +218,10 @@ def test_workspace_environment_reaches_both_solver_roles_and_preserves_replay(pu
     )
 
 
-def test_desktop_context_is_verified_only_for_the_recorded_request():
+@pytest.mark.parametrize("legacy_edit", [False, True])
+def test_desktop_context_is_verified_only_for_the_recorded_request(legacy_edit):
     profile, req = settings(), request()
+    req = req.model_copy(update={"tools": definitions(legacy_edit=legacy_edit)})
     reservation = ModelBudgetPlanner(profile, None).prepare(req)
     record = ModelRequestRecord(
         run_id=req.run_id,
