@@ -34,7 +34,11 @@ class SetupRejected(ValueError):
 
 
 def tool_schema_hash(
-    *, desktop_checks: bool = False, investigations: bool = False, include_write_hash: bool = True
+    *,
+    desktop_checks: bool = False,
+    investigations: bool = False,
+    include_write_hash: bool = True,
+    symbol_search: bool = True,
 ) -> str:
     return content_hash(
         json.dumps(
@@ -44,6 +48,7 @@ def tool_schema_hash(
                     desktop_checks=desktop_checks,
                     investigations=investigations,
                     include_write_hash=include_write_hash,
+                    symbol_search=symbol_search,
                 )
             ],
             sort_keys=True,
@@ -59,8 +64,9 @@ def matches_tool_schema(digest: str, *, desktop_checks: bool, investigations: bo
             desktop_checks=desktop_checks,
             investigations=investigations,
             include_write_hash=include_writes,
+            symbol_search=symbols,
         )
-        for include_writes in (True, False)
+        for include_writes, symbols in ((True, True), (True, False), (False, False))
     )
 
 

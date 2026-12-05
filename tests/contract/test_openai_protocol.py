@@ -219,11 +219,16 @@ def test_workspace_environment_reaches_both_solver_roles_and_preserves_replay(pu
 
 
 @pytest.mark.parametrize(
-    ("legacy_edit", "include_write_hash"), [(False, True), (False, False), (True, False)]
+    ("legacy_edit", "include_write_hash", "symbols"),
+    [(False, True, True), (False, True, False), (False, False, False), (True, False, False)],
 )
-def test_desktop_context_is_verified_only_for_the_recorded_request(legacy_edit, include_write_hash):
+def test_desktop_context_is_verified_only_for_the_recorded_request(
+    legacy_edit, include_write_hash, symbols
+):
     profile, req = settings(), request()
-    tools = definitions(legacy_edit=legacy_edit, include_write_hash=include_write_hash)
+    tools = definitions(
+        legacy_edit=legacy_edit, include_write_hash=include_write_hash, symbol_search=symbols
+    )
     req = req.model_copy(update={"tools": tools})
     reservation = ModelBudgetPlanner(profile, None).prepare(req)
     record = ModelRequestRecord(

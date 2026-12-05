@@ -13,8 +13,9 @@ from coding_harness.contracts.types import (
     new_id,
 )
 from coding_harness.tools.file_pages import file_page
+from coding_harness.tools.python_symbols import symbol_search
 from coding_harness.tools.replacements import ReplacementError, replace_text
-from coding_harness.tools.schema import EditFile, ListFiles, ReadFile, Search
+from coding_harness.tools.schema import EditFile, ListFiles, ReadFile, SymbolSearch
 from coding_harness.tools.search_context import merge_search_context
 
 
@@ -103,7 +104,27 @@ class InMemoryRunner:
             data["paths"] = paths[: listing.limit]
             truncated = len(paths) > listing.limit
         elif name == "search":
-            search = Search.model_validate(args)
+            search = SymbolSearch.model_validate(args)
+            if search.mode != "text":
+                found, truncated = symbol_search(
+                    ((p, len(v.encode())) for p, v in self.files.items()),
+                    lambda p: self.files[p].encode(),
+                    search.query,
+                    search.mode,
+                    search.path,
+                    search.limit,
+                    search.context_lines,
+                )
+                return merge_search_context(
+                    ToolResult.model_validate(
+                        dict(
+                            tool_call_id=request.tool_call_id,
+                            status="succeeded",
+                            data={**found, "simulated": True},
+                            truncated=truncated,
+                        )
+                    )
+                )
             matches: list[dict[str, object]] = []
             prefix = "" if search.path == "." else search.path + "/"
             for path, content in sorted(self.files.items()):

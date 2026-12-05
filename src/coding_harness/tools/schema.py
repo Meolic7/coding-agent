@@ -102,6 +102,16 @@ class Search(Contract):
     )
 
 
+class SymbolSearch(Search):
+    mode: Literal["text", "definition", "references"] = "text"
+
+    @model_validator(mode="after")
+    def valid_symbol(self) -> SymbolSearch:
+        if self.mode != "text" and not all(part.isidentifier() for part in self.query.split(".")):
+            raise ValueError("Supply a Python identifier or a dotted symbol from definition search")
+        return self
+
+
 class Replacement(Contract):
     old_text: str = Field(min_length=1, max_length=65536)
     new_text: str = Field(max_length=65536)
@@ -200,7 +210,7 @@ class Investigate(Contract):
 SCHEMAS: dict[str, type[Contract]] = {
     "list_files": ListFiles,
     "read_file": ReadFile,
-    "search": Search,
+    "search": SymbolSearch,
     "edit_file": EditFile,
     "run_command": RunCommand,
 }
@@ -226,6 +236,8 @@ def normalize(
         for key, default in (("max_lines", None), ("start_column", 1), ("read_ref", None)):
             if normalized[key] == default:
                 del normalized[key]
+    if tool_name == "search" and normalized["mode"] == "text":
+        del normalized["mode"]
     if tool_name == "search" and normalized["context_lines"] == 0:
         del normalized["context_lines"]
     return ProposedAction(
@@ -278,6 +290,7 @@ def definitions(
     investigations: bool = False,
     legacy_edit: bool = False,
     include_write_hash: bool = True,
+    symbol_search: bool = True,
 ) -> list[ToolDefinition]:
     bound_version = (
         "version from the latest successful read_file or edit_file"
@@ -318,6 +331,14 @@ def definitions(
         ),
     }
     schemas = dict(SCHEMAS)
+    if symbol_search:
+        descriptions["search"] += (
+            " For Python functions/classes, use mode=definition with a name, then "
+            "mode=references with its dotted symbol to find static imports and uses across files. "
+            "Aliases resolve to the original symbol. Use text for dynamic or unresolved uses."
+        )
+    else:
+        schemas["search"] = Search
     if legacy_edit:
         # Reconstruct historical request hashes for the desktop trace.
         descriptions["edit_file"] = (

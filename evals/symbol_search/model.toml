@@ -1,0 +1,29 @@
+parallel_investigation = false
+[context]
+strategy = "evidence_summary"
+estimate_mode = "provider_usage"
+max_input_tokens = 49152
+[run]
+max_model_turns = 20
+max_tool_calls = 10000
+max_active_seconds = 300
+max_total_tokens = 100000
+[model]
+tool_result_format = "compact"
+provider = "openai_compatible"
+base_url_env = "HARNESS_DEEPSEEK_BASE_URL"
+api_key_env = "DEEPSEEK_API_KEY"
+model_env = "HARNESS_DEEPSEEK_MODEL"
+context_window_tokens = 65536
+max_input_tokens = 49152
+max_output_tokens = 16384
+max_stream_mib = 128
+output_token_field = "max_tokens"
+supports_tools = true
+stream_usage = true
+deepseek_thinking = "disabled"
+system_prompt_version = 6
+conservative_balance_guard = true
+request_timeout_seconds = 180
+connect_timeout_seconds = 30
+read_timeout_seconds = 90

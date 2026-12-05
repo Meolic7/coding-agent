@@ -62,6 +62,9 @@ DeepSeek 每个新任务默认预算为 1,000,000 tokens。打开「模型设置
 要用自己的 API Key 让 DeepSeek 阅读、修改和测试项目，请参见
 [用 DeepSeek 运行自然语言任务](docs/WINDOWS.md#用-deepseek-运行自然语言任务)。
 
+定位 Python 函数和类时，`search` 支持按定义或跨文件引用查询，也能追踪导入别名。
+[搜索用法和同预算对照实测](evals/symbol_search/README.md)
+
 ## DeepSeek Flash 十题实测
 
 2026-11-19（UTC+8），`deepseek-flash` 通过真实 API 在 local10 开发集上首次作答 **10/10**。

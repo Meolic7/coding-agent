@@ -107,6 +107,31 @@ async def command(env, argv, timeout_seconds=60):
     return await call_tool(env, "run_command", {"argv": argv, "timeout_seconds": timeout_seconds})
 
 
+async def test_python_symbols_in_existing_worker_image(docker_environment):
+    env = docker_environment
+    env["store"].transition(env["run"].run_id, RunStatus.RUNNING)
+    result = await call_tool(env, "search", {"mode": "definition", "query": "add"})
+    assert result.status == "succeeded", result
+    assert any(hit["symbol"] == "calculator.add" for hit in result.data["matches"])
+    await call_tool(
+        env,
+        "edit_file",
+        {
+            "path": "client.py",
+            "operation": "create",
+            "content": "from calculator import add as plus\nplus(1, 2)\n",
+        },
+    )
+    result = await call_tool(
+        env, "search", {"mode": "references", "query": "calculator.add", "path": "client.py"}
+    )
+    assert result.status == "succeeded", result
+    assert [(h["kind"], h["line"]) for h in result.data["matches"]] == [
+        ("import", 1),
+        ("reference", 2),
+    ]
+
+
 async def test_consecutive_edits_detect_intervening_command(docker_environment):
     env = docker_environment
     env["store"].transition(env["run"].run_id, RunStatus.RUNNING)

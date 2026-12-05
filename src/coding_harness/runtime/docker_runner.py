@@ -21,12 +21,23 @@ from coding_harness.runtime.docker_client import DockerOutput, DockerTransport
 from coding_harness.runtime.docker_plan import SandboxUnavailable, create_plan, require_sandbox
 from coding_harness.runtime.doctor import DockerReport
 from coding_harness.runtime.file_read import READ_WORKER, ReadSnapshots, page_frame
+from coding_harness.runtime.symbol_search_worker import symbol_command, uses_symbol_search
 from coding_harness.runtime.task_command import SUPERVISOR
 from coding_harness.tools.file_pages import MAX_FILE_BYTES
 from coding_harness.tools.schema import DesktopCheckCommand, relative_path
 from coding_harness.tools.search_context import merge_search_context
 
 _WORKER = ["python", "-I", "-m", "coding_harness.runtime.sandbox_worker"]
+
+
+def _worker_command(request: ExecutionRequest) -> list[str]:
+    if request.action.tool_name == "read_file":
+        return READ_WORKER
+    if uses_symbol_search(request):
+        return symbol_command()
+    return _WORKER
+
+
 TASK_LABEL = "com.coding-harness.task-container"
 VOLUME_LAYOUT_LABEL = "com.coding-harness.workspace-layout"
 _INSPECT = (
@@ -81,7 +92,7 @@ class DockerRunner:
             params = DesktopCheckCommand.model_validate(request.action.arguments)
             command, cwd = params.argv, params.cwd
         else:
-            command, cwd = READ_WORKER if request.action.tool_name == "read_file" else _WORKER, "."
+            command, cwd = _worker_command(request), "."
         if self.task_mode:
             if self.identities or self.uncertain_launches:
                 raise ExecutionUncertain("Task container is busy or requires reconciliation")
@@ -374,7 +385,7 @@ class DockerRunner:
                     ]
                 )
             else:
-                arguments.extend([identity.execution_id, *(READ_WORKER if reading else _WORKER)])
+                arguments.extend([identity.execution_id, *_worker_command(request)])
         task = asyncio.create_task(
             self.client.call(
                 arguments,

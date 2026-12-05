@@ -17,12 +17,13 @@ from pathlib import Path
 from coding_harness.contracts.types import ExecutionRequest, ToolResult, new_id
 from coding_harness.runtime.fingerprint import fingerprint_workspace
 from coding_harness.tools.file_pages import file_page
+from coding_harness.tools.python_symbols import symbol_search
 from coding_harness.tools.replacements import ReplacementError, replace_text
 from coding_harness.tools.schema import (
     EditFile,
     ListFiles,
     ReadFile,
-    Search,
+    SymbolSearch,
     normalize,
     relative_path,
 )
@@ -213,8 +214,20 @@ class WorkspaceTools:
             data["content_hash"] = (
                 None if edit.operation == "delete" else hashlib.sha256(content).hexdigest()
             )
+        elif name == "search" and args.get("mode") in ("definition", "references"):
+            params_search = SymbolSearch.model_validate(args)
+            found, truncated = symbol_search(
+                inventory,
+                lambda p: self.read_bytes(p)[0],
+                params_search.query,
+                params_search.mode,
+                params_search.path,
+                params_search.limit,
+                params_search.context_lines,
+            )
+            data.update(found)
         elif name == "search":
-            search = Search.model_validate(args)
+            search = SymbolSearch.model_validate(args)
             # This child is inside the same restricted tool container, never in the controller.
             argv = [
                 "rg",

@@ -171,14 +171,15 @@ def turn_context(
         settings = ResolvedModel(config, "", record.reservation.profile.model, None)
         try:
             body = request_body(request, settings)
-            for legacy_edit in (False, True):
+            for writes, legacy_edit in ((True, False), (False, False), (False, True)):
                 if hashlib.sha256(body).hexdigest() == record.reservation.prompt_hash:
                     break
                 previous_tools = definitions(
                     desktop_checks=desktop_checks,
                     investigations=investigations,
                     legacy_edit=legacy_edit,
-                    include_write_hash=False,
+                    include_write_hash=writes,
+                    symbol_search=False,
                 )
                 body = request_body(request.model_copy(update={"tools": previous_tools}), settings)
             if hashlib.sha256(body).hexdigest() == record.reservation.prompt_hash:
