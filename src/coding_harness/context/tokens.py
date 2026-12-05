@@ -14,7 +14,7 @@ def message_tokens(message: Message) -> int:
     text = message.content + (message.reasoning_content or "")
     for call in message.tool_calls:
         text += call.tool_name + json.dumps(call.arguments, ensure_ascii=False)
-    if message.tool_result:
+    if message.tool_result and not message.content:
         text += message.tool_result.model_dump_json()
     return 4 + text_tokens(text)
 

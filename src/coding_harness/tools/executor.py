@@ -165,6 +165,14 @@ class Gateway:
         if self.approvals.store is not store:
             raise ValueError("Approval state must use the gateway store")
 
+    def _finish(self, call: ToolCall, attempt_id: str, result: ToolResult) -> None:
+        if self.compact_results is None:
+            self.store.finish_attempt(attempt_id, result)
+        else:
+            self.store.finish_attempt(
+                attempt_id, result, observation=self.compact_results.present(call, result)
+            )
+
     def definitions(self) -> list[ToolDefinition]:
         return definitions(
             desktop_checks=self.dependency_approval is not None,
@@ -236,7 +244,8 @@ class Gateway:
                     raise ApprovalRejected("APPROVAL_BINDING_MISMATCH")
                 approval = self.approvals.new_request(action, decision, binding)
             except HarnessError as exc:
-                self.store.finish_attempt(
+                self._finish(
+                    call,
                     attempt_id,
                     ToolResult(
                         tool_call_id=call.tool_call_id, status="not_executed", error=exc.error
@@ -253,7 +262,7 @@ class Gateway:
                         message="Approval scope could not be bound",
                     ),
                 )
-                self.store.finish_attempt(attempt_id, result)
+                self._finish(call, attempt_id, result)
                 return result
             raise ToolApprovalRequired(attempt_id, approval)
         if decision.effect != "ALLOW":
@@ -270,13 +279,14 @@ class Gateway:
                     layer="policy",
                 ),
             )
-            self.store.finish_attempt(attempt_id, result)
+            self._finish(call, attempt_id, result)
             return result
         if action.tool_name == "investigate" and self.investigations is not None:
             try:
                 self.store.start_attempt(attempt_id)
             except CancellationRequested as exc:
-                self.store.finish_attempt(
+                self._finish(
+                    call,
                     attempt_id,
                     ToolResult(
                         tool_call_id=call.tool_call_id, status="not_executed", error=exc.error
@@ -289,7 +299,8 @@ class Gateway:
                 )
             except asyncio.CancelledError:
                 # All readers have joined. Unconfirmed Docker cleanup raises ExecutionUncertain.
-                self.store.finish_attempt(
+                self._finish(
+                    call,
                     attempt_id,
                     ToolResult(
                         tool_call_id=call.tool_call_id,
@@ -303,12 +314,13 @@ class Gateway:
                 )
                 raise
             except CancellationRequested as exc:
-                self.store.finish_attempt(
+                self._finish(
+                    call,
                     attempt_id,
                     ToolResult(tool_call_id=call.tool_call_id, status="cancelled", error=exc.error),
                 )
                 raise
-            self.store.finish_attempt(attempt_id, result)
+            self._finish(call, attempt_id, result)
             return result
         return await self._execute_allowed(attempt_id, action, call, context)
 
@@ -359,14 +371,15 @@ class Gateway:
                     message="The pending action was not authorized",
                 ),
             )
-            self.store.finish_attempt(attempt.attempt_id, result)
+            self._finish(call, attempt.attempt_id, result)
             return result
         if self.approval_binder is None:
             raise ApprovalRejected("APPROVAL_CONTEXT_REQUIRED")
         try:
             binding = await self.approval_binder.bind(context.run_id, grant.operation_id, action)
         except HarnessError as exc:
-            self.store.finish_attempt(
+            self._finish(
+                call,
                 attempt.attempt_id,
                 ToolResult(tool_call_id=call.tool_call_id, status="not_executed", error=exc.error),
             )
@@ -393,7 +406,8 @@ class Gateway:
                 try:
                     note = await dependencies.before_retry(action, attempts)
                 except CancellationRequested as exc:
-                    self.store.finish_attempt(
+                    self._finish(
+                        call,
                         attempt_id,
                         ToolResult(
                             tool_call_id=call.tool_call_id, status="not_executed", error=exc.error
@@ -406,7 +420,7 @@ class Gateway:
                         status="not_executed",
                         data={"verification_stop": note, "verification_guidance": GUIDANCE},
                     )
-                    self.store.finish_attempt(attempt_id, result)
+                    self._finish(call, attempt_id, result)
                     return result
             if failures >= limit:
                 blocked = limit_reason(action, failures)
@@ -416,7 +430,7 @@ class Gateway:
                     error=ErrorInfo(code="VERIFICATION_RETRY_LIMIT", layer="tool", message=blocked),
                     data={"verification_stop": blocked, "verification_guidance": GUIDANCE},
                 )
-                self.store.finish_attempt(attempt_id, result)
+                self._finish(call, attempt_id, result)
                 return result
         request = ExecutionRequest(
             run_id=context.run_id,
@@ -432,7 +446,7 @@ class Gateway:
             result = ToolResult(
                 tool_call_id=call.tool_call_id, status="not_executed", error=exc.error
             )
-            self.store.finish_attempt(attempt_id, result)
+            self._finish(call, attempt_id, result)
             if exc.error.layer == "budget":
                 raise
             return result
@@ -444,7 +458,7 @@ class Gateway:
             result = ToolResult(
                 tool_call_id=call.tool_call_id, status="not_executed", error=exc.error
             )
-            self.store.finish_attempt(attempt_id, result)
+            self._finish(call, attempt_id, result)
             raise
         try:
             result = await self.runner.execute(request)
@@ -512,12 +526,7 @@ class Gateway:
                 )
             )
         )
-        if self.compact_results is None:
-            self.store.finish_attempt(attempt_id, result)
-        else:
-            self.store.finish_attempt(
-                attempt_id, result, observation=self.compact_results.present(call, result)
-            )
+        self._finish(call, attempt_id, result)
         if captured and capture is not None:
             capture.discard(identity)
         try:
@@ -548,7 +557,8 @@ class Gateway:
                 or attempt.approval_id is not None
             ):
                 raise ExecutionUncertain("Cannot replace a possibly executed tool result")
-            self.store.finish_attempt(
+            self._finish(
+                call,
                 attempt.attempt_id,
                 ToolResult(
                     tool_call_id=call.tool_call_id,
@@ -578,7 +588,8 @@ class Gateway:
                 ),
             )
         )
-        self.store.finish_attempt(
+        self._finish(
+            call,
             attempt_id,
             ToolResult(
                 tool_call_id=call.tool_call_id,

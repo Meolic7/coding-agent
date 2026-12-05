@@ -60,6 +60,7 @@ from coding_harness.contracts.types import (
     utc_now,
 )
 from coding_harness.state.accounting import maximum_cost, parent_follow_up_room, settle
+from coding_harness.tools.result_text import compact_tool_text
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
@@ -1111,7 +1112,16 @@ class SQLiteStore:
             )
         )
         self._message(
-            Message(run_id=attempt.run_id, role="tool", tool_result=observation or result)
+            Message(
+                run_id=attempt.run_id,
+                role="tool",
+                tool_result=result,
+                content=compact_tool_text(
+                    attempt.action.tool_name, attempt.action.arguments, observation
+                )
+                if observation is not None
+                else "",
+            )
         )
         path = attempt.action.arguments.get("path")
         if (

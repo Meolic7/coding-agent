@@ -264,6 +264,14 @@ class Message(Contract):
     tool_result: ToolResult | None = None
     created_at: datetime = Field(default_factory=utc_now)
 
+    def context_record(self) -> dict[str, Any]:
+        """Represent the model's saved observation once when budgeting or summarizing history."""
+        if self.role == "tool" and self.content and self.tool_result is not None:
+            record = self.model_dump(mode="json", exclude={"tool_result"})
+            record["tool_call_id"] = self.tool_result.tool_call_id
+            return record
+        return self.model_dump(mode="json")
+
     @model_serializer(mode="wrap")
     def serialize_message(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)

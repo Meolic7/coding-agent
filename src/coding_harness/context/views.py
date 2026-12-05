@@ -79,7 +79,7 @@ class BoundedHistoryContext:
         if self.config.estimate_mode == "provider_usage":
             return self.envelope_tokens + sum(map(message_tokens, messages))
         payload = json.dumps(
-            [message.model_dump(mode="json") for message in messages],
+            [message.context_record() for message in messages],
             sort_keys=True,
             ensure_ascii=True,
         )

@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from coding_harness.contracts.types import ToolCall, ToolResult, new_id
@@ -97,5 +99,71 @@ async def test_only_model_history_is_compacted(system, snapshots, store, compact
     later = next(m for m in model.requests[2].messages if m.role == "tool")
     assert len(model.requests[0].tools) == 5
     assert first.model_dump_json() == later.model_dump_json()
-    assert len(first.tool_result.data["paths"]) == (24 if compact else 48)
+    from coding_harness.config import OpenAIModelConfig
+    from coding_harness.models.configuration import resolve_model
+    from coding_harness.models.openai_compatible import request_body
+
+    config = OpenAIModelConfig(
+        provider="openai_compatible",
+        supports_tools=True,
+        output_token_field="max_tokens",
+        context_window_tokens=2048,
+        max_output_tokens=64,
+    )
+    settings = resolve_model(
+        config,
+        {
+            "HARNESS_MODEL_BASE_URL": "https://model.example",
+            "HARNESS_MODEL_ID": "test",
+            "HARNESS_MODEL_API_KEY": "fixture",
+        },
+    )
+
+    wire = json.loads(request_body(model.requests[1], settings))
+    tool = next(m for m in wire["messages"] if m["role"] == "tool")
+    assert tool["tool_call_id"] == first.tool_result.tool_call_id
+    assert json.loads(tool["content"])["data"]["paths"] == sorted(files)[: 24 if compact else 48]
+    assert first.tool_result == store.attempts(run.run_id)[0].result
+    if compact:
+        assert tool["content"] == first.content
+        assert "artifact_refs" not in json.loads(first.content)
+        assert "tool_result" not in first.context_record()
+    else:
+        assert tool["content"] == first.tool_result.model_dump_json()
     assert len(store.attempts(run.run_id)[0].result.data["paths"]) == 48
+
+
+def test_wire_search_context_and_command_diagnostics():
+    from coding_harness.contracts.types import ErrorInfo
+    from coding_harness.tools.result_text import compact_tool_text
+
+    hit = {
+        "path": "src/a.py",
+        "line": 8,
+        "text": "return n",
+        "before": ["", "if n:"],
+        "after": ["end"],
+    }
+    search = ToolResult(
+        tool_call_id="search-1",
+        status="succeeded",
+        data={"matches": [hit], "simulated": False},
+        truncated=True,
+    )
+    wire = json.loads(compact_tool_text("search", {}, search))
+    assert wire["truncated"] and wire["data"]["matches"] == [
+        "src/a.py:8: return n\n6| \n7| if n:\n9| end"
+    ]
+    failure = ToolResult(
+        tool_call_id="cmd",
+        status="failed",
+        error=ErrorInfo(code="TIMEOUT", layer="tool", message="time limit"),
+        stdout_preview="partial",
+        stderr_preview="timed out",
+        exit_code=124,
+        data={"verification_guidance": "retry with one test"},
+    )
+    wire = json.loads(compact_tool_text("run_command", {}, failure))
+    assert wire["exit_code"] == 124 and wire["status"] == "failed"
+    assert wire["stdout_preview"] == "partial" and wire["stderr_preview"] == "timed out"
+    assert wire["data"] == failure.data and wire["error"] == failure.error.model_dump()

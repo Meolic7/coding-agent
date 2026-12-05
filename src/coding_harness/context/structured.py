@@ -152,7 +152,7 @@ class StructuredSummarizer:
             size = 0
             end = start
             for group in early[start:]:
-                source_groups.append([m.model_dump(mode="json") for m in group])
+                source_groups.append([m.context_record() for m in group])
                 packet = json.dumps(
                     {
                         "max_summary_bytes": summary_space - 512,

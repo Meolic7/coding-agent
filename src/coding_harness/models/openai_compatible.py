@@ -151,7 +151,7 @@ def request_body(request: ModelRequest, settings: ResolvedModel) -> bytes:
                 {
                     "role": "tool",
                     "tool_call_id": result.tool_call_id,
-                    "content": result.model_dump_json(),
+                    "content": message.content or result.model_dump_json(),
                 }
             )
             continue

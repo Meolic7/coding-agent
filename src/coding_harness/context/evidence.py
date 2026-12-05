@@ -273,11 +273,11 @@ def verify_compaction(
         rendered = [selected[0], derived, *selected[1:]]
         added = len(
             json.dumps(
-                [m.model_dump(mode="json") for m in rendered], sort_keys=True, ensure_ascii=True
+                [m.context_record() for m in rendered], sort_keys=True, ensure_ascii=True
             ).encode()
         ) - len(
             json.dumps(
-                [m.model_dump(mode="json") for m in selected], sort_keys=True, ensure_ascii=True
+                [m.context_record() for m in selected], sort_keys=True, ensure_ascii=True
             ).encode()
         )
     if record.estimated_added_input != added:
