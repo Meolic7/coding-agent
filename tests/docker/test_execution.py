@@ -91,16 +91,42 @@ async def test_scripted_coding_loop_exports_only_after_real_tools_stop(docker_en
     assert kinds.index("workspace.exported") < kinds.index("run.completed")
 
 
-async def command(env, argv, timeout_seconds=60):
+async def call_tool(env, name, arguments):
     call = ToolCall(
         tool_call_id=new_id("call"),
         model_turn_id=new_id("turn"),
-        tool_name="run_command",
-        arguments={"argv": argv, "timeout_seconds": timeout_seconds},
+        tool_name=name,
+        arguments=arguments,
     )
     return await Gateway(
         env["runner"], WorkspacePolicy(), env["store"], guard=env["workspace"]
     ).execute(call, PolicyContext(run_id=env["run"].run_id, revision=env["run"].policy_revision))
+
+
+async def command(env, argv, timeout_seconds=60):
+    return await call_tool(env, "run_command", {"argv": argv, "timeout_seconds": timeout_seconds})
+
+
+async def test_consecutive_edits_detect_intervening_command(docker_environment):
+    env = docker_environment
+    env["store"].transition(env["run"].run_id, RunStatus.RUNNING)
+    path = "calculator.py"
+
+    async def replace(old, new):
+        return await call_tool(
+            env, "edit_file", {"path": path, "edits": [{"old_text": old, "new_text": new}]}
+        )
+
+    await call_tool(env, "read_file", {"path": path})
+    assert (await replace("a - b", "a + b")).status == "succeeded"
+    assert (await replace("a + b", "a * b")).status == "succeeded"
+    external = await command(env, ["sh", "-c", "echo '# outside edit' >> calculator.py"])
+    assert external.status == "succeeded"
+    conflict = await replace("a * b", "a / b")
+    assert conflict.error.code == "FILE_CONFLICT"
+    current = await call_tool(env, "read_file", {"path": path})
+    assert "return a * b" in current.data["content"] and "# outside edit" in current.data["content"]
+    assert (await replace("a * b", "a / b")).status == "succeeded"
 
 
 async def test_project_tool_path_across_shells(docker_environment, monkeypatch):

@@ -19,6 +19,11 @@ pytestmark = pytest.mark.contract
         (
             "edit_file",
             {"path": "x", "content": "private body"},
+            ["replace", "edits", "old_text/new_text", "omit content"],
+        ),
+        (
+            "edit_file",
+            {"path": "x", "operation": "invalid"},
             ["operation", "create", "update", "delete"],
         ),
         (

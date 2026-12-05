@@ -33,17 +33,34 @@ class SetupRejected(ValueError):
     """Fixed codes only; never return file contents or exception strings."""
 
 
-def tool_schema_hash(*, desktop_checks: bool = False, investigations: bool = False) -> str:
+def tool_schema_hash(
+    *, desktop_checks: bool = False, investigations: bool = False, include_write_hash: bool = True
+) -> str:
     return content_hash(
         json.dumps(
             [
                 tool.model_dump(mode="json")
                 for tool in definitions(
-                    desktop_checks=desktop_checks, investigations=investigations
+                    desktop_checks=desktop_checks,
+                    investigations=investigations,
+                    include_write_hash=include_write_hash,
                 )
             ],
             sort_keys=True,
         )
+    )
+
+
+def matches_tool_schema(digest: str, *, desktop_checks: bool, investigations: bool) -> bool:
+    # Older setups pinned the same schemas with the read-only version binding description.
+    return any(
+        digest
+        == tool_schema_hash(
+            desktop_checks=desktop_checks,
+            investigations=investigations,
+            include_write_hash=include_writes,
+        )
+        for include_writes in (True, False)
     )
 
 
@@ -150,15 +167,15 @@ def load_setup(store: StateStore, state_dir: Path, run_id: str) -> RunSetup:
             or setup.config.policy_revision != run.policy_revision
             or setup.package_version != __version__
             or setup.system_prompt_hash != content_hash(system_prompt(setup.config.model))
-            or setup.tool_schema_hash
-            not in {
-                tool_schema_hash(
+            or not any(
+                matches_tool_schema(
+                    setup.tool_schema_hash,
                     desktop_checks=checks,
                     investigations=setup.config.parallel_investigation
                     and setup.provider == "openai_compatible",
                 )
                 for checks in (False, True)
-            }
+            )
             or len(saved) != 1
             or saved[0].payload.get("setup_hash") != hashlib.sha256(raw).hexdigest()
             or saved[0].payload.get("config_revision") != setup.config.revision

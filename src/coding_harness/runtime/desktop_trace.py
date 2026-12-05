@@ -28,7 +28,7 @@ from coding_harness.models.openai_compatible import request_body
 from coding_harness.models.transport_trace import PHASE_LABELS
 from coding_harness.runtime.dependency_approval import pending_request
 from coding_harness.runtime.desktop_acceptance import Acceptance, summarize
-from coding_harness.runtime.run_setup import load_setup, tool_schema_hash
+from coding_harness.runtime.run_setup import load_setup, matches_tool_schema
 from coding_harness.state.sqlite import SQLiteStore
 from coding_harness.tools.schema import definitions
 
@@ -171,9 +171,14 @@ def turn_context(
         settings = ResolvedModel(config, "", record.reservation.profile.model, None)
         try:
             body = request_body(request, settings)
-            if hashlib.sha256(body).hexdigest() != record.reservation.prompt_hash:
+            for legacy_edit in (False, True):
+                if hashlib.sha256(body).hexdigest() == record.reservation.prompt_hash:
+                    break
                 previous_tools = definitions(
-                    desktop_checks=desktop_checks, investigations=investigations, legacy_edit=True
+                    desktop_checks=desktop_checks,
+                    investigations=investigations,
+                    legacy_edit=legacy_edit,
+                    include_write_hash=False,
                 )
                 body = request_body(request.model_copy(update={"tools": previous_tools}), settings)
             if hashlib.sha256(body).hexdigest() == record.reservation.prompt_hash:
@@ -235,8 +240,9 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
         )
         desktop_checks = bool(
             setup
-            and setup.tool_schema_hash
-            == tool_schema_hash(desktop_checks=True, investigations=investigations)
+            and matches_tool_schema(
+                setup.tool_schema_hash, desktop_checks=True, investigations=investigations
+            )
         )
     accounted = sum(r.accounted_tokens for r in records.values())
     tokens = TokenBreakdown()

@@ -19,19 +19,27 @@ EDIT = {"path": PATH, "edits": [{"old_text": "before", "new_text": "after"}]}
 
 
 async def test_optional_version_binds_actual_read_and_keeps_model_arguments(system, store):
+    second_edit = {"path": PATH, "edits": [{"old_text": "after", "new_text": "done"}]}
     app, runner, _, run = system(
-        [tool_turn(args={"path": PATH}), tool_turn("edit_file", EDIT), final_turn()],
+        [
+            tool_turn(args={"path": PATH}),
+            tool_turn("edit_file", EDIT),
+            tool_turn("edit_file", second_edit),
+            final_turn(),
+        ],
         runner=InMemoryRunner({PATH: "before\n"}, {}),
     )
     assert (await app.execute(run.run_id)).run.status == RunStatus.COMPLETED
-    read, write = store.attempts(run.run_id)
+    read, write, second = store.attempts(run.run_id)
     assert write.action.arguments["expected_hash"] == read.result.data["content_hash"]
     assert write.action.arguments["operation"] == "replace"
-    assert write.result.status == "succeeded" and runner.files[PATH] == "after\n"
-    call = next(
+    assert write.result.status == second.result.status == "succeeded"
+    assert second.action.arguments["expected_hash"] == write.result.data["content_hash"]
+    assert runner.files[PATH] == "done\n"
+    calls = [
         c for m in store.messages(run.run_id) for c in m.tool_calls if c.tool_name == "edit_file"
-    )
-    assert call.arguments == EDIT
+    ]
+    assert [c.arguments for c in calls] == [EDIT, second_edit]
     schema = next(t.parameters for t in definitions() if t.name == "edit_file")
     assert "operation" not in schema["required"]
 
@@ -67,16 +75,39 @@ async def test_stale_file_needs_fresh_read_and_ambiguous_text_is_never_written(s
     assert runner.files[PATH] == "after\n"
 
 
-async def test_inherit_read_only_along_same_chat_and_path(system, store):
+async def test_inherit_latest_write_only_along_same_chat_and_path(system, store):
     app, _, _, root = system(
-        [tool_turn(args={"path": PATH}), final_turn()], runner=InMemoryRunner({PATH: "before"}, {})
+        [tool_turn(args={"path": PATH}), tool_turn("edit_file", EDIT), final_turn()],
+        runner=InMemoryRunner({PATH: "before"}, {}),
     )
     await app.execute(root.run_id)
     child = follow(store, root, "continue")
-    assert store.latest_read_hash(child.run_id, PATH) == content_hash("before")
-    assert store.latest_read_hash(child.run_id, "other.txt") is None
+    assert store.latest_file_hash(child.run_id, PATH) == content_hash("after")
+    assert store.latest_file_hash(child.run_id, "other.txt") is None
     _, _, _, other = system([])
-    assert store.latest_read_hash(other.run_id, PATH) is None
+    assert store.latest_file_hash(other.run_id, PATH) is None
+
+
+async def test_create_establishes_version_and_delete_clears_it(system, store):
+    runner = InMemoryRunner({}, {})
+    app, _, _, run = system(
+        [
+            tool_turn("edit_file", {"path": PATH, "operation": "create", "content": "before"}),
+            tool_turn("edit_file", EDIT),
+            tool_turn(
+                "edit_file",
+                {"path": PATH, "operation": "delete", "expected_hash": content_hash("after")},
+            ),
+            tool_turn("edit_file", EDIT),
+            final_turn(),
+        ],
+        runner=runner,
+    )
+    await app.execute(run.run_id)
+    create, edit, delete, stale = store.attempts(run.run_id)
+    assert edit.action.arguments["expected_hash"] == create.result.data["content_hash"]
+    assert edit.result.status == delete.result.status == "succeeded"
+    assert stale.result.error.code == "EDIT_REQUIRES_READ" and PATH not in runner.files
 
 
 async def test_approval_reuses_the_reviewed_version(system, store, tmp_path, monkeypatch):
@@ -98,7 +129,7 @@ async def test_approval_reuses_the_reviewed_version(system, store, tmp_path, mon
     assert action.arguments["expected_hash"] == content_hash("before")
     approve(service, run.run_id)
     monkeypatch.setattr(
-        store, "latest_read_hash", lambda *_: pytest.fail("must use the approved hash")
+        store, "latest_file_hash", lambda *_: pytest.fail("must use the approved hash")
     )
     assert (await app.continue_approval(run.run_id)).run.status == RunStatus.COMPLETED
     assert runner.files[PATH] == "after"

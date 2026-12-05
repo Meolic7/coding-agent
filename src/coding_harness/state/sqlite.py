@@ -1182,19 +1182,21 @@ class SQLiteStore:
             },
         )
 
-    def latest_read_hash(self, run_id: str, path: str) -> str | None:
+    def latest_file_hash(self, run_id: str, path: str) -> str | None:
         run = self.read_run(run_id)
         lineage = conversation_turns(self, run) if run.inherit_session_history else [run]
         for ancestor in reversed(lineage):
             row = self.db.execute(
                 """SELECT json_extract(data, '$.result.data.content_hash') FROM tool_attempts
-                   WHERE run_id=? AND json_extract(data, '$.action.tool_name')='read_file'
+                   WHERE run_id=?
+                   AND json_extract(data, '$.action.tool_name') IN ('read_file', 'edit_file')
                    AND json_extract(data, '$.action.arguments.path')=?
                    AND json_extract(data, '$.result.status')='succeeded'
                    ORDER BY ordinal DESC LIMIT 1""",
                 (ancestor.run_id, path),
             ).fetchone()
             if row is not None:
+                # A successful deletion has no hash and supersedes earlier receipts.
                 return row[0] if isinstance(row[0], str) else None
             if not ancestor.inherit_session_history:
                 break

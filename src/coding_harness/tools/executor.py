@@ -202,7 +202,7 @@ class Gateway:
                 version = (
                     approved.arguments.get("expected_hash")
                     if approved
-                    else self.store.latest_read_hash(context.run_id, edit.path)
+                    else self.store.latest_file_hash(context.run_id, edit.path)
                 )
                 if not isinstance(version, str):
                     raise FileReadRequired(edit.path)

@@ -273,12 +273,21 @@ def validation_feedback(tool_name: str, exc: ValidationError) -> str:
 
 
 def definitions(
-    *, desktop_checks: bool = False, investigations: bool = False, legacy_edit: bool = False
+    *,
+    desktop_checks: bool = False,
+    investigations: bool = False,
+    legacy_edit: bool = False,
+    include_write_hash: bool = True,
 ) -> list[ToolDefinition]:
+    bound_version = (
+        "version from the latest successful read_file or edit_file"
+        if include_write_hash
+        else "last read version"
+    )
     descriptions = {
         "edit_file": (
             "For a targeted change, read the file, then send path and edits containing "
-            "old_text/new_text. The runtime binds the last read version. Each old_text must "
+            f"old_text/new_text. The runtime binds the {bound_version}. Each old_text must "
             "uniquely match the current file. Batch non-overlapping edits to one file. "
             "If ambiguous, include surrounding lines. Use update only for a complete rewrite."
         ),
