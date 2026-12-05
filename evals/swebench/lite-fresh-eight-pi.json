@@ -1,0 +1,1081 @@
+{
+  "dataset": "SWE-bench Lite, fresh eight-case paired sample, two per repository",
+  "revision": "dbf172e62842a5d70cf770017ea34d36677c43d0",
+  "pi": "1.5.2",
+  "model": "deepseek-flash",
+  "config_sha256": "e62482eefb9a7f28db2bd2c95f160765065878961223793306a7f774ca1ed835",
+  "window": 65536,
+  "max_output": 16384,
+  "pricing_cny_per_million_offpeak": {
+    "cache_hit": 0.02,
+    "cache_miss": 1,
+    "output": 4
+  },
+  "token_limit_per_attempt": 1000000,
+  "turn_limit": 45,
+  "seconds_limit": 900,
+  "time": {
+    "start": "2026-12-05T14:51:23.200947+00:00",
+    "end": "2026-12-05T15:09:42.640895+00:00",
+    "errors": [],
+    "initial_end": "2026-12-05T15:03:37.967291+00:00"
+  },
+  "totals": {
+    "harness": {
+      "resolved": 4,
+      "requests": 294,
+      "tools": 360,
+      "hit": 4840448,
+      "miss": 178852,
+      "output": 48740,
+      "total": 5068040,
+      "receipts": 294,
+      "missing": 0,
+      "cost_cny": "0.47062096",
+      "median_first_change_turn": 9.5,
+      "cases_with_change": 8,
+      "median_seconds": 244.87
+    },
+    "pi": {
+      "resolved": 2,
+      "requests": 253,
+      "tools": 251,
+      "hit": 3003392,
+      "miss": 123939,
+      "output": 42215,
+      "total": 3169546,
+      "receipts": 253,
+      "missing": 0,
+      "cost_cny": "0.35286684",
+      "median_first_change_turn": 8,
+      "cases_with_change": 7,
+      "median_seconds": 125.155
+    }
+  },
+  "cases": [
+    {
+      "instance_id": "pytest-dev__pytest-5413",
+      "version": "4.6",
+      "image": "sha256:57de8eb77b9449e38f17bf75c914cafd28d8c07eb3429181c18e82040393df59",
+      "source": "1c5d25920767aa5ad952f50b42a3504f87862446749fc76dbd1e668fef1ddf2c",
+      "archive_sha256": "aa0cd3be7bc7361612d387ba64e335e005db34800820b2b25a5a8fd6239645eb",
+      "public_check": "testing/test_mark.py::test_marked_class_run_twice",
+      "task_sha256": "8a78735c1dcadf39d7897ee66e9d48de4d111f9156afece8f14585e9e20ced1c",
+      "base_commit": "450d2646233c670654744d3d24330b69895bb9d2",
+      "scm_version": "4.6.1.dev72+g450d26462",
+      "grader": {
+        "image": "swebench/sweb.eval.x86_64.pytest-dev_1776_pytest-5413:latest",
+        "digest": "sha256:98eafe74dbb80c8b1f92ba44d2c9fbee5c16f763167193a8af91645ea06d1d71",
+        "index": "sha256:75700210c9eb925d1abde2cb95b7dfffc2c409376ae434854375bacaa193864f",
+        "amd64": "sha256:98eafe74dbb80c8b1f92ba44d2c9fbee5c16f763167193a8af91645ea06d1d71",
+        "config": "sha256:0a2dd74c05b6462ff21d37706e332ceb6e10235c7fb941b7e5fd0b86bbed01c4",
+        "testbed_head": "c08daa5908fdcedc912b07801adc12c428f352d7",
+        "base_commit": "450d2646233c670654744d3d24330b69895bb9d2"
+      },
+      "pi_interpreter": "/opt/project/bin/python 3.9.25 /workspace/src/pytest.py",
+      "harness": {
+        "delivery_check": {
+          "status": "passed",
+          "summary": "Python 3.9.25 语法检查通过（2 个文件）",
+          "details": []
+        },
+        "encoding": null,
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "COMPLETED",
+        "requests": 22,
+        "tools": 27,
+        "wall": 270.89,
+        "patch_sha256": "c009a0291fd127b73dc40bd39a884574052529f946dd677a28ca0126aa02df99",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 92,
+            "failure": 0
+          }
+        },
+        "missing": 0,
+        "hit": 196352,
+        "miss": 11412,
+        "output": 3399,
+        "total": 211163,
+        "receipts": 22,
+        "cost_cny": "0.02893504",
+        "started_utc": "2026-12-05T14:51:23.213911+00:00",
+        "ended_utc": "2026-12-05T14:55:54.103911+00:00",
+        "first_change": {
+          "turn": 5,
+          "tool": "edit_file",
+          "paths": [
+            "src/_pytest/_code/code.py"
+          ]
+        },
+        "targeted_replace": {
+          "read_bound:SUCCEEDED": 4,
+          "read_bound:FILE_CONFLICT": 2
+        },
+        "conflicts_using_own_previous_edit_input_hash": 2,
+        "zero_model_preparation_restarts": 0,
+        "failed_tests": {
+          "FAIL_TO_PASS": [
+            "testing/code/test_excinfo.py::test_excinfo_repr_str"
+          ],
+          "PASS_TO_PASS": []
+        }
+      },
+      "pi": {
+        "delivery_check": null,
+        "encoding": null,
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "stop",
+        "requests": 22,
+        "tools": 21,
+        "wall": 106.59,
+        "patch_sha256": "f65b67fdd0da6851713c340a626b8fe30a4d933455ddc49c6bfb30c2ddb0cd5a",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 92,
+            "failure": 0
+          }
+        },
+        "missing": 0,
+        "hit": 148992,
+        "miss": 8490,
+        "output": 2691,
+        "total": 160173,
+        "receipts": 22,
+        "cost_cny": "0.02223384",
+        "started_utc": "2026-12-05T14:51:23.213911+00:00",
+        "ended_utc": "2026-12-05T14:53:09.803911+00:00",
+        "first_change": {
+          "turn": 8,
+          "paths": [
+            "src/_pytest/_code/code.py"
+          ]
+        },
+        "failed_tests": {
+          "FAIL_TO_PASS": [
+            "testing/code/test_excinfo.py::test_excinfo_repr_str"
+          ],
+          "PASS_TO_PASS": []
+        }
+      },
+      "reference_control": {
+        "resolved": true,
+        "reporter_exit": 0,
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 92,
+            "failure": 0
+          },
+          "FAIL_TO_FAIL": {
+            "success": 0,
+            "failure": 0
+          },
+          "PASS_TO_FAIL": {
+            "success": 0,
+            "failure": 0
+          }
+        }
+      }
+    },
+    {
+      "instance_id": "sphinx-doc__sphinx-10451",
+      "version": "5.1",
+      "image": "sha256:05a5ed8c345175c621ca77d134434dde4163c0774c884bb2e63e9cd6fc57d5fa",
+      "source": "94b3a0479c7bde7fd415f988d79d274bd1758579a45646a79631d94518853c97",
+      "archive_sha256": "7a3dc2edef80309a84e740eef75b0e0f78952a46c41907494aa00d5d5cc7e55b",
+      "public_check": "tests/test_util_matching.py::test_compile_matchers",
+      "task_sha256": "b6df18b6450b7e0fc948cc7302cd257da0b101178ca8524feb5dddf8b2883fde",
+      "base_commit": "195e911f1dab04b8ddeacbe04b7d214aaf81bb0b",
+      "scm_version": null,
+      "grader": {
+        "image": "swebench/sweb.eval.x86_64.sphinx-doc_1776_sphinx-10451:latest",
+        "digest": "sha256:5aade270e26f3dbad5f95d10b0b574ce41dc37826235eed89281d08d14fc4f9a",
+        "index": "sha256:244c5794ef548982322d967e0c3d9f15e311d27b980636645f41a58b0f2f92c4",
+        "amd64": "sha256:5aade270e26f3dbad5f95d10b0b574ce41dc37826235eed89281d08d14fc4f9a",
+        "config": "sha256:fb7bad5c4dfe707bbdbe41e3c4d15aee4660cebe6711a2ddc4ee990949582273",
+        "testbed_head": "00f1b7128baf445a44c79e90375c3ee147f7a1f1",
+        "base_commit": "195e911f1dab04b8ddeacbe04b7d214aaf81bb0b"
+      },
+      "pi_interpreter": "/opt/project/bin/python 3.9.25 /workspace/sphinx/__init__.py",
+      "harness": {
+        "delivery_check": {
+          "status": "passed",
+          "summary": "Python 3.9.25 语法检查通过（2 个文件）",
+          "details": []
+        },
+        "encoding": null,
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "MODEL_TURN_BUDGET",
+        "requests": 45,
+        "tools": 52,
+        "wall": 309.64,
+        "patch_sha256": "6d94dfcd4273b08170c710255b2275087d0f687379621ccf16ccc0d852516185",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 80,
+            "failure": 0
+          }
+        },
+        "missing": 0,
+        "hit": 653056,
+        "miss": 20913,
+        "output": 4552,
+        "total": 678521,
+        "receipts": 45,
+        "cost_cny": "0.05218212",
+        "started_utc": "2026-12-05T14:51:23.213911+00:00",
+        "ended_utc": "2026-12-05T14:56:32.853911+00:00",
+        "first_change": {
+          "turn": 9,
+          "tool": "edit_file",
+          "paths": [
+            "sphinx/ext/autodoc/typehints.py"
+          ]
+        },
+        "targeted_replace": {
+          "read_bound:SUCCEEDED": 3,
+          "read_bound:FILE_CONFLICT": 1
+        },
+        "conflicts_using_own_previous_edit_input_hash": 1,
+        "zero_model_preparation_restarts": 0,
+        "failed_tests": {
+          "FAIL_TO_PASS": [
+            "tests/test_ext_napoleon_docstring.py::test_napoleon_and_autodoc_typehints_description_all",
+            "tests/test_ext_napoleon_docstring.py::test_napoleon_and_autodoc_typehints_description_documented_params"
+          ],
+          "PASS_TO_PASS": []
+        }
+      },
+      "pi": {
+        "delivery_check": null,
+        "encoding": null,
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "stop",
+        "requests": 25,
+        "tools": 24,
+        "wall": 78.83,
+        "patch_sha256": "a3051a0be4cc82ed8891f4760556d04d84015136e4695154665ecd78219904e2",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 2,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 77,
+            "failure": 3
+          }
+        },
+        "missing": 0,
+        "hit": 268928,
+        "miss": 15594,
+        "output": 3492,
+        "total": 288014,
+        "receipts": 25,
+        "cost_cny": "0.03494056",
+        "started_utc": "2026-12-05T14:51:23.214435+00:00",
+        "ended_utc": "2026-12-05T14:52:42.044435+00:00",
+        "first_change": {
+          "turn": 12,
+          "paths": [
+            "tests/roots/test-ext-autodoc/target/typehints.py",
+            "tests/test_zz_repro.py"
+          ]
+        },
+        "failed_tests": {
+          "FAIL_TO_PASS": [],
+          "PASS_TO_PASS": [
+            "tests/test_ext_autodoc_configs.py::test_autodoc_typehints_description_with_documented_init",
+            "tests/test_ext_autodoc_configs.py::test_autodoc_typehints_description_with_documented_init_no_undoc",
+            "tests/test_ext_autodoc_configs.py::test_autodoc_typehints_description_with_documented_init_no_undoc_doc_rtype"
+          ]
+        }
+      },
+      "reference_control": {
+        "resolved": true,
+        "reporter_exit": 0,
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 2,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 80,
+            "failure": 0
+          },
+          "FAIL_TO_FAIL": {
+            "success": 0,
+            "failure": 0
+          },
+          "PASS_TO_FAIL": {
+            "success": 0,
+            "failure": 0
+          }
+        }
+      }
+    },
+    {
+      "instance_id": "pylint-dev__pylint-7228",
+      "version": "2.15",
+      "image": "sha256:2cb8b9f8ba5983894312858395eb006fde654ba5c8c88409c4950a688c4ae22e",
+      "source": "f5e08b560fc7c5f69d37c8b298abe477945cfaa05eb4cf99d22c4f0439a65f8e",
+      "archive_sha256": "0abe7229088b2521bc214329354d0245fa3eb7eb02cf1b5f6dae9c0268dcbf25",
+      "public_check": "tests/testutils/test_output_line.py::test_output_line",
+      "task_sha256": "d6a1b5558296644f831208d5bde916f2129c1b9dc2106e88b7d084b3c9abc419",
+      "base_commit": "d597f252915ddcaaa15ccdfcb35670152cb83587",
+      "scm_version": null,
+      "grader": {
+        "image": "swebench/sweb.eval.x86_64.pylint-dev_1776_pylint-7228:latest",
+        "digest": "sha256:ed1a8584e2a1a211bea8bebe1a1b8e256f2394aa4388610bed5563a4da648971",
+        "index": "sha256:b3a905a9b866c0155cfd5af9ba55e19f1884b69eaf5b09ab4d82c1cce8b46088",
+        "amd64": "sha256:ed1a8584e2a1a211bea8bebe1a1b8e256f2394aa4388610bed5563a4da648971",
+        "config": "sha256:3f4313283113069730c2705fa9af760fd48cf4d34af3495cac19f17e3c63e824",
+        "testbed_head": "6758bef9b7fc7bb2e6311fe2698939c903a6df88",
+        "base_commit": "d597f252915ddcaaa15ccdfcb35670152cb83587"
+      },
+      "pi_interpreter": "/opt/project/bin/python 3.9.25 /workspace/pylint/__init__.py",
+      "harness": {
+        "delivery_check": {
+          "status": "passed",
+          "summary": "Python 3.9.25 语法检查通过（4 个文件）",
+          "details": []
+        },
+        "encoding": null,
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "MODEL_TURN_BUDGET",
+        "requests": 45,
+        "tools": 67,
+        "wall": 197.52,
+        "patch_sha256": "851ba8a450825058d03419890c132ae1f117fe58aeef34945d3772b02871d66e",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 10,
+            "failure": 0
+          }
+        },
+        "missing": 0,
+        "hit": 803840,
+        "miss": 26031,
+        "output": 6900,
+        "total": 836771,
+        "receipts": 45,
+        "cost_cny": "0.06970780",
+        "started_utc": "2026-12-05T15:03:38.173901+00:00",
+        "ended_utc": "2026-12-05T15:06:55.693901+00:00",
+        "first_change": {
+          "turn": 18,
+          "tool": "edit_file",
+          "paths": [
+            "pylint/config/argument.py"
+          ]
+        },
+        "targeted_replace": {
+          "read_bound:SUCCEEDED": 7,
+          "read_bound:FILE_CONFLICT": 2
+        },
+        "conflicts_using_own_previous_edit_input_hash": 2,
+        "zero_model_preparation_restarts": 1,
+        "failed_tests": {
+          "FAIL_TO_PASS": [
+            "tests/config/test_config.py::test_regex_error",
+            "tests/config/test_config.py::test_csv_regex_error"
+          ],
+          "PASS_TO_PASS": []
+        }
+      },
+      "pi": {
+        "delivery_check": null,
+        "encoding": null,
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "stop",
+        "requests": 28,
+        "tools": 29,
+        "wall": 60.44,
+        "patch_sha256": "9197152c969ef54548c4070002c6a6aeb5b1aa50bedc19c55ebdd630d4f62a73",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 2
+          },
+          "PASS_TO_PASS": {
+            "success": 10,
+            "failure": 0
+          }
+        },
+        "missing": 0,
+        "hit": 427264,
+        "miss": 19282,
+        "output": 6121,
+        "total": 452667,
+        "receipts": 28,
+        "cost_cny": "0.05231128",
+        "started_utc": "2026-12-05T14:52:42.049652+00:00",
+        "ended_utc": "2026-12-05T14:53:42.489652+00:00",
+        "first_change": {
+          "turn": 15,
+          "paths": [
+            "pylint/config/argument.py"
+          ]
+        },
+        "failed_tests": {
+          "FAIL_TO_PASS": [
+            "tests/config/test_config.py::test_regex_error",
+            "tests/config/test_config.py::test_csv_regex_error"
+          ],
+          "PASS_TO_PASS": []
+        }
+      },
+      "reference_control": {
+        "resolved": true,
+        "reporter_exit": 0,
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 2,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 10,
+            "failure": 0
+          },
+          "FAIL_TO_FAIL": {
+            "success": 0,
+            "failure": 0
+          },
+          "PASS_TO_FAIL": {
+            "success": 0,
+            "failure": 0
+          }
+        }
+      }
+    },
+    {
+      "instance_id": "sympy__sympy-19254",
+      "version": "1.7",
+      "image": "sha256:13a674dbf1fde24f7f7b3f1045cabf8386b5f3e5a5c965015c659cb6df13ee55",
+      "source": "8f26585171d96167940f18faa2009fe55ddf7e2725680d98cabfbf2f839751a5",
+      "archive_sha256": "bf85c0df88586994901dfadd276da0380d82d5586bf683c2af421f3d86bac642",
+      "public_check": "sympy/core/tests/test_numbers.py::test_mod_inverse",
+      "task_sha256": "be10d03985128bd4f3c122d77b20a5b6bd4216a5f18ee3daacd49db506c56721",
+      "base_commit": "e0ef1da13e2ab2a77866c05246f73c871ca9388c",
+      "scm_version": null,
+      "grader": {
+        "image": "swebench/sweb.eval.x86_64.sympy_1776_sympy-19254:latest",
+        "digest": "sha256:b0fa5c116818a60cfb71ccfb48d1620b50cdf161f6bc9e6b4db2825fb0db5224",
+        "index": "sha256:0a7fd05b3c9f34c0264d90e724ad16f7bf5ba1e34f54f73bb08cd241dc952326",
+        "amd64": "sha256:b0fa5c116818a60cfb71ccfb48d1620b50cdf161f6bc9e6b4db2825fb0db5224",
+        "config": "sha256:a14b88f39482ee3cbcf5082a6ff75063618f6412619ec4e67024cb8f4acc3790",
+        "testbed_head": "67a3be82b26d3c2e4b3aa92afdcfe4b605fb3cb8",
+        "base_commit": "e0ef1da13e2ab2a77866c05246f73c871ca9388c"
+      },
+      "pi_interpreter": "/opt/project/bin/python 3.9.25 /workspace/sympy/__init__.py",
+      "harness": {
+        "delivery_check": {
+          "status": "failed",
+          "summary": "Python 3.9.25 语法检查失败（1/3 个文件）",
+          "details": [
+            "sympy/polys/densebasic.py:235　SyntaxError: invalid syntax"
+          ]
+        },
+        "encoding": null,
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "requests": 39,
+        "tools": 45,
+        "wall": 166.91,
+        "patch_sha256": "c5792b4e2a7a643903c029550ecd510450d5dea174d41dda2c20dd1c97f7d63b",
+        "tests": {},
+        "missing": 0,
+        "hit": 796416,
+        "miss": 28858,
+        "output": 7489,
+        "total": 832763,
+        "receipts": 39,
+        "cost_cny": "0.07474232",
+        "started_utc": "2026-12-05T15:06:55.730895+00:00",
+        "ended_utc": "2026-12-05T15:09:42.640895+00:00",
+        "first_change": {
+          "turn": 10,
+          "tool": "edit_file",
+          "paths": [
+            "sympy/polys/factortools.py"
+          ]
+        },
+        "targeted_replace": {
+          "read_bound:SUCCEEDED": 6,
+          "read_bound:FILE_CONFLICT": 1,
+          "read_bound:EDIT_TEXT_NOT_FOUND": 1,
+          "no_bound_hash:INVALID_TOOL_ARGUMENTS": 1
+        },
+        "conflicts_using_own_previous_edit_input_hash": 1,
+        "zero_model_preparation_restarts": 1,
+        "failed_tests": {
+          "FAIL_TO_PASS": [],
+          "PASS_TO_PASS": []
+        }
+      },
+      "pi": {
+        "delivery_check": null,
+        "encoding": null,
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "stop",
+        "requests": 23,
+        "tools": 22,
+        "wall": 304.48,
+        "patch_sha256": "2eb394653c9272b5d7fc4bee352e6bb3ea3e39bdd01c712da612ddf0baee5d0b",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 16,
+            "failure": 2
+          }
+        },
+        "missing": 0,
+        "hit": 197632,
+        "miss": 11239,
+        "output": 6080,
+        "total": 214951,
+        "receipts": 23,
+        "cost_cny": "0.03951164",
+        "started_utc": "2026-12-05T14:54:20.590042+00:00",
+        "ended_utc": "2026-12-05T14:59:25.070042+00:00",
+        "first_change": {
+          "turn": 10,
+          "paths": [
+            "sympy/polys/factortools.py"
+          ]
+        },
+        "failed_tests": {
+          "FAIL_TO_PASS": [
+            "test_dup_zz_mignotte_bound"
+          ],
+          "PASS_TO_PASS": [
+            "test_dmp_zz_mignotte_bound",
+            "test_dmp_zz_wang"
+          ]
+        }
+      },
+      "reference_control": {
+        "resolved": true,
+        "reporter_exit": 0,
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 18,
+            "failure": 0
+          },
+          "FAIL_TO_FAIL": {
+            "success": 0,
+            "failure": 0
+          },
+          "PASS_TO_FAIL": {
+            "success": 0,
+            "failure": 0
+          }
+        }
+      }
+    },
+    {
+      "instance_id": "pytest-dev__pytest-11143",
+      "version": "8.0",
+      "image": "sha256:c6f9f8099fcc4aa4211698b097466c09314ec2c31acc545c9b8977fdb17e0223",
+      "source": "e83296a507c4a25293e54dfddd29e1e8e2e8527eba24d2bdaa1951029a5d13ca",
+      "archive_sha256": "670a4a7487081e695c18d9d0660d18229f565106e5419132e5e2b5d771001b3d",
+      "public_check": "testing/test_mark.py::test_marked_class_run_twice",
+      "task_sha256": "fe0f8f4af6f2cc62a079d7d3adbe624023095d4392bc7a9deb16f8a955cf361a",
+      "base_commit": "6995257cf470d2143ad1683824962de4071c0eb7",
+      "scm_version": "8.0.0.dev53+g6995257cf",
+      "grader": {
+        "image": "swebench/sweb.eval.x86_64.pytest-dev_1776_pytest-11143:latest",
+        "digest": "sha256:4cf4b5ad2fc8141940f60947e0fe534075bb337723368408eb658c198b8e5850",
+        "index": "sha256:e08ce142adec5ec985e867e910045734ec3c58fe174fc054c5f83855bed78fd4",
+        "amd64": "sha256:4cf4b5ad2fc8141940f60947e0fe534075bb337723368408eb658c198b8e5850",
+        "config": "sha256:c4299ec247332c00e7016f5fbfcdb5bc8fd733585b3d28b897fcd7a6c50d32e2",
+        "testbed_head": "793bffd60376d576f85c3eaebaaf5f7445ecee1d",
+        "base_commit": "6995257cf470d2143ad1683824962de4071c0eb7"
+      },
+      "pi_interpreter": "/opt/project/bin/python 3.9.25 /workspace/src/pytest/__init__.py",
+      "harness": {
+        "delivery_check": {
+          "status": "passed",
+          "summary": "Python 3.9.25 语法检查通过（2 个文件）",
+          "details": []
+        },
+        "encoding": null,
+        "result": "resolved",
+        "resolved": true,
+        "stop": "COMPLETED",
+        "requests": 24,
+        "tools": 30,
+        "wall": 193.49,
+        "patch_sha256": "11f2bb0e4b91abb59fc2c8a715e81f6355a0690a2cb42930dc92c7df8c542624",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 114,
+            "failure": 0
+          }
+        },
+        "missing": 0,
+        "hit": 279552,
+        "miss": 14147,
+        "output": 4794,
+        "total": 298493,
+        "receipts": 24,
+        "cost_cny": "0.03891404",
+        "started_utc": "2026-12-05T14:55:54.114308+00:00",
+        "ended_utc": "2026-12-05T14:59:07.604308+00:00",
+        "first_change": {
+          "turn": 3,
+          "tool": "edit_file",
+          "paths": [
+            "src/_pytest/assertion/rewrite.py"
+          ]
+        },
+        "targeted_replace": {
+          "read_bound:SUCCEEDED": 5,
+          "read_bound:FILE_CONFLICT": 1
+        },
+        "conflicts_using_own_previous_edit_input_hash": 1,
+        "zero_model_preparation_restarts": 0,
+        "failed_tests": {
+          "FAIL_TO_PASS": [],
+          "PASS_TO_PASS": []
+        }
+      },
+      "pi": {
+        "delivery_check": null,
+        "encoding": null,
+        "result": "resolved",
+        "resolved": true,
+        "stop": "stop",
+        "requests": 21,
+        "tools": 20,
+        "wall": 133.47,
+        "patch_sha256": "fb9a81f9e1f95ac369f18472f8bfcd89ac94437d3163992b6058d7a1b3c379ca",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 114,
+            "failure": 0
+          }
+        },
+        "missing": 0,
+        "hit": 151040,
+        "miss": 9189,
+        "output": 2464,
+        "total": 162693,
+        "receipts": 21,
+        "cost_cny": "0.02206580",
+        "started_utc": "2026-12-05T14:54:54.677532+00:00",
+        "ended_utc": "2026-12-05T14:57:08.147532+00:00",
+        "first_change": {
+          "turn": 7,
+          "paths": [
+            "changelog/10957.bugfix.rst",
+            "testing/test_assertrewrite.py"
+          ]
+        },
+        "failed_tests": {
+          "FAIL_TO_PASS": [],
+          "PASS_TO_PASS": []
+        }
+      }
+    },
+    {
+      "instance_id": "sphinx-doc__sphinx-10325",
+      "version": "5.0",
+      "image": "sha256:05a5ed8c345175c621ca77d134434dde4163c0774c884bb2e63e9cd6fc57d5fa",
+      "source": "ab2b82f23d1f50f4622c37c6ea2487632b3a5bbf58be7b1a274d2019ce0cb982",
+      "archive_sha256": "a3a17ec76706db6c3947a6f08109598478c21102a53e16437983d542949515d8",
+      "public_check": "tests/test_util_matching.py::test_compile_matchers",
+      "task_sha256": "b4515e9a0283570967395d1588122018fa35a3fd5f9ff1ce08d9d2d5c50c5f8c",
+      "base_commit": "7bdc11e87c7d86dcc2a087eccb7a7c129a473415",
+      "scm_version": null,
+      "grader": {
+        "image": "swebench/sweb.eval.x86_64.sphinx-doc_1776_sphinx-10325:latest",
+        "digest": "sha256:ed17aaf0185364b135e353dc6727241f9d3c02cfc49e91e32280da7a6cda8f6c",
+        "index": "sha256:32e0fe0fa8f3c0b48fc50cee82b94da766d5f876b94a4468143c06628fdd77c7",
+        "amd64": "sha256:ed17aaf0185364b135e353dc6727241f9d3c02cfc49e91e32280da7a6cda8f6c",
+        "config": "sha256:785c731a6bc445014b386545ed9883597a1289159da0e7324b2a690fdcb55774",
+        "testbed_head": "52c82666d03f0f58cb7463564a2898cd34b6c63d",
+        "base_commit": "7bdc11e87c7d86dcc2a087eccb7a7c129a473415"
+      },
+      "pi_interpreter": "/opt/project/bin/python 3.9.25 /workspace/sphinx/__init__.py",
+      "harness": {
+        "delivery_check": {
+          "status": "passed",
+          "summary": "Python 3.9.25 语法检查通过（3 个文件）",
+          "details": []
+        },
+        "encoding": null,
+        "result": "resolved",
+        "resolved": true,
+        "stop": "MODEL_TOKEN_BUDGET",
+        "requests": 39,
+        "tools": 46,
+        "wall": 243.44,
+        "patch_sha256": "b7853be2f98c49a497362900c484a42294e02fa117efbf216ef6658bcd450485",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 5,
+            "failure": 0
+          }
+        },
+        "missing": 0,
+        "hit": 815360,
+        "miss": 34550,
+        "output": 6949,
+        "total": 856859,
+        "receipts": 39,
+        "cost_cny": "0.07865320",
+        "started_utc": "2026-12-05T14:56:32.863438+00:00",
+        "ended_utc": "2026-12-05T15:00:36.303438+00:00",
+        "first_change": {
+          "turn": 5,
+          "tool": "edit_file",
+          "paths": [
+            "sphinx/ext/autodoc/__init__.py"
+          ]
+        },
+        "targeted_replace": {
+          "read_bound:SUCCEEDED": 12,
+          "read_bound:FILE_CONFLICT": 3
+        },
+        "conflicts_using_own_previous_edit_input_hash": 3,
+        "zero_model_preparation_restarts": 0,
+        "failed_tests": {
+          "FAIL_TO_PASS": [],
+          "PASS_TO_PASS": []
+        }
+      },
+      "pi": {
+        "delivery_check": null,
+        "encoding": null,
+        "result": "unresolved",
+        "resolved": false,
+        "stop": "MODEL_TURN_OR_TIME_BUDGET",
+        "requests": 45,
+        "tools": 47,
+        "wall": 143.5,
+        "patch_sha256": "32ebcd70cc25b881c897084e83531a34bdeacb955fec165fc651486bf950b731",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 0,
+            "failure": 1
+          },
+          "PASS_TO_PASS": {
+            "success": 5,
+            "failure": 0
+          }
+        },
+        "missing": 0,
+        "hit": 790784,
+        "miss": 25469,
+        "output": 8200,
+        "total": 824453,
+        "receipts": 45,
+        "cost_cny": "0.07408468",
+        "started_utc": "2026-12-05T14:57:08.157517+00:00",
+        "ended_utc": "2026-12-05T14:59:31.657517+00:00",
+        "first_change": {
+          "turn": 5,
+          "paths": [
+            "sphinx/ext/autodoc/__init__.py"
+          ]
+        },
+        "failed_tests": {
+          "FAIL_TO_PASS": [
+            "tests/test_ext_autodoc_automodule.py::test_automodule_inherited_members"
+          ],
+          "PASS_TO_PASS": []
+        }
+      }
+    },
+    {
+      "instance_id": "pylint-dev__pylint-7993",
+      "version": "2.15",
+      "image": "sha256:2696f53d2bafad0ec6d8fd3b79986afa7d930f9d96047339b2f52b1d8a818930",
+      "source": "5fd811992086dd43e26e43b351e569c0765f4802d637efa11931b359f6ab1134",
+      "archive_sha256": "4f8cfe42fecfa36438c78cc24f4e78c2d031055f9934eec807f0a3bb64fa8a00",
+      "public_check": "tests/testutils/test_output_line.py::test_output_line",
+      "task_sha256": "3cd6c8793b03b0ee03fb327f74a7028dc31df97e69f887c23af1682abf8a23a0",
+      "base_commit": "e90702074e68e20dc8e5df5013ee3ecf22139c3e",
+      "scm_version": null,
+      "grader": {
+        "image": "swebench/sweb.eval.x86_64.pylint-dev_1776_pylint-7993:latest",
+        "digest": "sha256:960eccefb2ac7ff7a71c968849b3e7d486fbaa6066f91b6f2d93b3403e2193fc",
+        "index": "sha256:1a89517dea5a3371295b65dd312102c4782472586158ce82b65449100c55f8a4",
+        "amd64": "sha256:960eccefb2ac7ff7a71c968849b3e7d486fbaa6066f91b6f2d93b3403e2193fc",
+        "config": "sha256:3bb13e94b70487163d658200fe8bb086435089c2e61dbc89e447bc277ce7f0de",
+        "testbed_head": "53c1957f71a43bfc7b53593dc986aae74a26b202",
+        "base_commit": "e90702074e68e20dc8e5df5013ee3ecf22139c3e"
+      },
+      "pi_interpreter": "/opt/project/bin/python 3.9.25 /workspace/pylint/__init__.py",
+      "harness": {
+        "delivery_check": {
+          "status": "passed",
+          "summary": "Python 3.9.25 语法检查通过（2 个文件）",
+          "details": []
+        },
+        "encoding": null,
+        "result": "resolved",
+        "resolved": true,
+        "stop": "COMPLETED",
+        "requests": 35,
+        "tools": 34,
+        "wall": 248.36,
+        "patch_sha256": "e49977e6cd59d6221c08a3915bd2063efdc5a3e8c0c6e9c1d807177e5e079b4e",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 10,
+            "failure": 0
+          }
+        },
+        "missing": 0,
+        "hit": 431872,
+        "miss": 16117,
+        "output": 7331,
+        "total": 455320,
+        "receipts": 35,
+        "cost_cny": "0.05407844",
+        "started_utc": "2026-12-05T14:59:25.067885+00:00",
+        "ended_utc": "2026-12-05T15:03:33.427885+00:00",
+        "first_change": {
+          "turn": 10,
+          "tool": "edit_file",
+          "paths": [
+            "pylint/reporters/text.py"
+          ]
+        },
+        "targeted_replace": {
+          "read_bound:SUCCEEDED": 1,
+          "read_bound:FILE_CONFLICT": 1,
+          "explicit_hash:SUCCEEDED": 7
+        },
+        "conflicts_using_own_previous_edit_input_hash": 1,
+        "zero_model_preparation_restarts": 0,
+        "failed_tests": {
+          "FAIL_TO_PASS": [],
+          "PASS_TO_PASS": []
+        }
+      },
+      "pi": {
+        "delivery_check": null,
+        "encoding": null,
+        "result": "resolved",
+        "resolved": true,
+        "stop": "stop",
+        "requests": 44,
+        "tools": 43,
+        "wall": 117.83,
+        "patch_sha256": "2679fd97876210e4d9d00b52f48ea8a20e00d6b54d3ef7516f746b664876dcf5",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 10,
+            "failure": 0
+          }
+        },
+        "missing": 0,
+        "hit": 476032,
+        "miss": 15382,
+        "output": 8632,
+        "total": 500046,
+        "receipts": 44,
+        "cost_cny": "0.05943064",
+        "started_utc": "2026-12-05T14:59:07.616110+00:00",
+        "ended_utc": "2026-12-05T15:01:05.446110+00:00",
+        "first_change": {
+          "turn": 6,
+          "paths": [
+            "pylint/reporters/text.py"
+          ]
+        },
+        "failed_tests": {
+          "FAIL_TO_PASS": [],
+          "PASS_TO_PASS": []
+        }
+      }
+    },
+    {
+      "instance_id": "sympy__sympy-23262",
+      "version": "1.11",
+      "image": "sha256:13a674dbf1fde24f7f7b3f1045cabf8386b5f3e5a5c965015c659cb6df13ee55",
+      "source": "746ff6b70ea01f43a2b34e789d52dbef6fd69518c0104a018c335cb032bd1151",
+      "archive_sha256": "b170545fc5816688e4b30d3c1072477e95d2f68ea2058d1daf64d88cca2f3920",
+      "public_check": "sympy/core/tests/test_numbers.py::test_mod_inverse",
+      "task_sha256": "f17e85d191f2738c22fa811adeec843ba38920494a3fec0023cfbdac466887f8",
+      "base_commit": "fdc707f73a65a429935c01532cd3970d3355eab6",
+      "scm_version": null,
+      "grader": {
+        "image": "swebench/sweb.eval.x86_64.sympy_1776_sympy-23262:latest",
+        "digest": "sha256:7c8f88bc121da29758c49f4877c3b34d5503e30d81b53b7f7e6bc802ad3a7170",
+        "index": "sha256:c29e2fbcef442fa9833021bc492ea4c39bc71a0fb606e61fc5521a841ae88b2e",
+        "amd64": "sha256:7c8f88bc121da29758c49f4877c3b34d5503e30d81b53b7f7e6bc802ad3a7170",
+        "config": "sha256:b86968e820014e91e7394ceb998602324e8ea5f0c3093844d606aa379fa15007",
+        "testbed_head": "5e9e5016865323dc8a39a7aa312ca8819c9b94d6",
+        "base_commit": "fdc707f73a65a429935c01532cd3970d3355eab6"
+      },
+      "pi_interpreter": "/opt/project/bin/python 3.9.25 /workspace/sympy/__init__.py",
+      "harness": {
+        "delivery_check": {
+          "status": "passed",
+          "summary": "Python 3.9.25 语法检查通过（4 个文件）",
+          "details": []
+        },
+        "encoding": null,
+        "result": "resolved",
+        "resolved": true,
+        "stop": "MODEL_TURN_BUDGET",
+        "requests": 45,
+        "tools": 59,
+        "wall": 246.3,
+        "patch_sha256": "a4602937ecc108f5acdfe8b3972042e86d6e7ffa794be8cde4149e4b3e618b10",
+        "tests": {
+          "FAIL_TO_PASS": {
+            "success": 1,
+            "failure": 0
+          },
+          "PASS_TO_PASS": {
+            "success": 61,
+            "failure": 0
+          }
+        },
+        "missing": 0,
+        "hit": 864000,
+        "miss": 26824,
+        "output": 7326,
+        "total": 898150,
+        "receipts": 45,
+        "cost_cny": "0.07340800",
+        "started_utc": "2026-12-05T14:59:31.668082+00:00",
+        "ended_utc": "2026-12-05T15:03:37.968082+00:00",
+        "first_change": {
+          "turn": 21,
+          "tool": "edit_file",
+          "paths": [
+            "sympy/printing/pycode.py"
+          ]
+        },
+        "targeted_replace": {
+          "read_bound:SUCCEEDED": 8,
+          "read_bound:FILE_CONFLICT": 2,
+          "read_bound:EDIT_TEXT_NOT_FOUND": 1
+        },
+        "conflicts_using_own_previous_edit_input_hash": 2,
+        "zero_model_preparation_restarts": 0,
+        "failed_tests": {
+          "FAIL_TO_PASS": [],
+          "PASS_TO_PASS": []
+        }
+      },
+      "pi": {
+        "delivery_check": null,
+        "encoding": null,
+        "result": "empty",
+        "resolved": false,
+        "stop": "MODEL_TURN_OR_TIME_BUDGET",
+        "requests": 45,
+        "tools": 45,
+        "wall": 132.48,
+        "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tests": null,
+        "missing": 0,
+        "hit": 542720,
+        "miss": 19294,
+        "output": 4535,
+        "total": 566549,
+        "receipts": 45,
+        "cost_cny": "0.04828840",
+        "started_utc": "2026-12-05T15:00:36.308099+00:00",
+        "ended_utc": "2026-12-05T15:02:48.788099+00:00",
+        "first_change": null
+      }
+    }
+  ],
+  "comparison": {
+    "both": [
+      "pytest-dev__pytest-11143",
+      "pylint-dev__pylint-7993"
+    ],
+    "harness_only": [
+      "sphinx-doc__sphinx-10325",
+      "sympy__sympy-23262"
+    ],
+    "pi_only": [],
+    "neither": [
+      "pytest-dev__pytest-5413",
+      "sphinx-doc__sphinx-10451",
+      "pylint-dev__pylint-7228",
+      "sympy__sympy-19254"
+    ]
+  },
+  "selection": {
+    "rank": "ascending SHA256(lite-pair-26: + instance_id)",
+    "exclude": "instance IDs in previously tracked evals/swebench reports, suite metadata and initial exclusion list",
+    "per_repo": 2,
+    "repositories": [
+      "pytest-dev/pytest",
+      "sphinx-doc/sphinx",
+      "pylint-dev/pylint",
+      "sympy/sympy"
+    ]
+  },
+  "harness_config": "parallel_investigation = false\n[context]\nstrategy = \"evidence_summary\"\nestimate_mode = \"provider_usage\"\nmax_input_tokens = 49152\n[run]\nmax_model_turns = 45\nmax_tool_calls = 10000\nmax_active_seconds = 900\nmax_total_tokens = 1000000\n[model]\ntool_result_format = \"compact\"\nprovider = \"openai_compatible\"\nbase_url_env = \"HARNESS_DEEPSEEK_BASE_URL\"\napi_key_env = \"DEEPSEEK_API_KEY\"\nmodel_env = \"HARNESS_DEEPSEEK_MODEL\"\ncontext_window_tokens = 65536\nmax_input_tokens = 49152\nmax_output_tokens = 16384\nmax_stream_mib = 128\noutput_token_field = \"max_tokens\"\nsupports_tools = true\nstream_usage = true\ndeepseek_thinking = \"disabled\"\nsystem_prompt_version = 6\nconservative_balance_guard = true\nrequest_timeout_seconds = 180\nconnect_timeout_seconds = 30\nread_timeout_seconds = 90\n",
+  "measurement": {
+    "harness": "First exportable change at edit_file/run_command return",
+    "pi": "First persistent exportable change at next model request or process exit, attributed to preceding request",
+    "pricing": "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+    "scope": "fresh paired single attempt; fixed public issue and source, same solver image per pair, skills/extensions disabled in pi, harness normal project discovery, parallel assistants disabled, network-off tools"
+  }
+}
