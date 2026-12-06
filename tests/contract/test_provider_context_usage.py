@@ -65,3 +65,51 @@ async def test_unmetered_history_over_window_gets_verified_evidence_digest(store
     assert selected[1].message_id.startswith("evidence_view_")
     assert sum(bool(m.tool_calls) for m in selected) == 6
     assert store.events(run.run_id)[-1].payload["input_estimate"] <= view.limit
+
+
+async def test_evidence_compaction_pins_prefix_across_turns_to_preserve_kv_cache(store):
+    plan = planner()
+    run = active(store, plan, Budget(max_total_tokens=500000))
+    # Build ~20 rounds of ~600 tokens each (~12,000 tokens total) against a 10,000-token limit.
+    for i in range(20):
+        persist(store, round_messages(run.run_id, f"round-{i} " + ("a" * 2200)))
+    view = BoundedHistoryContext(
+        store,
+        ContextConfig(
+            strategy="evidence_summary",
+            estimate_mode="provider_usage",
+            max_input_tokens=10000,
+            keep_recent_rounds=2,
+        ),
+        [],
+        "trusted",
+    )
+    first = await view.build(run.run_id)
+    assert first[1].message_id.startswith("evidence_view_")
+    first_events = [e for e in store.events(run.run_id) if e.kind == "context.compacted"]
+    assert len(first_events) == 1
+    # Hysteresis target leaves meaningful headroom below 10,000 so subsequent turns append cleanly.
+    assert view.last_input_tokens is not None and view.last_input_tokens < 7500
+
+    # Settle a provider turn on the compacted prefix, then append another tool round.
+    reply, result = round_messages(run.run_id, "new-observation " + ("b" * 1600))
+    reserve(store, run, plan, reply.model_turn_id)
+    store.record_turn(
+        reply, Usage(input_tokens=view.last_input_tokens, output_tokens=100, source="provider")
+    )
+    store.append_message(result)
+
+    second = await view.build(run.run_id)
+    # Exact prefix match preserves the provider KV cache and avoids re-compacting on every turn.
+    assert second[: len(first)] == first
+    assert second[len(first) :] == [reply, result]
+    assert len([e for e in store.events(run.run_id) if e.kind == "context.compacted"]) == 1
+    assert store.events(run.run_id)[-1].payload["estimate_source"] == "provider_usage_plus_tail"
+
+    # Once the appended tail pushes the pinned view itself above the limit, re-compaction triggers.
+    for i in range(10):
+        persist(store, round_messages(run.run_id, f"overflow-{i} " + ("c" * 2400)))
+    third = await view.build(run.run_id)
+    assert len([e for e in store.events(run.run_id) if e.kind == "context.compacted"]) == 2
+    assert third[1].message_id != first[1].message_id
+    assert view.last_input_tokens is not None and view.last_input_tokens <= view.limit

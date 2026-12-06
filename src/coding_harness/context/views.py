@@ -74,6 +74,7 @@ class BoundedHistoryContext:
             )
             + 64
         )
+        self._pinned: dict[str, tuple[list[str], list[Message]]] = {}
 
     def estimate(self, messages: list[Message]) -> int:
         if self.config.estimate_mode == "provider_usage":
@@ -145,6 +146,65 @@ class BoundedHistoryContext:
         def estimate_view(messages: list[Message]) -> int:
             return source_estimate if messages == original else self.estimate(messages)
 
+        # Reuse a previously compacted evidence prefix while appending new turns keeps the KV cache
+        # prefix stable instead of re-summarizing and invalidating the cache on every turn.
+        if (
+            self.config.strategy == "evidence_summary"
+            and self.augmenter is None
+            and run_id in self._pinned
+        ):
+            pinned_source_ids, pinned_view = self._pinned[run_id]
+            prefix_len = len(pinned_source_ids)
+            if (
+                len(original) >= prefix_len
+                and [m.message_id for m in original[:prefix_len]] == pinned_source_ids
+            ):
+                candidate = [*pinned_view, *original[prefix_len:]]
+                cand_estimate = self.estimate(candidate)
+                cand_source = (
+                    "token_heuristic"
+                    if self.config.estimate_mode == "provider_usage"
+                    else "utf8_json_bytes_estimated"
+                )
+                if self.config.estimate_mode == "provider_usage":
+                    cand_anchor = metered_prefix(self.store, run_id, candidate, self.envelope_hash)
+                    if cand_anchor is not None:
+                        cand_boundary, cand_tokens = cand_anchor
+                        cand_estimate = cand_tokens + sum(
+                            map(message_tokens, candidate[cand_boundary:])
+                        )
+                        cand_source = "provider_usage_plus_tail"
+                if cand_estimate <= limit:
+                    original_ids = {message.message_id for message in original}
+                    self.store.event(
+                        run_id,
+                        "context.view_built",
+                        {
+                            "view_version": 1,
+                            "strategy": self.config.strategy,
+                            "configuration": self.config.model_dump(mode="json"),
+                            "source_hash": source_hash,
+                            "source_messages": len(original),
+                            "source_first_id": original[0].message_id if original else None,
+                            "source_last_id": original[-1].message_id if original else None,
+                            "retained_message_ids": [message.message_id for message in candidate],
+                            "dropped_messages": len(original)
+                            - sum(m.message_id in original_ids for m in candidate),
+                            "derived_message_ids": [
+                                m.message_id for m in candidate if m.message_id not in original_ids
+                            ],
+                            "input_estimate": cand_estimate,
+                            "input_limit": limit,
+                            "estimate_source": cand_source,
+                            "envelope_hash": self.envelope_hash,
+                        },
+                    )
+                    self.last_input_tokens = (
+                        cand_estimate if self.config.estimate_mode == "provider_usage" else None
+                    )
+                    return candidate
+            self._pinned.pop(run_id, None)
+
         summarize = compression and source_estimate > limit
         if summarize:
             self.store.event(
@@ -183,6 +243,16 @@ class BoundedHistoryContext:
                     max(0, limit - estimate_view(selected)),
                 )
                 recent_limit -= reserved
+                if (
+                    self.config.strategy == "evidence_summary"
+                    and self.config.estimate_mode == "provider_usage"
+                ):
+                    # Target ~65% of the input limit on compaction so the pinned prefix has room
+                    # to append many turns before another cache-breaking compaction is needed.
+                    recent_limit = min(
+                        recent_limit,
+                        max(estimate_view(selected), int(limit * 0.65) - reserved),
+                    )
             recent_count = 1 if rounds else 0
             if estimate_view(selected) <= limit:
                 for index in reversed(rounds[:-1]):
@@ -248,6 +318,8 @@ class BoundedHistoryContext:
                 {"record_hash": record.record_hash, "record": record.model_dump(mode="json")},
             )
             estimated = self.estimate(selected)
+            if self.augmenter is None:
+                self._pinned[run_id] = ([m.message_id for m in original], list(selected))
         if self.augmenter is not None:
             selected = await self.augmenter.augment(run_id, selected, self.estimate, limit)
             message_groups(selected, run_id)
