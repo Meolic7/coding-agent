@@ -37,7 +37,6 @@ from coding_harness.core.active_clock import ActiveClock, active_timeout
 from coding_harness.core.stream import InvalidToolJSON, collect_turn
 
 PARALLEL_READ_TOOLS = frozenset({"list_files", "read_file", "search"})
-MAX_PARALLEL_READS = 8
 
 
 class AgentLoop:
@@ -214,7 +213,10 @@ class AgentLoop:
                             and can_parallel is not None
                             and failures < run.budget.max_repeated_failures - 1
                         ):
-                            limit = min(run.budget.max_tool_calls - used_calls, MAX_PARALLEL_READS)
+                            limit = min(
+                                run.budget.max_tool_calls - used_calls,
+                                run.budget.max_parallel_reads,
+                            )
                             batch: list[ToolCall] = []
                             for candidate in pending[:limit]:
                                 if (

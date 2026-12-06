@@ -191,3 +191,76 @@ async def test_docker_runner_task_mode_allows_parallel_reads_but_blocks_concurre
     id3 = await runner.prepare_execution(write)
     assert id3.execution_id == id1.execution_id
     await runner.result_committed(id3)
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+async def test_parallel_limit_and_trace(system, limit):
+    from coding_harness.runtime.trace_export import _operation_spans
+
+    active = peak = 0
+
+    class Measured(InMemoryRunner):
+        async def execute(self, request):
+            nonlocal active, peak
+            active += 1
+            peak = max(active, peak)
+            try:
+                await asyncio.sleep(0.01)
+                return await super().execute(request)
+            finally:
+                active -= 1
+
+    calls = [
+        ToolCallDelta(index=i, tool_name="read_file", arguments_json='{"path":"a"}')
+        for i in range(4)
+    ]
+    turns = [
+        [*calls, TurnCompleted(stop_reason=StopReason.TOOLS)],
+        [TextDelta(text="Done"), TurnCompleted(stop_reason=StopReason.END)],
+    ]
+    app, _, _, run = system(
+        turns, budget=Budget(max_parallel_reads=limit), runner=Measured({"a": "ok"}, {})
+    )
+    summary = await app.execute(run.run_id)
+    assert summary.run.status == "COMPLETED"
+    assert peak == limit
+    events = app.store.events(run.run_id)
+    batches = [e for e in events if e.kind == "tool.parallel_batch"]
+    assert [e.payload["size"] for e in batches] == ([] if limit == 1 else [2, 2])
+    spans = _operation_spans(
+        summary.run, events, app.store.messages(run.run_id), summary.attempts, []
+    )
+    ids = [
+        s.attributes.get("harness.tool.parallel_batch_id")
+        for s in spans
+        if s.name == "tool.attempt"
+    ]
+    assert set(ids) == ({e.payload["batch_id"] for e in batches} or {None})
+
+
+async def test_uncertain_read_joins_sibling_and_keeps_recovery_identity(system):
+    started = asyncio.Event()
+    joined = asyncio.Event()
+
+    class Uncertain(InMemoryRunner):
+        async def execute(self, request):
+            if request.action.arguments["path"] == "a":
+                await started.wait()
+                raise ExecutionUncertain("unconfirmed")
+            started.set()
+            try:
+                await asyncio.wait_for(asyncio.Event().wait(), 2)
+            finally:
+                joined.set()
+
+    calls = [
+        ToolCallDelta(index=i, tool_name="read_file", arguments_json=json.dumps({"path": p}))
+        for i, p in enumerate(("a", "b"))
+    ]
+    app, _, _, run = system(
+        [[*calls, TurnCompleted(stop_reason=StopReason.TOOLS)]], runner=Uncertain({}, {})
+    )
+    summary = await asyncio.wait_for(app.execute(run.run_id), 1.5)
+    assert summary.run.status == "RECOVERY_REQUIRED"
+    assert joined.is_set()
+    assert all(a.execution_identity for a in summary.attempts)

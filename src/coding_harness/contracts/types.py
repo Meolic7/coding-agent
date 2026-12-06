@@ -95,6 +95,7 @@ class ModelPrice(Contract):
 
 
 class Budget(Contract):
+    max_parallel_reads: int = Field(default=8, ge=1, le=16, exclude_if=lambda v: v == 8)
     max_model_turns: int = Field(default=30, ge=1, le=1000)
     max_tool_calls: int = Field(default=60, ge=1, le=10000)
     max_active_seconds: int = Field(default=600, ge=1, le=86400)

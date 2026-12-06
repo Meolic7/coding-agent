@@ -291,6 +291,7 @@ def _operation_spans(
 ) -> list[Span]:
     message_turns = {m.message_id: m.model_turn_id for m in messages if m.role == "assistant"}
     tool_turns = {call.tool_call_id: m.model_turn_id for m in messages for call in m.tool_calls}
+    batches: dict[str, tuple[str, int]] = {}
     model_events: dict[str, list[Event]] = defaultdict(list)
     tool_events: dict[str, list[Event]] = defaultdict(list)
     helper_reads: dict[tuple[str, str], list[Event]] = defaultdict(list)
@@ -308,6 +309,13 @@ def _operation_spans(
                 turn = message_turns.get(message_id) if isinstance(message_id, str) else None
             if (identifier := _match(turn, r"(?:turn|summary)_[a-f0-9]{32}")) is not None:
                 model_events[identifier].append(event)
+        elif event.kind == "tool.parallel_batch":
+            batch_id = _match(event.payload.get("batch_id"), r"batch_[a-f0-9]{32}")
+            calls = event.payload.get("tool_call_ids")
+            if batch_id and isinstance(calls, list) and 2 <= len(calls) <= 16:
+                for item in calls:
+                    if (call_id := _match(item, r"call_[a-f0-9]{32}")) is not None:
+                        batches[call_id] = (batch_id, len(calls))
         elif event.kind in _TOOL_EVENTS:
             if (
                 identifier := _match(event.payload.get("attempt_id"), r"attempt_[a-f0-9]{32}")
@@ -369,11 +377,13 @@ def _operation_spans(
         if attempt.attempt_id not in tool_events or attempt.run_id != run.run_id:
             continue
         origin = tool_turns.get(attempt.tool_call_id)
-        spans.append(
-            _tool_span(
-                attempt, tool_events[attempt.attempt_id], origin if origin in model_events else None
-            )
+        span = _tool_span(
+            attempt, tool_events[attempt.attempt_id], origin if origin in model_events else None
         )
+        if batch := batches.get(attempt.tool_call_id):
+            span.attributes["harness.tool.parallel_batch_id"] = batch[0]
+            span.attributes["harness.tool.parallel_batch_size"] = batch[1]
+        spans.append(span)
     known_tools = {span.key for span in spans if span.name == "tool.attempt"}
     for event, preceding in policy:
         effect = event.payload.get("effect")

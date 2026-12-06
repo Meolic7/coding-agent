@@ -414,6 +414,16 @@ class Gateway:
     ) -> list[ToolResult]:
         if len(calls) <= 1:
             return [await self.execute(calls[0], context)] if calls else []
+        self.store.event(
+            context.run_id,
+            "tool.parallel_batch",
+            {
+                "batch_id": new_id("batch"),
+                "model_turn_id": calls[0].model_turn_id,
+                "tool_call_ids": [call.tool_call_id for call in calls],
+                "size": len(calls),
+            },
+        )
         slots: list[_ParallelSlot] = []
         runnable: list[_ParallelSlot] = []
         for call in calls:
@@ -544,11 +554,13 @@ class Gateway:
         async def _run_slot(slot: _ParallelSlot) -> ToolResult:
             assert slot.request is not None
             try:
+                if self.store.read_run(context.run_id).cancel_requested:
+                    raise CancellationRequested()
                 res = await self.runner.execute(slot.request)
-            except CancellationRequested as exc:
-                return ToolResult(
-                    tool_call_id=slot.call.tool_call_id, status="not_executed", error=exc.error
-                )
+                if self.store.read_run(context.run_id).cancel_requested:
+                    raise CancellationRequested()
+            except (CancellationRequested, ExecutionUncertain):
+                raise
             except HarnessError as exc:
                 return ToolResult(
                     tool_call_id=slot.call.tool_call_id, status="failed", error=exc.error
@@ -561,16 +573,12 @@ class Gateway:
 
         tasks = [asyncio.create_task(_run_slot(slot)) for slot in runnable]
         try:
-            outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+            outcomes = await asyncio.gather(*tasks)
         finally:
             for task in tasks:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-
-        for outcome in outcomes:
-            if isinstance(outcome, BaseException):
-                raise outcome
 
         for slot, outcome in zip(runnable, outcomes, strict=True):
             assert isinstance(outcome, ToolResult)
