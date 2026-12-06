@@ -106,7 +106,7 @@ class ModelBudgetPlanner:
         remaining = limit - sum(r.accounted_tokens for r in store.model_requests(request.run_id))
         bound = None
         if self.settings.config.conservative_balance_guard:
-            bound = self._input_bound(request)
+            bound = self._input_bound(request, store)
         output_limit = min(self.profile.max_output_tokens, remaining - max(estimate, bound or 0))
         if estimate > self.profile.input_reservation:
             raise HarnessError(
@@ -140,8 +140,72 @@ class ModelBudgetPlanner:
             input_upper_bound=bound,
         )
 
-    def _input_bound(self, request: ModelRequest) -> int:
-        return len(request_body(request, self.settings)) + 4096 + 64 * len(request.messages)
+    def _anchored_bound(
+        self, request: ModelRequest, store: StateStore, raw_body: bytes
+    ) -> int | None:
+        if request.purpose != "agent":
+            return None
+        records = {
+            r.model_turn_id: r for r in store.model_requests(request.run_id) if r.helper_id is None
+        }
+        for index in range(len(request.messages) - 1, -1, -1):
+            message = request.messages[index]
+            if message.role != "assistant" or message.model_turn_id not in records:
+                continue
+            record = records[message.model_turn_id]
+            usage = record.usage
+            if (
+                record.status != "SETTLED"
+                or usage is None
+                or usage.source != "provider"
+                or usage.input_tokens is None
+                or usage.output_tokens is None
+            ):
+                return None
+            prefix_ids = [m.message_id for m in request.messages[:index]]
+            started = False
+            matched_view: bool | None = None
+            for event in reversed(store.events(request.run_id)):
+                if not started:
+                    started = (
+                        event.kind == "model.started"
+                        and event.payload.get("model_turn_id") == message.model_turn_id
+                    )
+                elif event.kind == "context.view_built":
+                    matched_view = event.payload.get("retained_message_ids") == prefix_ids
+                    break
+                elif event.kind == "model.started":
+                    break
+            if matched_view is False:
+                return None
+            if matched_view is None:
+                stored_prefix = [m.message_id for m in store.messages(request.run_id)[:index]]
+                if stored_prefix != prefix_ids:
+                    return None
+            tail = request.messages[index + 1 :]
+            wire_messages = json.loads(raw_body)["messages"]
+            wire_tail = wire_messages[1 + index + 1 :] if tail else []
+            tail_bytes = (
+                len(json.dumps(wire_tail, ensure_ascii=True, allow_nan=False).encode())
+                if wire_tail
+                else 0
+            )
+            return (
+                usage.input_tokens
+                + usage.output_tokens
+                + (tail_bytes + 1) // 2
+                + 2048
+                + 32 * len(tail)
+            )
+        return None
+
+    def _input_bound(self, request: ModelRequest, store: StateStore | None = None) -> int:
+        raw_body = request_body(request, self.settings)
+        if store is not None:
+            anchored = self._anchored_bound(request, store, raw_body)
+            if anchored is not None:
+                return anchored
+        return (len(raw_body) + 1) // 2 + 4096 + 32 * len(request.messages)
 
     def plan_helper_turn(
         self, request: ModelRequest, store: StateStore

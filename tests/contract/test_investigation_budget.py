@@ -11,10 +11,12 @@ from coding_harness.contracts.errors import CancellationRequested, HarnessError
 from coding_harness.contracts.recovery import observation_hash
 from coding_harness.contracts.types import (
     Budget,
+    Message,
     ModelRequest,
     RecoveryReport,
     RunStatus,
     ToolCall,
+    ToolResult,
     Usage,
     new_id,
 )
@@ -145,6 +147,86 @@ def test_conservative_guard_bounds_wire_and_retains_unknown_usage(store):
     with pytest.raises(HarnessError, match="MODEL_TOKEN_BUDGET") as stopped:
         p.plan_turn(request(store, rid, "retry"), store, 1)
     assert "conservative wire bound" in stopped.value.error.message
+
+
+def test_conservative_guard_anchors_to_settled_provider_prefix_for_long_history(store):
+    p = plan(strict=True)
+    # Simulate a long ~120 KB task history where the last settled provider receipt was 28,000 input
+    # + 250 output tokens and 100,000 tokens remain in the budget. Previously the byte-length guard
+    # reserved >124,000 tokens and aborted prematurely.
+    run = active(store, p, Budget(max_total_tokens=128250))
+    rid = run.run_id
+    big_text = "x" * 115000
+    call = ToolCall(
+        tool_call_id="call_big",
+        model_turn_id="turn_1",
+        tool_name="read_file",
+        arguments={"path": "big.py"},
+    )
+    _, res1 = p.plan_turn(request(store, rid, "turn_1"), store, 1000)
+    store.start_model(rid, "turn_1", res1)
+    store.record_turn(
+        Message(run_id=rid, role="assistant", model_turn_id="turn_1", tool_calls=[call]),
+        Usage(source="provider", input_tokens=28000, output_tokens=250),
+    )
+    # Next turn adds a ~4 KB tool result (unmetered tail).
+    tail_msg = Message(
+        run_id=rid,
+        role="tool",
+        content="y" * 4000,
+        tool_result=ToolResult(tool_call_id="call_big", status="succeeded"),
+    )
+    # Pretend the anchored prefix itself was huge (115 KB) by injecting a prior user message and
+    # recording a matching context.view_built for turn_1.
+    big_prefix_msg = Message(run_id=rid, role="user", content=big_text)
+    assistant_msg = store.messages(rid)[-1]
+    store.event(
+        rid,
+        "context.view_built",
+        {"retained_message_ids": [big_prefix_msg.message_id]},
+    )
+    # Place context.view_built before turn_1's model.started by recording a second settled turn.
+    turn2_req = ModelRequest(
+        run_id=rid,
+        model_turn_id="turn_2",
+        messages=[big_prefix_msg],
+        tools=[],
+    )
+    _, res2 = p.plan_turn(turn2_req, store, 28000)
+    assert res2.reserved_inputs < 65000  # Unanchored fallback uses ~bytes/2, not 1x bytes.
+    # Now verify anchored mode with a settled provider receipt on a 115 KB prefix + 4 KB tail:
+    run2 = active(store, p, Budget(max_total_tokens=128250))
+    rid2 = run2.run_id
+    base_user = store.messages(rid2)[0]
+    padded_user = base_user.model_copy(update={"content": big_text})
+    store.event(rid2, "context.view_built", {"retained_message_ids": [padded_user.message_id]})
+    _, first_res = p.plan_turn(
+        ModelRequest(run_id=rid2, model_turn_id="t1", messages=[padded_user], tools=[]),
+        store,
+        28000,
+    )
+    store.start_model(rid2, "t1", first_res)
+    store.record_turn(
+        Message(
+            run_id=rid2,
+            role="assistant",
+            model_turn_id="t1",
+            tool_calls=[call.model_copy(update={"model_turn_id": "t1"})],
+        ),
+        Usage(source="provider", input_tokens=28000, output_tokens=250),
+    )
+    t1_assistant = store.messages(rid2)[-1]
+    next_req = ModelRequest(
+        run_id=rid2,
+        model_turn_id="t2",
+        messages=[padded_user, t1_assistant, tail_msg.model_copy(update={"run_id": rid2})],
+        tools=[],
+    )
+    planned, res_next = p.plan_turn(next_req, store, 29300)
+    # Remaining is exactly 100,000 tokens; anchored bound is ~28250 + ~2000 + 2048 + 32 ≈ 32,400.
+    assert 29300 < res_next.reserved_inputs < 36000
+    assert planned.output_limit == 100000 - res_next.reserved_inputs
+    assert assistant_msg.role == "assistant"
 
 
 def test_cli_traces_and_recovery_use_the_same_helper_receipts(tmp_path, store):
