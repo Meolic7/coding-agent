@@ -3,7 +3,7 @@
 import re
 from collections import defaultdict
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -386,6 +386,38 @@ def _operation_spans(
             span.attributes["harness.tool.parallel_batch_size"] = batch[1]
         spans.append(span)
     known_tools = {span.key for span in spans if span.name == "tool.attempt"}
+    owners = {a.tool_call_id: a.attempt_id for a in attempts if a.attempt_id in known_tools}
+    children: dict[str, list[Event]] = defaultdict(list)
+    for event in events:
+        if event.kind in {"subagent.started", "subagent.closed"}:
+            helper = _match(event.payload.get("helper_id"), r"helper_[a-f0-9]{32}")
+            if helper:
+                children[helper].append(event)
+    for helper_id, lifecycle_events in children.items():
+        first = lifecycle_events[0]
+        parent_key = owners.get(str(first.payload.get("parent_tool_call_id")))
+        if not parent_key or first.kind != "subagent.started":
+            continue
+        child_turns = {entry.model_turn_id for entry in ledger if entry.helper_id == helper_id}
+        for idx, span in enumerate(spans):
+            if span.key in child_turns:
+                spans[idx] = replace(
+                    span,
+                    parent=helper_id,
+                    attributes={**span.attributes, "harness.model.purpose": "delegation"},
+                )
+            elif span.key.startswith(helper_id + ":"):
+                spans[idx] = replace(span, name="subagent.tool", parent=helper_id)
+        spans.append(
+            Span(
+                "subagent",
+                helper_id,
+                lifecycle_events,
+                {"harness.helper.role": str(first.payload.get("role"))},
+                parent=parent_key,
+                open=lifecycle_events[-1].kind != "subagent.closed",
+            )
+        )
     for event, preceding in policy:
         effect = event.payload.get("effect")
         action = _match(event.payload.get("action_hash"), _HASH)

@@ -54,6 +54,7 @@ from coding_harness.tools.verification import (
 
 if TYPE_CHECKING:
     from coding_harness.core.investigations import Investigations
+    from coding_harness.core.subagents import Subagents
     from coding_harness.runtime.dependency_approval import DependencyApproval
 
 
@@ -197,6 +198,7 @@ class Gateway:
         investigations: "Investigations | None" = None,
         compact_results: CompactResults | None = None,
         external: ExternalTools | None = None,
+        subagents: "Subagents | None" = None,
         background_processes: bool = False,
         persistent_shell: bool = False,
         code_intelligence: bool = False,
@@ -217,6 +219,7 @@ class Gateway:
         self.persistent_shell = persistent_shell
         self.command_timeout_limit = command_timeout_limit
         self.external = external
+        self.subagents = subagents
         self.pre_tool_hooks = tuple(pre_tool_hooks)
         self._warnings: dict[str, list[str]] = {}
         self.post_tool_hooks = tuple(post_tool_hooks)
@@ -246,6 +249,7 @@ class Gateway:
             command_timeout_limit=self.command_timeout_limit,
             background_processes=self.background_processes,
             code_intelligence=self.code_intelligence,
+            subagents=self.subagents is not None,
             desktop_checks=self.dependency_approval is not None,
             investigations=self.investigations is not None,
             planning=self.planning,
@@ -291,6 +295,7 @@ class Gateway:
             args,
             background_processes=self.background_processes,
             code_intelligence=self.code_intelligence,
+            subagents=self.subagents is not None,
             investigations=self.investigations is not None,
             planning=self.planning,
         )
@@ -463,7 +468,16 @@ class Gateway:
     def can_execute_parallel(self, calls: Sequence[ToolCall], context: PolicyContext) -> bool:
         if self.pre_tool_hooks:
             return False
-        if len(calls) < 2 or any(call.tool_name not in PARALLEL_READ_TOOLS for call in calls):
+        delegates = (
+            self.subagents is not None
+            and len(calls) == 2
+            and all(c.tool_name == "delegate_task" for c in calls)
+        )
+        if (
+            len(calls) < 2
+            or not delegates
+            and any(call.tool_name not in PARALLEL_READ_TOOLS for call in calls)
+        ):
             return False
         for call in calls:
             try:
@@ -578,6 +592,14 @@ class Gateway:
                 action=action,
             )
             try:
+                if self.subagents and action.tool_name == "delegate_task":
+                    self.store.start_attempt(attempt_id)
+                    slot = _ParallelSlot(
+                        call=call, attempt_id=attempt_id, action=action, request=request
+                    )
+                    slots.append(slot)
+                    runnable.append(slot)
+                    continue
                 identity = await self.runner.prepare_execution(request)
             except HarnessError as exc:
                 not_exec = ToolResult(
@@ -623,7 +645,10 @@ class Gateway:
             try:
                 if self.store.read_run(context.run_id).cancel_requested:
                     raise CancellationRequested()
-                res = await self.runner.execute(slot.request)
+                if self.subagents and slot.action.tool_name == "delegate_task":
+                    res = await self._delegate(slot.call, context)
+                else:
+                    res = await self.runner.execute(slot.request)
                 if self.store.read_run(context.run_id).cancel_requested:
                     raise CancellationRequested()
             except (CancellationRequested, ExecutionUncertain):
@@ -823,9 +848,34 @@ class Gateway:
                 )
         return None
 
+    async def _delegate(self, call: ToolCall, context: PolicyContext) -> ToolResult:
+        assert self.subagents is not None
+        try:
+            result = await self.subagents.execute(call, context)
+        except (CancellationRequested, ExecutionUncertain):
+            raise
+        except (ValueError, OSError):
+            result = ToolResult(
+                tool_call_id=call.tool_call_id,
+                status="failed",
+                error=ErrorInfo(
+                    code="SUBAGENT_FAILED",
+                    layer="tool",
+                    message="Subagent workspace or candidate unavailable.",
+                ),
+            )
+        except HarnessError as exc:
+            result = ToolResult(tool_call_id=call.tool_call_id, status="failed", error=exc.error)
+        return result
+
     async def _execute_allowed(
         self, attempt_id: str, action: ProposedAction, call: ToolCall, context: PolicyContext
     ) -> ToolResult:
+        if self.subagents and action.tool_name in {"delegate_task", "apply_subagent_patch"}:
+            self.store.start_attempt(attempt_id)
+            result = await self._delegate(call, context)
+            self._finish(call, attempt_id, result)
+            return result
         if self.external and (
             action.tool_name.startswith("mcp__") or action.tool_name == "search_tools"
         ):

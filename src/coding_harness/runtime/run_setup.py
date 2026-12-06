@@ -53,6 +53,7 @@ def tool_schema_hash(
                     symbol_search=symbol_search,
                     planning=planning,
                     code_intelligence=bool(config and config.code_intelligence),
+                    subagents=bool(config and config.subagents and config.model),
                     persistent_shell=bool(config and config.sandbox.persistent_shell),
                     background_processes=bool(config and config.sandbox.background_processes),
                     command_timeout_limit=config.sandbox.command_timeout_seconds if config else 60,
@@ -85,6 +86,7 @@ def matches_tool_schema(
         for profile in (
             (config, None)
             if config
+            and not config.subagents
             and not config.code_intelligence
             and not config.sandbox.persistent_shell
             and not config.sandbox.background_processes

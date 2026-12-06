@@ -225,9 +225,13 @@ class AgentLoop:
                                 run.budget.max_parallel_reads,
                             )
                             batch: list[ToolCall] = []
+                            batch_tools = PARALLEL_READ_TOOLS
+                            if pending[0].tool_name == "delegate_task":
+                                batch_tools = frozenset({"delegate_task"})
+                                limit = min(2, limit)
                             for candidate in pending[:limit]:
                                 if (
-                                    candidate.tool_name not in PARALLEL_READ_TOOLS
+                                    candidate.tool_name not in batch_tools
                                     or candidate.tool_call_id == waiting_call_id
                                 ):
                                     break

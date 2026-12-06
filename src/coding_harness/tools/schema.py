@@ -18,6 +18,7 @@ from pydantic import (
 
 from coding_harness.contracts.types import Contract, ProposedAction, ToolDefinition, action_hash
 from coding_harness.tools.plan import UpdatePlan
+from coding_harness.tools.roles import ApplyCandidate, DelegateTask
 
 _RESERVED = {
     "CON",
@@ -114,6 +115,12 @@ class RepoMap(Contract):
 
 class Diagnostics(Contract):
     paths: list[FilePath] = Field(min_length=1, max_length=32)
+
+
+ROLE_SCHEMAS: dict[str, type[Contract]] = {
+    "delegate_task": DelegateTask,
+    "apply_subagent_patch": ApplyCandidate,
+}
 
 
 STATIC_TOOLS: dict[str, type[Contract]] = {"repo_map": RepoMap, "diagnostics": Diagnostics}
@@ -294,12 +301,15 @@ def normalize(
     planning: bool = False,
     background_processes: bool = False,
     code_intelligence: bool = False,
+    subagents: bool = False,
 ) -> ProposedAction:
     schema = (
         Investigate if investigations and tool_name == "investigate" else SCHEMAS.get(tool_name)
     )
     if planning and tool_name == "update_plan":
         schema = UpdatePlan
+    if subagents and tool_name in ROLE_SCHEMAS:
+        schema = ROLE_SCHEMAS[tool_name]
     if code_intelligence and tool_name in STATIC_TOOLS:
         schema = STATIC_TOOLS[tool_name]
     if background_processes and tool_name == "background_process":
@@ -310,7 +320,10 @@ def normalize(
         schema = DesktopCheckCommand
     params = schema.model_validate(arguments)
     normalized = params.model_dump(
-        mode="json", exclude_defaults=tool_name == "background_process" or tool_name in STATIC_TOOLS
+        mode="json",
+        exclude_defaults=tool_name == "background_process"
+        or tool_name in STATIC_TOOLS
+        or tool_name in ROLE_SCHEMAS,
     )
     if tool_name == "run_command" and normalized.get("verification") is None:
         normalized.pop("verification", None)
@@ -346,6 +359,8 @@ def validation_feedback(tool_name: str, exc: ValidationError) -> str:
         if tool_name == "update_plan"
         else BackgroundProcess
         if tool_name == "background_process"
+        else ROLE_SCHEMAS[tool_name]
+        if tool_name in ROLE_SCHEMAS
         else STATIC_TOOLS[tool_name]
         if tool_name in STATIC_TOOLS
         else SCHEMAS[tool_name]
@@ -393,6 +408,7 @@ def definitions(
     persistent_shell: bool = False,
     code_intelligence: bool = False,
     command_timeout_limit: int = 60,
+    subagents: bool = False,
 ) -> list[ToolDefinition]:
     bound_version = (
         "version from the latest successful read_file or edit_file"
@@ -458,6 +474,15 @@ def definitions(
         schemas["update_plan"] = UpdatePlan
         descriptions["update_plan"] = (
             "Save the current task plan, including all steps and their status."
+        )
+    if subagents:
+        schemas.update(ROLE_SCHEMAS)
+        descriptions["delegate_task"] = (
+            "Delegate a scoped investigation, isolated implementation or read-only review. "
+            "Child turns and tools consume this task budget."
+        )
+        descriptions["apply_subagent_patch"] = (
+            "Merge a reviewed candidate after checking all affected paths for conflicts."
         )
     if code_intelligence:
         schemas.update(STATIC_TOOLS)

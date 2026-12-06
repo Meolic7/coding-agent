@@ -443,7 +443,7 @@ class ModelRequest(Contract):
     model_turn_id: str
     messages: list[Message]
     tools: list[ToolDefinition]
-    purpose: Literal["agent", "context_summary", "investigation"] = "agent"
+    purpose: Literal["agent", "context_summary", "investigation", "delegation"] = "agent"
 
 
 class TextDelta(Contract):

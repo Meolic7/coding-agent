@@ -142,6 +142,11 @@ def openai_body(request: ModelRequest, settings: ResolvedModel) -> bytes:
     prompt = system_prompt(settings.config)
     if summary:
         prompt = SUMMARY_PROMPT
+    elif request.purpose == "delegation":
+        prompt = (
+            "You are a scoped coding assistant in an isolated task. Use only the supplied "
+            "tools and return a concise report with evidence for the parent agent."
+        )
     elif request.purpose == "investigation":
         prompt = INVESTIGATION_PROMPT
         if settings.config.system_prompt_version == 6:

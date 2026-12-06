@@ -31,6 +31,7 @@ class DockerApprovalBinder:
                 action.tool_name,
                 action.arguments,
                 background_processes=action.tool_name == "background_process",
+                subagents=action.tool_name in {"delegate_task", "apply_subagent_patch"},
             )
         if run.status != RunStatus.RUNNING or normalized != action:
             raise ApprovalRejected("APPROVAL_ACTION_NOT_ACTIVE")

@@ -666,6 +666,19 @@ def _assemble_docker(
         if config.hooks and config.hooks.ruff_diagnostics
         else (PythonSyntaxHook(runner),),
     )
+    if config.subagents and model_budget is not None and run.purpose == "agent":
+        from coding_harness.core.subagents import Subagents
+        from coding_harness.runtime.subagent_workspace import DockerSubagents
+
+        gateway.subagents = Subagents(
+            model,
+            store,
+            model_budget,
+            DockerSubagents(runner, store, artifacts),
+            # The parent separately approves this scoped role and any later merge.
+            WorkspacePolicy(plan_only=config.policy.profile == "plan_only"),
+            config.subagents.max_delegations,
+        )
     application = Application(
         model,
         _build_context(

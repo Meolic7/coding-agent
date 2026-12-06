@@ -3,7 +3,7 @@ from collections.abc import Callable
 from coding_harness.contracts.types import Decision, PolicyContext, ProposedAction
 
 _READ = {"list_files", "read_file", "search", "repo_map", "diagnostics"}
-_WRITE = {"edit_file", "run_command", "background_process"}
+_WRITE = {"edit_file", "run_command", "background_process", "delegate_task", "apply_subagent_patch"}
 
 
 class WorkspacePolicy:
@@ -19,6 +19,13 @@ class WorkspacePolicy:
         self.ask_writes = ask_writes
 
     def evaluate(self, action: ProposedAction, context: PolicyContext) -> Decision:
+        if action.tool_name == "delegate_task" and action.arguments.get("role") == "researcher":
+            return Decision(
+                effect="ALLOW",
+                reason_code="WORKSPACE_AUTHORIZED",
+                action_hash=action.arguments_hash,
+                policy_revision=context.revision,
+            )
         if self.external_read_only and (
             action.tool_name == "search_tools" or action.tool_name.startswith("mcp__")
         ):

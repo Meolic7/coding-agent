@@ -153,7 +153,12 @@ class HooksConfig(Contract):
     max_stop_hook_retries: int = Field(default=2, ge=0, le=8)
 
 
+class SubagentConfig(Contract):
+    max_delegations: int = Field(default=4, ge=1, le=16)
+
+
 class Config(Contract):
+    subagents: SubagentConfig | None = Field(default=None, exclude_if=lambda value: value is None)
     mcp_servers: dict[ServerName, MCPServerConfig] = Field(
         default_factory=dict, max_length=16, exclude_if=lambda v: not v
     )
