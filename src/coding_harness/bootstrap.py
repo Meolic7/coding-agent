@@ -142,7 +142,13 @@ def build_demo(
             ("pytest", "-q"): (0, "SIMULATED preset: 1 passed\n", ""),
         },
     )
-    gateway = Gateway(runner, WorkspacePolicy(), store, post_tool_hooks=(PythonSyntaxHook(runner),))
+    gateway = Gateway(
+        runner,
+        WorkspacePolicy(plan_only=config.policy.profile == "plan_only"),
+        store,
+        planning=config.planning_enabled,
+        post_tool_hooks=(PythonSyntaxHook(runner),),
+    )
     application = Application(
         model=model,
         context=_build_context(config, store, gateway, state_dir=state_dir),
@@ -613,7 +619,10 @@ def _assemble_docker(
         )
     gateway = Gateway(
         runner,
-        WorkspacePolicy(ask_writes=config.policy.profile == "ask_writes"),
+        WorkspacePolicy(
+            ask_writes=config.policy.profile == "ask_writes",
+            plan_only=config.policy.profile == "plan_only",
+        ),
         store,
         guard=workspace,
         approval_binder=DockerApprovalBinder(workspace)
@@ -622,6 +631,7 @@ def _assemble_docker(
         result_capture=DockerResultCapture(state_dir / "runs", artifact_root=state_dir),
         dependency_approval=dependencies,
         investigations=investigations,
+        planning=config.planning_enabled,
         compact_results=CompactResults(artifacts)
         if config.model and config.model.tool_result_format == "compact"
         else None,

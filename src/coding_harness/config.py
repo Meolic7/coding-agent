@@ -100,7 +100,7 @@ class ContextConfig(Contract):
 
 
 class PolicyConfig(Contract):
-    profile: Literal["workspace", "ask_writes"] = "workspace"
+    profile: Literal["workspace", "ask_writes", "plan_only"] = "workspace"
 
 
 class MemoryConfig(Contract):
@@ -137,6 +137,12 @@ class MemoryConfig(Contract):
 
 
 class Config(Contract):
+    planning: bool = Field(default=False, exclude_if=lambda v: not v)
+
+    @property
+    def planning_enabled(self) -> bool:
+        return self.planning or self.policy.profile == "plan_only"
+
     parallel_investigation: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     run: Budget = Field(default_factory=Budget)
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
@@ -154,6 +160,8 @@ class Config(Contract):
 
     @property
     def policy_revision(self) -> str:
+        if self.policy.profile == "plan_only":
+            return "plan-only-v1"
         return "m2-ask-writes-v1" if self.policy.profile == "ask_writes" else "m0-workspace-v1"
 
     @property

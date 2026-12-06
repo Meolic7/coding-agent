@@ -194,6 +194,7 @@ class Gateway:
         dependency_approval: "DependencyApproval | None" = None,
         investigations: "Investigations | None" = None,
         compact_results: CompactResults | None = None,
+        planning: bool = False,
         post_tool_hooks: Sequence[PostToolUseHook] = (),
     ) -> None:
         if runner.workspace_guard_required and guard is None:
@@ -202,6 +203,7 @@ class Gateway:
         self.policy = policy
         self.store = store
         self.compact_results = compact_results
+        self.planning = planning
         self.post_tool_hooks = tuple(post_tool_hooks)
         self.progress = ToolProgress()
         self.guard = guard
@@ -225,6 +227,7 @@ class Gateway:
         return definitions(
             desktop_checks=self.dependency_approval is not None,
             investigations=self.investigations is not None,
+            planning=self.planning,
         )
 
     def _raw_action(self, call: ToolCall) -> ProposedAction:
@@ -238,6 +241,8 @@ class Gateway:
         self, call: ToolCall, context: PolicyContext, *, approved: ProposedAction | None = None
     ) -> ProposedAction:
         args = call.arguments
+        if context.revision == "plan-only-v1" and call.tool_name in {"edit_file", "run_command"}:
+            return self._raw_action(call)
         if call.tool_name == "edit_file" and args.get("operation", "replace") == "replace":
             edit = RequestedEdit.model_validate(args)
             version: JsonValue = edit.expected_hash
@@ -251,7 +256,12 @@ class Gateway:
                 if not isinstance(version, str):
                     raise FileReadRequired(edit.path)
             args = {**args, "operation": "replace", "expected_hash": version}
-        return normalize(call.tool_name, args, investigations=self.investigations is not None)
+        return normalize(
+            call.tool_name,
+            args,
+            investigations=self.investigations is not None,
+            planning=self.planning,
+        )
 
     async def execute(self, call: ToolCall, context: PolicyContext) -> ToolResult:
         error: ErrorInfo | None = None
@@ -348,9 +358,28 @@ class Gateway:
                     code="APPROVAL_CONTEXT_REQUIRED"
                     if decision.effect == "ASK"
                     else decision.reason_code,
-                    message="Policy did not authorize the action",
+                    message="当前处于只读规划模式，请完成调研并输出结构化实施计划后结束"
+                    if decision.reason_code == "PLAN_MODE_READONLY"
+                    else "Policy did not authorize the action",
                     layer="policy",
                 ),
+            )
+            self._finish(call, attempt_id, result)
+            return result
+        if action.tool_name == "update_plan" and self.planning:
+            try:
+                self.store.start_attempt(attempt_id)
+            except CancellationRequested as exc:
+                self._finish(
+                    call,
+                    attempt_id,
+                    ToolResult(
+                        tool_call_id=call.tool_call_id, status="not_executed", error=exc.error
+                    ),
+                )
+                raise
+            result = ToolResult(
+                tool_call_id=call.tool_call_id, status="succeeded", data=action.arguments
             )
             self._finish(call, attempt_id, result)
             return result

@@ -47,7 +47,7 @@ def session_history(state: Path) -> dict[str, list[tuple[str, str]]]:
             "WHERE coalesce(json_extract(r.data,'$.purpose'),'agent')='agent' "
             "AND json_extract(s.data,'$.deleted_at') IS NULL ORDER BY r.rowid DESC"
         )
-        sessions = {}
+        sessions: dict[str, list[tuple[str, str]]] = {}
         for sid, rid, task in rows:
             sessions.setdefault(sid, []).append((rid, " ".join(task.split())))
         return sessions
@@ -158,6 +158,7 @@ def turn_context(
     config: OpenAIModelConfig | None,
     desktop_checks: bool = False,
     investigations: bool = False,
+    planning: bool = False,
 ) -> str:
     # A prefix is authoritative only when the reconstructed wire body matches its receipt.
     if config and record:
@@ -165,7 +166,9 @@ def turn_context(
             run_id=rid,
             model_turn_id=tid,
             messages=history,
-            tools=definitions(desktop_checks=desktop_checks, investigations=investigations),
+            tools=definitions(
+                desktop_checks=desktop_checks, investigations=investigations, planning=planning
+            ),
             output_limit=record.reservation.output_limit,
         )
         settings = ResolvedModel(config, "", record.reservation.profile.model, None)
@@ -239,10 +242,14 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
         investigations = bool(
             setup and setup.config.parallel_investigation and setup.provider == "openai_compatible"
         )
+        planning = bool(setup and setup.config.planning_enabled)
         desktop_checks = bool(
             setup
             and matches_tool_schema(
-                setup.tool_schema_hash, desktop_checks=True, investigations=investigations
+                setup.tool_schema_hash,
+                desktop_checks=True,
+                investigations=investigations,
+                planning=planning,
             )
         )
     accounted = sum(r.accounted_tokens for r in records.values())
@@ -251,6 +258,14 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
         tokens.include(ledger_entry)
     reservation = next((r.reservation.tokens for r in reversed(records.values())), 0)
     steps = [Step("task", "", "用户任务", "", run.task_text + "\n\n" + rid)]
+    from coding_harness.tools.plan import latest_plan
+
+    if plan := latest_plan(events):
+        steps.append(
+            Step(
+                "plan", "", "当前计划", "", "\n".join(f"{s.status} · {s.title}" for s in plan.steps)
+            )
+        )
     if prefix:
         calls = sum(len(message.tool_calls) for message in prefix)
         steps.append(
@@ -465,7 +480,7 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
             "workspace.reexport_failed",
             "artifact.export_failed",
         }:
-            detail = data.get("detail") or data.get("reason") or "未记录具体原因"
+            detail = str(data.get("detail") or data.get("reason") or "未记录具体原因")
             steps.append(
                 Step(
                     event.event_id,
@@ -478,11 +493,11 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
         if event.kind == "workspace.stage_started":
             finish = finished_stages.get(data["id"])
             if finish:
-                status, elapsed = finish["status"], finish["seconds"]
+                status, elapsed = str(finish["status"]), finish["seconds"]
             else:
                 status = "RUNNING" if run.status == "RUNNING" else "INTERRUPTED"
-                end = datetime.now(UTC) if status == "RUNNING" else events[-1].timestamp
-                elapsed = max(0, (end - event.timestamp).total_seconds())
+                ended_at = datetime.now(UTC) if status == "RUNNING" else events[-1].timestamp
+                elapsed = max(0, (ended_at - event.timestamp).total_seconds())
                 if status == "RUNNING":
                     seq = -1  # Refresh the elapsed time while the Docker call is pending.
             title = f"{data['label']} · 第 {data['attempt']} 次 · {elapsed:.1f} 秒"
@@ -493,16 +508,18 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                 "SUCCEEDED": "完成",
                 "RUNNING": "等待中",
             }[status]
-            steps.append(Step(data["id"], "", title, status, f"{when}　{title}　{detail}"))
+            steps.append(Step(str(data["id"]), "", title, status, f"{when}　{title}　{detail}"))
         if event.kind == "context.compression_triggered":
+            basis = estimate_labels.get(str(data.get("estimate_source")), "旧版 JSON 字节估算")
             detail = (
                 f"{when}　准备第 {number + 1} 轮模型请求\n策略　{data['strategy']}\n"
                 f"原始消息　{data['source_messages']} 条\n"
                 f"输入估算　{data['input_estimate']:,}，上限　{data['input_limit']:,}"
-                f"\n依据　{estimate_labels.get(data.get('estimate_source'), '旧版 JSON 字节估算')}"
+                f"\n依据　{basis}"
             )
             steps.append(Step(event.event_id, "", "触发上下文压缩", "", detail))
         elif event.kind == "context.compacted":
+            derived: Message | None
             encoded = json.dumps(data["record"])
             if "model_turn_id" in data and messages:
                 derived = render_summary_message(
@@ -515,12 +532,14 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
         elif event.kind == "context.view_built":
             view_note = (
                 f"上下文估算　{data['input_estimate']:,} / {data['input_limit']:,}　"
-                f"{estimate_labels.get(data.get('estimate_source'), '本地估算')}\n\n"
+                f"{estimate_labels.get(str(data.get('estimate_source')), '本地估算')}\n\n"
             )
-            ids = data["retained_message_ids"]
+            retained = data["retained_message_ids"]
+            ids = [str(value) for value in retained] if isinstance(retained, list) else []
             selected = [by_id[i] for i in ids] if all(i in by_id for i in ids) else None
             if data["dropped_messages"]:
-                added = len(data["derived_message_ids"])
+                derived_ids = data["derived_message_ids"]
+                added = len(derived_ids) if isinstance(derived_ids, list) else 0
                 title = "已生成压缩上下文" if added else "已裁剪历史消息"
                 detail = (
                     f"{when}　准备第 {number + 1} 轮模型请求\n策略　{data['strategy']}\n"
@@ -547,7 +566,14 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
             )
         record = records.get(tid)
         detail = turn_context(
-            rid, tid, selected or messages[:end], record, config, desktop_checks, investigations
+            rid,
+            tid,
+            selected or messages[:end],
+            record,
+            config,
+            desktop_checks,
+            investigations,
+            planning,
         )
         detail = view_note + detail
         view_note = ""

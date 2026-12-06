@@ -1124,6 +1124,8 @@ class SQLiteStore:
                 else "",
             )
         )
+        if attempt.action.tool_name == "update_plan" and result.status == "succeeded":
+            self._event(attempt.run_id, "plan.updated", dict(attempt.action.arguments))
         path = attempt.action.arguments.get("path")
         if (
             attempt.action.tool_name == "read_file"

@@ -39,6 +39,7 @@ def tool_schema_hash(
     investigations: bool = False,
     include_write_hash: bool = True,
     symbol_search: bool = True,
+    planning: bool = False,
 ) -> str:
     return content_hash(
         json.dumps(
@@ -49,6 +50,7 @@ def tool_schema_hash(
                     investigations=investigations,
                     include_write_hash=include_write_hash,
                     symbol_search=symbol_search,
+                    planning=planning,
                 )
             ],
             sort_keys=True,
@@ -56,7 +58,9 @@ def tool_schema_hash(
     )
 
 
-def matches_tool_schema(digest: str, *, desktop_checks: bool, investigations: bool) -> bool:
+def matches_tool_schema(
+    digest: str, *, desktop_checks: bool, investigations: bool, planning: bool = False
+) -> bool:
     # Older setups pinned the same schemas with the read-only version binding description.
     return any(
         digest
@@ -65,6 +69,7 @@ def matches_tool_schema(digest: str, *, desktop_checks: bool, investigations: bo
             investigations=investigations,
             include_write_hash=include_writes,
             symbol_search=symbols,
+            planning=planning,
         )
         for include_writes, symbols in ((True, True), (True, False), (False, False))
     )
@@ -126,6 +131,7 @@ def save_setup(
         policy_revision=run.policy_revision,
         system_prompt_hash=content_hash(system_prompt(config.model)),
         tool_schema_hash=tool_schema_hash(
+            planning=config.planning_enabled,
             desktop_checks=desktop_enabled() and provider == "openai_compatible",
             investigations=config.parallel_investigation and provider == "openai_compatible",
         ),
@@ -177,6 +183,7 @@ def load_setup(store: StateStore, state_dir: Path, run_id: str) -> RunSetup:
                 matches_tool_schema(
                     setup.tool_schema_hash,
                     desktop_checks=checks,
+                    planning=setup.config.planning_enabled,
                     investigations=setup.config.parallel_investigation
                     and setup.provider == "openai_compatible",
                 )

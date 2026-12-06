@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from coding_harness.contracts.types import Contract, ProposedAction, ToolDefinition, action_hash
+from coding_harness.tools.plan import UpdatePlan
 
 _RESERVED = {
     "CON",
@@ -248,11 +249,17 @@ SCHEMAS: dict[str, type[Contract]] = {
 
 
 def normalize(
-    tool_name: str, arguments: dict[str, JsonValue], *, investigations: bool = False
+    tool_name: str,
+    arguments: dict[str, JsonValue],
+    *,
+    investigations: bool = False,
+    planning: bool = False,
 ) -> ProposedAction:
     schema = (
         Investigate if investigations and tool_name == "investigate" else SCHEMAS.get(tool_name)
     )
+    if planning and tool_name == "update_plan":
+        schema = UpdatePlan
     if schema is None:
         raise LookupError("Unknown tool")
     if tool_name == "run_command" and "verification" in arguments:
@@ -289,6 +296,8 @@ def validation_feedback(tool_name: str, exc: ValidationError) -> str:
         if tool_name == "investigate"
         else DesktopCheckCommand
         if tool_name == "run_command" and exc.title == "DesktopCheckCommand"
+        else UpdatePlan
+        if tool_name == "update_plan"
         else SCHEMAS[tool_name]
     )
     properties = schema.model_json_schema()["properties"]
@@ -329,6 +338,7 @@ def definitions(
     legacy_edit: bool = False,
     include_write_hash: bool = True,
     symbol_search: bool = True,
+    planning: bool = False,
 ) -> list[ToolDefinition]:
     bound_version = (
         "version from the latest successful read_file or edit_file"
@@ -390,6 +400,11 @@ def definitions(
         schemas["edit_file"] = RequestedEdit
     if desktop_checks:
         schemas["run_command"] = DesktopCheckCommand
+    if planning:
+        schemas["update_plan"] = UpdatePlan
+        descriptions["update_plan"] = (
+            "Save the current task plan, including all steps and their status."
+        )
     if investigations:
         schemas["investigate"] = Investigate
     return [

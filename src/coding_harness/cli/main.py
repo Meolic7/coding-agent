@@ -54,7 +54,7 @@ from coding_harness.bootstrap import (
     prepare_live_model,
     validate_run_preflight,
 )
-from coding_harness.config import Config, ContextConfig, load_config
+from coding_harness.config import Config, ContextConfig, PolicyConfig, load_config
 from coding_harness.contracts.apply_recovery import ApplyRecoveryChoice
 from coding_harness.contracts.checkpoint import (
     CheckpointRejected,
@@ -1093,6 +1093,22 @@ def diff(
     if view.patch:
         typer.echo()
         typer.echo(safe_text(view.patch), nl=False)
+
+
+@app.command("plan")
+def show_plan(
+    ctx: typer.Context, run_id: str, as_json: Annotated[bool, typer.Option("--json")] = False
+) -> None:
+    """Show the latest saved plan for a run."""
+    from coding_harness.tools.plan import latest_plan
+
+    try:
+        with closing(SQLiteStore.read_only(options(ctx).state_dir / "state.sqlite3")) as store:
+            store.read_run(run_id)
+            plan = latest_plan(store.events(run_id))
+    except (KeyError, OSError, ValueError, sqlite3.Error):
+        raise typer.Exit(2) from None
+    output(plan.model_dump(mode="json") if plan else {"steps": []}, as_json=as_json)
 
 
 @app.command()
@@ -2838,6 +2854,9 @@ def run(
     registered_plan: Annotated[str | None, typer.Option(help="Registered plan ID.")] = None,
     trial_id: Annotated[str | None, typer.Option(help="Registered trial slot ID.")] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
+    plan: Annotated[
+        bool, typer.Option("--plan", help="Research the task in read-only planning mode.")
+    ] = False,
     continue_from: Annotated[
         str | None, typer.Option(help="Continue a previous live conversation turn.")
     ] = None,
@@ -2865,6 +2884,10 @@ def run(
         raise typer.BadParameter("--continue-from requires a live project run")
     settings = options(ctx)
     config = settings.config()
+    if plan:
+        config = config.model_copy(
+            update={"policy": PolicyConfig(profile="plan_only"), "planning": True}
+        )
     if any(
         value is not None
         for value in (
@@ -2909,11 +2932,11 @@ def run(
     if context_strategy is not None:
         if config.model is None and config.context is None:
             raise typer.BadParameter("A context input limit or model profile is required")
-        values = (
-            config.context.model_dump()
-            if config.context
-            else {"max_input_tokens": config.model.context_window_tokens}
-        )
+        if config.context is not None:
+            values = config.context.model_dump()
+        else:
+            assert config.model is not None
+            values = {"max_input_tokens": config.model.context_window_tokens}
         values["strategy"] = context_strategy
         if context_strategy in {"none", "recent_only"}:
             values["summary_max_input_tokens"] = None
