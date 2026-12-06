@@ -20,6 +20,7 @@ from coding_harness.contracts.types import (
 from coding_harness.runtime.docker_client import DockerOutput, DockerRPCError, DockerTransport
 from coding_harness.runtime.docker_plan import SandboxUnavailable, create_plan, require_sandbox
 from coding_harness.runtime.doctor import DockerReport
+from coding_harness.runtime.edit_worker import edit_command
 from coding_harness.runtime.file_read import READ_WORKER, ReadSnapshots, page_frame
 from coding_harness.runtime.symbol_search_worker import symbol_command, uses_symbol_search
 from coding_harness.runtime.task_command import SUPERVISOR
@@ -76,6 +77,8 @@ _EDIT_SYNTAX_COMMAND = [
 
 
 def _worker_command(request: ExecutionRequest) -> list[str]:
+    if request.action.tool_name == "edit_file":
+        return edit_command()
     if request.action.tool_name == "read_file":
         return READ_WORKER
     if uses_symbol_search(request):

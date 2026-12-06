@@ -21,7 +21,7 @@ from coding_harness.tools.hooks import (
     is_python_shebang,
 )
 from coding_harness.tools.python_symbols import symbol_search
-from coding_harness.tools.replacements import ReplacementError, replace_text
+from coding_harness.tools.replacements import ReplacementError, diff_preview, replace_text
 from coding_harness.tools.schema import EditFile, ListFiles, ReadFile, SymbolSearch
 from coding_harness.tools.search_context import matches_search_glob, merge_search_context
 
@@ -96,10 +96,11 @@ class InMemoryRunner:
                     raise self._error("FILE_CONFLICT")
             elif old is None or content_hash(old) != edit.expected_hash:
                 raise self._error("FILE_CONFLICT")
+            modes: list[str] = []
             content = edit.content
             if edit.edits is not None and old is not None:
                 try:
-                    content = replace_text(old.encode(), edit.edits).decode()
+                    content = replace_text(old.encode(), edit.edits, modes).decode()
                 except ReplacementError as exc:
                     raise HarnessError(
                         ErrorInfo(code=exc.code, message=str(exc), layer="tool")
@@ -108,6 +109,9 @@ class InMemoryRunner:
                 del self.files[edit.path]
             else:
                 self.files[edit.path] = content
+                data.update(diff_preview((old or "").encode(), content.encode()))
+                if modes:
+                    data["match_mode"] = modes[0] if len(set(modes)) == 1 else modes
             data["content_hash"] = None if edit.operation == "delete" else content_hash(content)
         elif name == "list_files":
             listing = ListFiles.model_validate(args)

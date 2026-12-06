@@ -260,3 +260,26 @@ async def test_task_reuses_container_and_reaps_detached_writer(docker_environmen
     assert len({a.attempt_id for a in attempts}) == 2
     assert len({a.execution_identity.execution_id for a in attempts}) == 1
     assert all(a.result.status == "succeeded" for a in attempts)
+
+
+async def test_fuzzy_edit_uses_current_worker_on_existing_image(docker_environment):
+    env = docker_environment
+    env["store"].transition(env["run"].run_id, RunStatus.RUNNING)
+    created = await call_tool(
+        env,
+        "edit_file",
+        {"operation": "create", "path": "sample.txt", "content": "    alpha\n        beta\n"},
+    )
+    assert created.status == "succeeded" and "diff_preview" in created.data
+    edited = await call_tool(
+        env,
+        "edit_file",
+        {
+            "operation": "replace",
+            "path": "sample.txt",
+            "edits": [{"old_text": "alpha\n    beta", "new_text": "beta\n    gamma"}],
+        },
+    )
+    assert edited.status == "succeeded"
+    assert edited.data["match_mode"] == "indent_adjusted"
+    assert "+        gamma" in edited.data["diff_preview"]

@@ -18,7 +18,7 @@ from coding_harness.contracts.types import ExecutionRequest, ToolResult, new_id
 from coding_harness.runtime.fingerprint import fingerprint_workspace
 from coding_harness.tools.file_pages import file_page
 from coding_harness.tools.python_symbols import symbol_search
-from coding_harness.tools.replacements import ReplacementError, replace_text
+from coding_harness.tools.replacements import ReplacementError, diff_preview, replace_text
 from coding_harness.tools.schema import (
     EditFile,
     ListFiles,
@@ -175,11 +175,16 @@ class WorkspaceTools:
                 old, mode = self.read_bytes(edit.path)
                 if hashlib.sha256(old).hexdigest() != edit.expected_hash:
                     raise WorkerError("FILE_CONFLICT")
+            modes: list[str] = []
             content = edit.content.encode("utf-8")
             if edit.edits is not None:
-                content = replace_text(old, edit.edits)
+                content = replace_text(old, edit.edits, modes)
                 if len(content) > _MAX_FILE:
                     raise WorkerError("FILE_SIZE_LIMIT")
+            if edit.operation != "delete":
+                data.update(diff_preview(old, content))
+                if modes:
+                    data["match_mode"] = modes[0] if len(set(modes)) == 1 else modes
             with self.parent(edit.path, create=edit.operation == "create") as (parent, target):
                 if edit.operation == "delete":
                     os.unlink(target, dir_fd=parent)
