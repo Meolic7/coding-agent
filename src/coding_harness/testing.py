@@ -1,6 +1,7 @@
 """Test/demo-only adapter. There is deliberately no host filesystem or process access."""
 
 import fnmatch
+import re
 from collections.abc import Mapping
 
 from coding_harness.contracts.errors import HarnessError
@@ -22,7 +23,7 @@ from coding_harness.tools.hooks import (
 from coding_harness.tools.python_symbols import symbol_search
 from coding_harness.tools.replacements import ReplacementError, replace_text
 from coding_harness.tools.schema import EditFile, ListFiles, ReadFile, SymbolSearch
-from coding_harness.tools.search_context import merge_search_context
+from coding_harness.tools.search_context import matches_search_glob, merge_search_context
 
 
 class InMemoryRunner:
@@ -122,7 +123,11 @@ class InMemoryRunner:
             search = SymbolSearch.model_validate(args)
             if search.mode != "text":
                 found, truncated = symbol_search(
-                    ((p, len(v.encode())) for p, v in self.files.items()),
+                    (
+                        (p, len(v.encode()))
+                        for p, v in self.files.items()
+                        if matches_search_glob(p, search.glob)
+                    ),
                     lambda p: self.files[p].encode(),
                     search.query,
                     search.mode,
@@ -140,14 +145,35 @@ class InMemoryRunner:
                         )
                     )
                 )
+            pattern: re.Pattern[str] | None = None
+            if search.regex:
+                try:
+                    pattern = re.compile(search.query, re.IGNORECASE if search.ignore_case else 0)
+                except re.error as exc:
+                    raise HarnessError(
+                        ErrorInfo(
+                            code="INVALID_REGEX",
+                            message=f"Invalid regular expression: {exc}",
+                            layer="tool",
+                            retryable=True,
+                        )
+                    ) from exc
+            needle = search.query.lower() if search.ignore_case else search.query
             matches: list[dict[str, object]] = []
             prefix = "" if search.path == "." else search.path + "/"
             for path, content in sorted(self.files.items()):
                 if path != search.path and not path.startswith(prefix):
                     continue
+                if not matches_search_glob(path, search.glob):
+                    continue
                 lines = content.splitlines()
                 for line, value in enumerate(lines, 1):
-                    if search.query in value:
+                    matched = (
+                        pattern.search(value) is not None
+                        if pattern is not None
+                        else (needle in (value.lower() if search.ignore_case else value))
+                    )
+                    if matched:
                         matches.append({"path": path, "line": line, "text": value[:200]})
                         if search.context_lines:
                             matches[-1]["before"] = [

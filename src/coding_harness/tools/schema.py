@@ -90,6 +90,20 @@ class ReadFile(Contract):
     )
 
 
+def search_glob(value: str) -> str:
+    if (
+        not value
+        or len(value) > 200
+        or "\\" in value
+        or any(ord(char) < 32 or ord(char) == 127 for char in value)
+    ):
+        raise ValueError("Use a POSIX glob pattern of 1 to 200 printable characters")
+    pattern = value[1:] if value.startswith("!") else value
+    if not pattern or pattern.startswith("/") or ".." in PurePosixPath(pattern).parts:
+        raise ValueError("Use a relative glob pattern without a leading slash or .. components")
+    return value
+
+
 class Search(Contract):
     query: str = Field(min_length=1, max_length=1024)
     path: DirectoryPath = "."
@@ -100,6 +114,18 @@ class Search(Contract):
         le=20,
         description="Return up to this many neighboring lines before and after each matching line.",
     )
+    regex: bool = Field(
+        default=False,
+        description="Interpret query as a regular expression (text mode only).",
+    )
+    glob: Annotated[str, AfterValidator(search_glob)] | None = Field(
+        default=None,
+        description="Optional POSIX glob filter, for example *.py, src/**/*.py, or !tests/**.",
+    )
+    ignore_case: bool = Field(
+        default=False,
+        description="Match case-insensitively (text mode only).",
+    )
 
 
 class SymbolSearch(Search):
@@ -107,8 +133,13 @@ class SymbolSearch(Search):
 
     @model_validator(mode="after")
     def valid_symbol(self) -> SymbolSearch:
-        if self.mode != "text" and not all(part.isidentifier() for part in self.query.split(".")):
-            raise ValueError("Supply a Python identifier or a dotted symbol from definition search")
+        if self.mode != "text":
+            if self.regex or self.ignore_case:
+                raise ValueError("regex and ignore_case are only supported when mode=text")
+            if not all(part.isidentifier() for part in self.query.split(".")):
+                raise ValueError(
+                    "Supply a Python identifier or a dotted symbol from definition search"
+                )
         return self
 
 
@@ -236,10 +267,17 @@ def normalize(
         for key, default in (("max_lines", None), ("start_column", 1), ("read_ref", None)):
             if normalized[key] == default:
                 del normalized[key]
-    if tool_name == "search" and normalized["mode"] == "text":
-        del normalized["mode"]
-    if tool_name == "search" and normalized["context_lines"] == 0:
-        del normalized["context_lines"]
+    if tool_name == "search":
+        search_defaults: tuple[tuple[str, object], ...] = (
+            ("mode", "text"),
+            ("context_lines", 0),
+            ("regex", False),
+            ("glob", None),
+            ("ignore_case", False),
+        )
+        for search_key, search_default in search_defaults:
+            if normalized.get(search_key) == search_default:
+                normalized.pop(search_key, None)
     return ProposedAction(
         tool_name=tool_name, arguments=normalized, arguments_hash=action_hash(tool_name, normalized)
     )
@@ -313,8 +351,9 @@ def definitions(
             "all edits, testing and the final answer."
         ),
         "search": (
-            "Search literal text within the selected project using project-relative paths. "
-            "Set context_lines to see neighboring code in one call."
+            "Search text within the selected project using project-relative paths. "
+            "Supports literal text by default, or set regex=true, ignore_case=true, "
+            "glob (e.g. '*.py' or '!tests/**'), and context_lines to see neighboring code."
         ),
         "read_file": (
             "Read near a search hit with start_line and max_lines. Default page: up to 80 lines "

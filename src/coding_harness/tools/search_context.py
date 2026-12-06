@@ -1,6 +1,46 @@
 """Keep every hit and assign each shared context line to the nearest hit."""
 
+import fnmatch
+import re
+from pathlib import PurePosixPath
+
 from coding_harness.contracts.types import ToolResult
+
+
+def _glob_to_regex(pattern: str) -> re.Pattern[str]:
+    parts: list[str] = ["^"]
+    index = 0
+    while index < len(pattern):
+        if pattern[index : index + 3] == "**/":
+            parts.append("(?:.*/)?")
+            index += 3
+        elif pattern[index : index + 2] == "**":
+            parts.append(".*")
+            index += 2
+        elif pattern[index] == "*":
+            parts.append("[^/]*")
+            index += 1
+        elif pattern[index] == "?":
+            parts.append("[^/]")
+            index += 1
+        else:
+            parts.append(re.escape(pattern[index]))
+            index += 1
+    parts.append("$")
+    return re.compile("".join(parts))
+
+
+def matches_search_glob(path: str, glob: str | None) -> bool:
+    """Match a project-relative POSIX path against an rg-style glob (supports ! negation)."""
+    if glob is None:
+        return True
+    negated = glob.startswith("!")
+    pattern = glob[1:] if negated else glob
+    if "/" not in pattern:
+        matched = fnmatch.fnmatchcase(PurePosixPath(path).name, pattern)
+    else:
+        matched = _glob_to_regex(pattern).match(path) is not None
+    return not matched if negated else matched
 
 
 def merge_search_context(result: ToolResult) -> ToolResult:

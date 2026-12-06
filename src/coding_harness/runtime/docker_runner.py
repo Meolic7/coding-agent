@@ -23,6 +23,10 @@ from coding_harness.runtime.doctor import DockerReport
 from coding_harness.runtime.file_read import READ_WORKER, ReadSnapshots, page_frame
 from coding_harness.runtime.symbol_search_worker import symbol_command, uses_symbol_search
 from coding_harness.runtime.task_command import SUPERVISOR
+from coding_harness.runtime.text_search_worker import (
+    text_search_command,
+    uses_extended_text_search,
+)
 from coding_harness.tools.file_pages import MAX_FILE_BYTES
 from coding_harness.tools.hooks import SyntaxDiagnostic
 from coding_harness.tools.schema import DesktopCheckCommand, relative_path
@@ -76,6 +80,8 @@ def _worker_command(request: ExecutionRequest) -> list[str]:
         return READ_WORKER
     if uses_symbol_search(request):
         return symbol_command()
+    if uses_extended_text_search(request):
+        return text_search_command()
     return _WORKER
 
 

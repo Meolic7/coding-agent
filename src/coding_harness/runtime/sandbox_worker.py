@@ -27,7 +27,7 @@ from coding_harness.tools.schema import (
     normalize,
     relative_path,
 )
-from coding_harness.tools.search_context import merge_search_context
+from coding_harness.tools.search_context import matches_search_glob, merge_search_context
 
 _MAX_FILE = 2 * 1024 * 1024
 _MAX_ENTRIES = 10000
@@ -216,8 +216,11 @@ class WorkspaceTools:
             )
         elif name == "search" and args.get("mode") in ("definition", "references"):
             params_search = SymbolSearch.model_validate(args)
+            filtered_inventory = [
+                entry for entry in inventory if matches_search_glob(entry[0], params_search.glob)
+            ]
             found, truncated = symbol_search(
-                inventory,
+                filtered_inventory,
                 lambda p: self.read_bytes(p)[0],
                 params_search.query,
                 params_search.mode,
@@ -233,7 +236,9 @@ class WorkspaceTools:
                 "rg",
                 "--no-config",
                 "--no-ignore",
-                "--fixed-strings",
+                *([] if search.regex else ["--fixed-strings"]),
+                *(["--ignore-case"] if search.ignore_case else []),
+                *(["--glob", search.glob] if search.glob is not None else []),
                 "--line-number",
                 "--with-filename",
                 "--no-heading",
@@ -298,7 +303,12 @@ class WorkspaceTools:
                         process.kill()
                     process.wait()
                 if process.returncode not in (0, 1) and not truncated:
-                    raise WorkerError("SEARCH_FAILED")
+                    code = (
+                        "INVALID_REGEX"
+                        if search.regex and process.returncode == 2
+                        else "SEARCH_FAILED"
+                    )
+                    raise WorkerError(code)
             if search.context_lines:
                 for match in matches:
                     path = str(match["path"])
