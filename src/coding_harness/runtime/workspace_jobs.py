@@ -34,13 +34,23 @@ _OPERATIONS = {
     "verify-export",
     "verify-diff",
 }
+_HEAVY_OPERATIONS = frozenset({"snapshot", "archive", "volume-archive", "export", "capture"})
+DEFAULT_JOB_TIMEOUT_SECONDS = 30.0
+HEAVY_JOB_TIMEOUT_SECONDS = 180.0
+
+
+def default_timeout(operation: str) -> float:
+    return (
+        HEAVY_JOB_TIMEOUT_SECONDS if operation in _HEAVY_OPERATIONS else DEFAULT_JOB_TIMEOUT_SECONDS
+    )
 
 
 async def run_job(
-    operation: str, *arguments: Path | str, timeout_seconds: float = 30
+    operation: str, *arguments: Path | str, timeout_seconds: float | None = None
 ) -> dict[str, object]:
     if operation not in _OPERATIONS:
         raise ValueError("Unsupported workspace job")
+    effective_timeout = default_timeout(operation) if timeout_seconds is None else timeout_seconds
     process = BoundedProcess(sys.executable)
     result = await process.call(
         [
@@ -50,7 +60,7 @@ async def run_job(
             operation,
             *(str(a.absolute()) if isinstance(a, Path) else a for a in arguments),
         ],
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=effective_timeout,
         limit=8192,
     )
     if operation == "export" and result.returncode and not result.truncated:
