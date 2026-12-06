@@ -29,6 +29,7 @@ from coding_harness.tools.schema import DesktopCheckCommand, relative_path
 from coding_harness.tools.search_context import merge_search_context
 
 _WORKER = ["python", "-I", "-m", "coding_harness.runtime.sandbox_worker"]
+_READ_ONLY_TOOLS = frozenset({"list_files", "read_file", "search"})
 _EDIT_SYNTAX_COMPILE = """
 import hashlib, json, os, re, sys
 from pathlib import Path
@@ -114,6 +115,8 @@ class DockerRunner:
         self.task_image: str | None = None
         self.task_container: ExecutionIdentity | None = None
         self.launched: set[str] = set()
+        self.readonly_attempts: set[str] = set()
+        self._task_start_lock = asyncio.Lock()
         self.cancel_requested = False
         self.uncertain_launches = False
         self.cancelled_attempts: set[str] = set()
@@ -134,7 +137,13 @@ class DockerRunner:
         else:
             command, cwd = _worker_command(request), "."
         if self.task_mode:
-            if self.identities or self.uncertain_launches:
+            is_readonly = request.action.tool_name in _READ_ONLY_TOOLS
+            has_conflict = (
+                bool(self.identities)
+                if not is_readonly
+                else not self.identities.keys() <= self.readonly_attempts
+            )
+            if has_conflict or self.uncertain_launches:
                 raise ExecutionUncertain("Task container is busy or requires reconciliation")
             if self.task_container is not None:
                 identity = self.task_container.model_copy(update={"attempt_id": request.attempt_id})
@@ -143,6 +152,8 @@ class DockerRunner:
                     request.tool_call_id,
                     request.action.arguments_hash,
                 )
+                if is_readonly:
+                    self.readonly_attempts.add(request.attempt_id)
                 return identity
             # PID 1 survives between exec calls and reaps orphaned children.
             command = [
@@ -209,6 +220,8 @@ class DockerRunner:
         )
         if self.task_mode:
             self.task_container = identity
+            if request.action.tool_name in _READ_ONLY_TOOLS:
+                self.readonly_attempts.add(request.attempt_id)
         self.identities[request.attempt_id] = identity
         self.bindings[request.attempt_id] = (request.tool_call_id, request.action.arguments_hash)
         try:
@@ -380,19 +393,22 @@ class DockerRunner:
             != request.action.arguments_hash
         ):
             raise ExecutionUncertain("Execution action changed after preparation")
-        state = await self._inspect(identity)
         if self.task_mode:
             if request.attempt_id in self.launched:
                 raise ExecutionUncertain("Refusing to replay a task execution")
-            if state.get("Status") in {"created", "exited"}:
-                started = await self.client.call(["start", identity.execution_id])
-                if started.returncode:
-                    raise ExecutionUncertain("Task container could not start")
-            elif state.get("Status") != "running":
-                raise ExecutionUncertain("Task container is unavailable")
+            async with self._task_start_lock:
+                state = await self._inspect(identity)
+                if state.get("Status") in {"created", "exited"}:
+                    started = await self.client.call(["start", identity.execution_id])
+                    if started.returncode:
+                        raise ExecutionUncertain("Task container could not start")
+                elif state.get("Status") != "running":
+                    raise ExecutionUncertain("Task container is unavailable")
             self.launched.add(request.attempt_id)
-        elif state.get("Status") != "created":
-            raise ExecutionUncertain("Refusing to replay an existing execution")
+        else:
+            state = await self._inspect(identity)
+            if state.get("Status") != "created":
+                raise ExecutionUncertain("Refusing to replay an existing execution")
         self.cancel_checkpoint()
         command = request.action.tool_name == "run_command"
         reading = request.action.tool_name == "read_file"
@@ -564,11 +580,15 @@ class DockerRunner:
 
     async def result_committed(self, identity: ExecutionIdentity) -> None:
         if self.task_mode:
-            if self.identities.get(identity.attempt_id) != identity or self.active:
+            if (
+                self.identities.get(identity.attempt_id) != identity
+                or identity.attempt_id in self.active
+            ):
                 raise ExecutionUncertain("Task tool completion is not settled")
             del self.identities[identity.attempt_id]
             self.bindings.pop(identity.attempt_id)
             self.launched.discard(identity.attempt_id)
+            self.readonly_attempts.discard(identity.attempt_id)
             self.cancelled_attempts.discard(identity.attempt_id)
             return
         if identity.attempt_id not in self.identities or not await self._stop(identity):

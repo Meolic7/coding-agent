@@ -36,6 +36,9 @@ from coding_harness.contracts.types import (
 from coding_harness.core.active_clock import ActiveClock, active_timeout
 from coding_harness.core.stream import InvalidToolJSON, collect_turn
 
+PARALLEL_READ_TOOLS = frozenset({"list_files", "read_file", "search"})
+MAX_PARALLEL_READS = 8
+
 
 class AgentLoop:
     def __init__(
@@ -200,11 +203,44 @@ class AgentLoop:
                         if self.store.read_run(run_id).cancel_requested:
                             raise CancellationRequested()
                         resuming_call = pending[0].tool_call_id == waiting_call_id
+                        used_calls = self.store.read_run(run_id).tool_calls
+                        if not resuming_call and used_calls >= run.budget.max_tool_calls:
+                            raise self._budget("TOOL_CALL_BUDGET")
+                        execute_parallel = getattr(self.tools, "execute_parallel", None)
+                        can_parallel = getattr(self.tools, "can_execute_parallel", None)
                         if (
                             not resuming_call
-                            and self.store.read_run(run_id).tool_calls >= run.budget.max_tool_calls
+                            and execute_parallel is not None
+                            and can_parallel is not None
+                            and failures < run.budget.max_repeated_failures - 1
                         ):
-                            raise self._budget("TOOL_CALL_BUDGET")
+                            limit = min(run.budget.max_tool_calls - used_calls, MAX_PARALLEL_READS)
+                            batch: list[ToolCall] = []
+                            for candidate in pending[:limit]:
+                                if (
+                                    candidate.tool_name not in PARALLEL_READ_TOOLS
+                                    or candidate.tool_call_id == waiting_call_id
+                                ):
+                                    break
+                                batch.append(candidate)
+                            if len(batch) >= 2 and can_parallel(batch, policy):
+                                del pending[: len(batch)]
+                                active_tool = True
+                                results = await execute_parallel(batch, policy)
+                                active_tool = False
+                                if self.store.read_run(run_id).cancel_requested:
+                                    raise CancellationRequested()
+                                for batch_call, batch_result in zip(batch, results, strict=True):
+                                    failures = streak.record(batch_call, batch_result)
+                                    if failures >= run.budget.max_repeated_failures:
+                                        raise HarnessError(
+                                            ErrorInfo(
+                                                code="REPEATED_TOOL_FAILURES",
+                                                layer="tool",
+                                                message="Repeated failures exceeded limit",
+                                            )
+                                        )
+                                continue
                         # Remove the active call before awaiting: failures must never replay it.
                         call = pending.pop(0)
                         active_call = call

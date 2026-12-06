@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pydantic import JsonValue, ValidationError
@@ -23,6 +24,7 @@ from coding_harness.contracts.recovery import CapturedResult
 from coding_harness.contracts.types import (
     Decision,
     ErrorInfo,
+    ExecutionIdentity,
     ExecutionRequest,
     PolicyContext,
     ProposedAction,
@@ -139,6 +141,19 @@ def _repeated_command_feedback(
 
 class FileReadRequired(ValueError):
     """The call omitted a version and the model has no matching read in its history."""
+
+
+PARALLEL_READ_TOOLS = frozenset({"list_files", "read_file", "search"})
+
+
+@dataclass
+class _ParallelSlot:
+    call: ToolCall
+    attempt_id: str
+    action: ProposedAction
+    request: ExecutionRequest | None = None
+    identity: ExecutionIdentity | None = None
+    result: ToolResult | None = None
 
 
 class Gateway:
@@ -356,6 +371,243 @@ class Gateway:
             self._finish(call, attempt_id, result)
             return result
         return await self._execute_allowed(attempt_id, action, call, context)
+
+    def can_execute_parallel(self, calls: Sequence[ToolCall], context: PolicyContext) -> bool:
+        if len(calls) < 2 or any(call.tool_name not in PARALLEL_READ_TOOLS for call in calls):
+            return False
+        for call in calls:
+            try:
+                action = self._resolve_action(call, context)
+            except (ValidationError, FileReadRequired, LookupError):
+                continue
+            if self.policy.evaluate(action, context).effect == "ASK":
+                return False
+        return True
+
+    async def execute_parallel(
+        self, calls: Sequence[ToolCall], context: PolicyContext
+    ) -> list[ToolResult]:
+        if len(calls) <= 1:
+            return [await self.execute(calls[0], context)] if calls else []
+        slots: list[_ParallelSlot] = []
+        runnable: list[_ParallelSlot] = []
+        for call in calls:
+            error: ErrorInfo | None = None
+            try:
+                action = self._resolve_action(call, context)
+            except FileReadRequired as exc:
+                action = self._raw_action(call)
+                error = ErrorInfo(
+                    code="EDIT_REQUIRES_READ",
+                    layer="tool",
+                    retryable=True,
+                    message=f"Read {exc} with read_file, then retry the edits.",
+                )
+            except (ValidationError, LookupError) as exc:
+                action = self._raw_action(call)
+                error = ErrorInfo(
+                    code="UNKNOWN_TOOL"
+                    if isinstance(exc, LookupError)
+                    else "INVALID_TOOL_ARGUMENTS",
+                    message=(
+                        validation_feedback(call.tool_name, exc)
+                        if isinstance(exc, ValidationError)
+                        else "Choose an available tool: "
+                        + ", ".join(t.name for t in self.definitions())
+                    ),
+                    retryable=True,
+                    layer="tool",
+                )
+            decision = (
+                self.policy.evaluate(action, context)
+                if error is None
+                else Decision(
+                    effect="DENY",
+                    reason_code=error.code,
+                    policy_revision=context.revision,
+                    action_hash=action.arguments_hash,
+                )
+            )
+            if (
+                action_hash(action.tool_name, action.arguments) != action.arguments_hash
+                or decision.action_hash != action.arguments_hash
+                or decision.policy_revision != context.revision
+            ):
+                raise ValueError("Policy decision binding mismatch")
+            attempt_id = new_id("attempt")
+            self.store.prepare_attempt(
+                ToolAttempt(
+                    attempt_id=attempt_id,
+                    run_id=context.run_id,
+                    tool_call_id=call.tool_call_id,
+                    action=action,
+                    decision=decision,
+                    status="PREPARED",
+                )
+            )
+            if decision.effect != "ALLOW":
+                slots.append(
+                    _ParallelSlot(
+                        call=call,
+                        attempt_id=attempt_id,
+                        action=action,
+                        result=ToolResult(
+                            tool_call_id=call.tool_call_id,
+                            status="denied",
+                            data={"validation_turn_id": call.model_turn_id}
+                            if error is not None
+                            else {},
+                            error=error
+                            or ErrorInfo(
+                                code="APPROVAL_CONTEXT_REQUIRED"
+                                if decision.effect == "ASK"
+                                else decision.reason_code,
+                                message="Policy did not authorize the action",
+                                layer="policy",
+                            ),
+                        ),
+                    )
+                )
+                continue
+            request = ExecutionRequest(
+                run_id=context.run_id,
+                attempt_id=attempt_id,
+                tool_call_id=call.tool_call_id,
+                action=action,
+            )
+            try:
+                identity = await self.runner.prepare_execution(request)
+            except HarnessError as exc:
+                not_exec = ToolResult(
+                    tool_call_id=call.tool_call_id, status="not_executed", error=exc.error
+                )
+                slots.append(
+                    _ParallelSlot(
+                        call=call,
+                        attempt_id=attempt_id,
+                        action=action,
+                        result=not_exec,
+                    )
+                )
+                if exc.error.layer == "budget":
+                    self._finish(call, attempt_id, not_exec)
+                    raise
+                continue
+            if action_hash(action.tool_name, action.arguments) != action.arguments_hash:
+                raise ExecutionUncertain("Tool arguments changed after policy evaluation")
+            try:
+                self.store.start_attempt(attempt_id, identity)
+            except CancellationRequested as exc:
+                self._finish(
+                    call,
+                    attempt_id,
+                    ToolResult(
+                        tool_call_id=call.tool_call_id, status="not_executed", error=exc.error
+                    ),
+                )
+                raise
+            slot = _ParallelSlot(
+                call=call,
+                attempt_id=attempt_id,
+                action=action,
+                request=request,
+                identity=identity,
+            )
+            slots.append(slot)
+            runnable.append(slot)
+
+        async def _run_slot(slot: _ParallelSlot) -> ToolResult:
+            assert slot.request is not None
+            try:
+                res = await self.runner.execute(slot.request)
+            except CancellationRequested as exc:
+                return ToolResult(
+                    tool_call_id=slot.call.tool_call_id, status="not_executed", error=exc.error
+                )
+            except HarnessError as exc:
+                return ToolResult(
+                    tool_call_id=slot.call.tool_call_id, status="failed", error=exc.error
+                )
+            except Exception as exc:
+                raise ExecutionUncertain("Runner failed after execution intent") from exc
+            if res.tool_call_id != slot.call.tool_call_id:
+                raise ExecutionUncertain("Runner returned a mismatched tool result")
+            return res
+
+        tasks = [asyncio.create_task(_run_slot(slot)) for slot in runnable]
+        try:
+            outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                raise outcome
+
+        for slot, outcome in zip(runnable, outcomes, strict=True):
+            assert isinstance(outcome, ToolResult)
+            slot.result = outcome
+
+        final_results: list[ToolResult] = []
+        budget_error: ErrorInfo | None = None
+        for slot in slots:
+            assert slot.result is not None
+            result = slot.result
+            if slot.identity is None:
+                self._finish(slot.call, slot.attempt_id, result)
+                final_results.append(result)
+                continue
+            for hook in self.post_tool_hooks:
+                try:
+                    updated = await hook.after_tool(slot.action, result, context)
+                except (OSError, ValueError, TimeoutError):
+                    continue
+                if updated is not result:
+                    payload: dict[str, object] = {
+                        "hook": hook.name,
+                        "attempt_id": slot.attempt_id,
+                        "tool_call_id": slot.call.tool_call_id,
+                        "tool_name": slot.action.tool_name,
+                    }
+                    if isinstance(updated.data.get("syntax_check"), dict):
+                        payload["syntax_check"] = updated.data["syntax_check"]
+                    self.store.event(context.run_id, "hook.post_tool", payload)
+                    result = updated
+            result = self.progress.observe(
+                context.run_id, slot.call.model_turn_id, slot.action, result
+            )
+            result = _budget_feedback(self.store, context.run_id, result)
+            capture = self.result_capture
+            captured = (
+                capture is not None
+                and slot.identity.backend == "docker"
+                and result.status in {"succeeded", "failed"}
+                and result.error is None
+                and not result.truncated
+                and capture.save(
+                    CapturedResult(
+                        identity=slot.identity,
+                        arguments_hash=slot.action.arguments_hash,
+                        result=result,
+                    )
+                )
+            )
+            self._finish(slot.call, slot.attempt_id, result)
+            if captured and capture is not None:
+                capture.discard(slot.identity)
+            try:
+                await self.runner.result_committed(slot.identity)
+            except Exception:
+                self.store.event(context.run_id, "cleanup.failed", {"attempt_id": slot.attempt_id})
+            final_results.append(result)
+            if budget_error is None and result.error is not None and result.error.layer == "budget":
+                budget_error = result.error
+        if budget_error is not None:
+            raise HarnessError(budget_error)
+        return final_results
 
     async def continue_approval(self, call: ToolCall, context: PolicyContext) -> ToolResult:
         run = self.store.read_run(context.run_id)
