@@ -6,6 +6,7 @@ from pydantic import Field, SerializerFunctionWrapHandler, model_serializer, mod
 
 from coding_harness.contracts.memory import MemoryKind
 from coding_harness.contracts.types import Budget, Contract, ModelPrice, content_hash
+from coding_harness.mcp.contracts import MCPServerConfig, ServerName
 
 
 class SandboxConfig(Contract):
@@ -143,6 +144,11 @@ class HooksConfig(Contract):
 
 
 class Config(Contract):
+    mcp_servers: dict[ServerName, MCPServerConfig] = Field(
+        default_factory=dict, max_length=16, exclude_if=lambda v: not v
+    )
+    mcp_eager_tool_limit: int = Field(default=8, ge=0, le=64, exclude_if=lambda v: v == 8)
+
     hooks: HooksConfig | None = Field(default=None, exclude_if=lambda v: v is None)
 
     planning: bool = Field(default=False, exclude_if=lambda v: not v)

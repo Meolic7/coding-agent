@@ -4,6 +4,7 @@ from typing import Literal
 from coding_harness.contracts.errors import CancellationRequested, ExecutionUncertain, HarnessError
 from coding_harness.contracts.interfaces import (
     ContextManager,
+    ExternalTools,
     LockFactory,
     ModelBudget,
     ModelProvider,
@@ -58,6 +59,7 @@ class Application:
         self.recovery_preparer = recovery_preparer
         self.stop_handler = stop_handler
         self.canceller = canceller
+        self.external: ExternalTools | None = None
         self.cancel_monitor_failed = False
 
     def create_demo(self, task: str, budget: Budget, model_hash: str) -> Run:
@@ -227,11 +229,32 @@ class Application:
                     ),
                 )
                 return
-        await self.loop.execute(
-            run_id,
-            approval_continuation=continuation == "approval",
-            recovery_continuation=continuation == "recovery",
-        )
+        try:
+            if self.external:
+                try:
+                    async with asyncio.timeout(
+                        min(90, self.store.read_run(run_id).budget.max_active_seconds)
+                    ):
+                        await self.external.open()
+                except Exception:
+                    self.store.transition(
+                        run_id,
+                        RunStatus.FAILED,
+                        error=ErrorInfo(
+                            code="MCP_CONNECTION_FAILED",
+                            layer="environment",
+                            message="Configured MCP service unavailable",
+                        ),
+                    )
+                    return
+            await self.loop.execute(
+                run_id,
+                approval_continuation=continuation == "approval",
+                recovery_continuation=continuation == "recovery",
+            )
+        finally:
+            if self.external:
+                await self.external.close()
 
     async def _watch_cancel(self, run_id: str, controller: asyncio.Task[None]) -> None:
         try:

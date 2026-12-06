@@ -138,7 +138,11 @@ def request_body(request: ModelRequest, settings: ResolvedModel) -> bytes:
         prompt = INVESTIGATION_PROMPT
         if settings.config.system_prompt_version == 6:
             prompt += " " + DOCKER_WORKSPACE_CONTEXT.rstrip()
-    messages: list[dict[str, object]] = [{"role": "system", "content": prompt}]
+    from coding_harness.tools.schema import mcp_system_note
+
+    messages: list[dict[str, object]] = [
+        {"role": "system", "content": prompt + mcp_system_note(request.tools)}
+    ]
     seen: set[str] = set()
     pending: set[str] = set()
     for message in request.messages:

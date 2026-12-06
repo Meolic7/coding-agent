@@ -3,6 +3,8 @@ from datetime import datetime
 from types import TracebackType
 from typing import Protocol
 
+from pydantic import JsonValue
+
 from coding_harness.contracts.recovery import CapturedResult, RecoveryDecision
 from coding_harness.contracts.types import (
     Approval,
@@ -205,3 +207,12 @@ class RunLock(Protocol):
 
 type LockFactory = Callable[[str], RunLock]
 type TextSink = Callable[[str], None]
+
+
+class ExternalTools(Protocol):
+    async def open(self) -> None: ...
+    async def close(self) -> None: ...
+    def definitions(self) -> list[ToolDefinition]: ...
+    def read_only(self, name: str) -> bool: ...
+    def normalize(self, name: str, args: dict[str, JsonValue]) -> ProposedAction: ...
+    async def invoke(self, action: ProposedAction, call_id: str) -> ToolResult: ...

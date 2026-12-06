@@ -300,6 +300,12 @@ class Decision(Contract):
     action_hash: str
 
 
+def approval_operation(tool_name: str) -> str:
+    if tool_name.startswith("mcp__"):
+        return "tool.mcp." + content_hash(tool_name)[:48]
+    return "tool." + tool_name
+
+
 class ApprovalBinding(Contract):
     run_id: str = Field(pattern=r"^run_[a-f0-9]{32}$")
     operation_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")

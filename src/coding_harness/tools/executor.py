@@ -13,6 +13,7 @@ from coding_harness.contracts.errors import (
     ToolApprovalRequired,
 )
 from coding_harness.contracts.interfaces import (
+    ExternalTools,
     PolicyEngine,
     ResultCapture,
     Runner,
@@ -33,6 +34,7 @@ from coding_harness.contracts.types import (
     ToolDefinition,
     ToolResult,
     action_hash,
+    approval_operation,
     new_id,
     tool_operation_id,
 )
@@ -194,6 +196,7 @@ class Gateway:
         dependency_approval: "DependencyApproval | None" = None,
         investigations: "Investigations | None" = None,
         compact_results: CompactResults | None = None,
+        external: ExternalTools | None = None,
         pre_tool_hooks: Sequence[PreToolUseHook] = (),
         planning: bool = False,
         post_tool_hooks: Sequence[PostToolUseHook] = (),
@@ -205,6 +208,7 @@ class Gateway:
         self.store = store
         self.compact_results = compact_results
         self.planning = planning
+        self.external = external
         self.pre_tool_hooks = tuple(pre_tool_hooks)
         self._warnings: dict[str, list[str]] = {}
         self.post_tool_hooks = tuple(post_tool_hooks)
@@ -229,11 +233,13 @@ class Gateway:
             )
 
     def definitions(self) -> list[ToolDefinition]:
-        return definitions(
+        tools = definitions(
             desktop_checks=self.dependency_approval is not None,
             investigations=self.investigations is not None,
             planning=self.planning,
         )
+
+        return tools + (self.external.definitions() if self.external else [])
 
     def _raw_action(self, call: ToolCall) -> ProposedAction:
         return ProposedAction(
@@ -246,6 +252,13 @@ class Gateway:
         self, call: ToolCall, context: PolicyContext, *, approved: ProposedAction | None = None
     ) -> ProposedAction:
         args = call.arguments
+        if self.external and (
+            call.tool_name.startswith("mcp__") or call.tool_name == "search_tools"
+        ):
+            try:
+                return self.external.normalize(call.tool_name, args)
+            except ValueError:
+                raise LookupError("Invalid MCP arguments") from None
         if context.revision == "plan-only-v1" and call.tool_name in {"edit_file", "run_command"}:
             return self._raw_action(call)
         if call.tool_name == "edit_file" and args.get("operation", "replace") == "replace":
@@ -327,7 +340,7 @@ class Gateway:
                 if (
                     binding.run_id != context.run_id
                     or binding.operation_id != operation_id
-                    or binding.operation != f"tool.{action.tool_name}"
+                    or binding.operation != approval_operation(action.tool_name)
                 ):
                     raise ApprovalRejected("APPROVAL_BINDING_MISMATCH")
                 approval = self.approvals.new_request(action, decision, binding)
@@ -799,6 +812,24 @@ class Gateway:
     async def _execute_allowed(
         self, attempt_id: str, action: ProposedAction, call: ToolCall, context: PolicyContext
     ) -> ToolResult:
+        if self.external and (
+            action.tool_name.startswith("mcp__") or action.tool_name == "search_tools"
+        ):
+            self.store.start_attempt(attempt_id)
+            try:
+                result = await self.external.invoke(action, call.tool_call_id)
+            except ValueError:
+                result = ToolResult(
+                    tool_call_id=call.tool_call_id,
+                    status="failed",
+                    error=ErrorInfo(
+                        code="MCP_TOOL_FAILED",
+                        layer="tool",
+                        message="MCP service reported a failure",
+                    ),
+                )
+            self._finish(call, attempt_id, result)
+            return result
         dependencies = self.dependency_approval
         if dependencies is not None:
             await dependencies.initialize()

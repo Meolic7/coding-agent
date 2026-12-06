@@ -624,15 +624,24 @@ def _assemble_docker(
         investigations = Investigations(
             model, store, model_budget, DockerInvestigationReads(runner, store)
         )
+    from coding_harness.runtime.mcp_services import mcp_registry
+
+    external = (
+        mcp_registry(config, run.run_id, report.image_id or "", store, artifacts)
+        if config.mcp_servers
+        else None
+    )
     gateway = Gateway(
         runner,
         WorkspacePolicy(
+            external_read_only=external.read_only if external else None,
             ask_writes=config.policy.profile == "ask_writes",
             plan_only=config.policy.profile == "plan_only",
         ),
         store,
         guard=workspace,
-        approval_binder=DockerApprovalBinder(workspace)
+        external=external,
+        approval_binder=DockerApprovalBinder(workspace, external=external)
         if config.policy.profile == "ask_writes" or continuation is not None
         else None,
         result_capture=DockerResultCapture(state_dir / "runs", artifact_root=state_dir),
@@ -688,6 +697,7 @@ def _assemble_docker(
     if config.hooks and config.hooks.unresolved_syntax_stop:
         application.loop.stop_hooks = (UnresolvedSyntaxStopHook(store),)
         application.loop.max_stop_hook_retries = config.hooks.max_stop_hook_retries
+    application.external = external
     return application, run, workspace
 
 
@@ -825,6 +835,7 @@ def _build_context(
         config.context,
         gateway.definitions(),
         system_prompt(config.model),
+        dynamic_tools=gateway.definitions if config.mcp_servers else None,
         context_window_tokens=context_window_tokens,
         max_output_tokens=max_output_tokens,
         max_input_tokens=config.model.max_input_tokens if config.model else None,

@@ -33,6 +33,7 @@ class BoundedHistoryContext:
         tools: list[ToolDefinition],
         trusted_prompt: str,
         *,
+        dynamic_tools: Callable[[], list[ToolDefinition]] | None = None,
         context_window_tokens: int | None = None,
         max_output_tokens: int = 0,
         max_input_tokens: int | None = None,
@@ -56,6 +57,16 @@ class BoundedHistoryContext:
                     message="Context reserves leave no input capacity",
                 )
             )
+        self.trusted_prompt = trusted_prompt
+        self.dynamic_tools = dynamic_tools
+        self.bound_tools = tools
+        self._set_envelope(tools)
+        self._pinned: dict[str, tuple[list[str], list[Message]]] = {}
+
+    def _set_envelope(self, tools: list[ToolDefinition]) -> None:
+        from coding_harness.tools.schema import mcp_system_note
+
+        trusted_prompt = self.trusted_prompt + mcp_system_note(tools)
         self.envelope = json.dumps(
             {
                 "system": trusted_prompt,
@@ -74,7 +85,6 @@ class BoundedHistoryContext:
             )
             + 64
         )
-        self._pinned: dict[str, tuple[list[str], list[Message]]] = {}
 
     def estimate(self, messages: list[Message]) -> int:
         if self.config.estimate_mode == "provider_usage":
@@ -120,6 +130,10 @@ class BoundedHistoryContext:
         return min(self.limit, remaining - output_room)
 
     async def build(self, run_id: str) -> list[Message]:
+        if self.dynamic_tools and (tools := self.dynamic_tools()) != self.bound_tools:
+            self._set_envelope(tools)
+            self.bound_tools = tools
+            self._pinned.clear()
         limit = self._turn_limit(run_id)
         original = session_prefix(self.store, self.store.read_run(run_id)) + self.store.messages(
             run_id

@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 from coding_harness.contracts.types import Decision, PolicyContext, ProposedAction
 
 _READ = {"list_files", "read_file", "search"}
@@ -5,11 +7,38 @@ _WRITE = {"edit_file", "run_command"}
 
 
 class WorkspacePolicy:
-    def __init__(self, *, ask_writes: bool = False, plan_only: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        ask_writes: bool = False,
+        plan_only: bool = False,
+        external_read_only: Callable[[str], bool] | None = None,
+    ) -> None:
+        self.external_read_only = external_read_only
         self.plan_only = plan_only
         self.ask_writes = ask_writes
 
     def evaluate(self, action: ProposedAction, context: PolicyContext) -> Decision:
+        if self.external_read_only and (
+            action.tool_name == "search_tools" or action.tool_name.startswith("mcp__")
+        ):
+            read = self.external_read_only(action.tool_name)
+            blocked = not read and (
+                context.profile == "readonly"
+                or self.plan_only
+                or context.revision == "plan-only-v1"
+            )
+            ask = not read and self.ask_writes and not blocked
+            return Decision(
+                effect="DENY" if blocked else "ASK" if ask else "ALLOW",
+                reason_code="PLAN_MODE_READONLY"
+                if blocked
+                else "WORKSPACE_WRITE_REVIEW"
+                if ask
+                else "WORKSPACE_AUTHORIZED",
+                policy_revision=context.revision,
+                action_hash=action.arguments_hash,
+            )
         if (self.plan_only or context.revision == "plan-only-v1") and action.tool_name in _WRITE:
             return Decision(
                 effect="DENY",

@@ -56,6 +56,7 @@ from coding_harness.contracts.types import (
     ToolResult,
     Usage,
     action_hash,
+    approval_operation,
     new_id,
     tool_operation_id,
     utc_now,
@@ -1620,7 +1621,7 @@ class SQLiteStore:
                 or approval.arguments_hash != attempt.action.arguments_hash
                 or approval.policy_revision != run.policy_revision
                 or approval.operation_id != tool_operation_id(run_id, attempt.tool_call_id)
-                or approval.operation != f"tool.{attempt.action.tool_name}"
+                or approval.operation != approval_operation(attempt.action.tool_name)
                 or pending[0].tool_call_id != attempt.tool_call_id
                 or active_seconds_elapsed < run.active_seconds_elapsed
             ):

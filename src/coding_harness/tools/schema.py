@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
@@ -415,3 +416,19 @@ def definitions(
         )
         for name, schema in schemas.items()
     ]
+
+
+def mcp_system_note(tools: list[ToolDefinition]) -> str:
+    for tool in tools:
+        if tool.name == "search_tools":
+            names = tool.parameters.get("x-mcp-servers")
+            if isinstance(names, list) and all(
+                isinstance(n, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,23}", n)
+                for n in names
+            ):
+                return (
+                    " Discover additional tools on these configured MCP servers with search_tools: "
+                    + ", ".join(str(n) for n in names)
+                    + "."
+                )
+    return ""

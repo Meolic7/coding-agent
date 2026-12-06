@@ -11,6 +11,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
   "filelock>=3.16,<4",
   "httpx>=0.28,<1",
+  "jsonschema>=4.23,<5",
   "numpy>=2,<3",
   "onnxruntime>=1.20,<2",
   "pillow>=11,<14",
@@ -33,6 +34,7 @@ dev = [
     "pytest>=8.3,<10",
     "pytest-asyncio>=0.25,<2",
     "ruff>=0.11,<1",
+    "types-jsonschema>=4.26.0.20261006",
     "types-pyyaml>=6,<7",
 ]
 sandbox = ["pytest==9.2.0"]
