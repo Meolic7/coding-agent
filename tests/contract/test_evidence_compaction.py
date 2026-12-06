@@ -237,6 +237,11 @@ async def test_repeated_compaction_records_cover_the_actual_prefix_without_recur
     await context.build(run.run_id)
     first = next(e for e in store.events(run.run_id) if e.kind == "context.compacted")
     persist(store, round_messages(run.run_id, content="new narrow result"))
+    await context.build(run.run_id)
+    assert [e for e in store.events(run.run_id) if e.kind == "context.compacted"] == [first]
+    # Cross the pinned prefix limit, leaving a small latest group eligible for retention.
+    persist(store, round_messages(run.run_id, content="overflow " * context.limit))
+    persist(store, round_messages(run.run_id, content="latest narrow result"))
     selected = await context.build(run.run_id)
     last = next(e for e in reversed(store.events(run.run_id)) if e.kind == "context.compacted")
     assert first.payload["record_hash"] != last.payload["record_hash"]
