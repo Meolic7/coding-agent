@@ -251,3 +251,45 @@ async def test_passing_check_clears_prior_verification_note(system, tmp_path):
     trace = read_trace(tmp_path / "control", run.run_id)
     assert any(s.title == "停止此项验证" and "缺少依赖 node" in s.detail for s in trace.steps)
     assert trace.verification == ""
+
+
+async def test_verification_limit_resets_when_command_failure_output_changes(system):
+    cmd = ["pytest", "-q", "tests/test_bug.py"]
+    outcomes = iter(
+        [
+            (1, "", "AssertionError: step 1"),
+            (1, "", "AssertionError: step 2"),
+            (1, "", "AssertionError: step 3"),
+            (0, "1 passed\n", ""),
+        ]
+    )
+
+    class ProgressRunner(InMemoryRunner):
+        async def execute(self, request):
+            if request.action.tool_name == "run_command":
+                self.command_results[tuple(cmd)] = next(outcomes)
+            return await super().execute(request)
+
+    steps = []
+    for i in range(4):
+        steps.append(("run_command", {"argv": cmd}))
+        if i < 3:
+            steps.append(
+                ("edit_file", {"operation": "create", "path": f"step{i}.py", "content": "x = 1\n"})
+            )
+    turns = [
+        [
+            ToolCallDelta(index=0, tool_name=name, arguments_json=json.dumps(args)),
+            TurnCompleted(stop_reason=StopReason.TOOLS),
+        ]
+        for name, args in steps
+    ]
+    turns.append([TextDelta(text="All green"), TurnCompleted(stop_reason=StopReason.END)])
+    runner = ProgressRunner({}, {tuple(cmd): (1, "", "placeholder")})
+    app, _, model, run = system(turns, runner=runner, budget=Budget(max_model_turns=12))
+    summary = await app.execute(run.run_id)
+    assert summary.run.status == "COMPLETED"
+    assert sum(r.action.arguments.get("argv") == cmd for r in runner.executions) == 4
+    results = [m.tool_result for m in model.requests[-1].messages if m.tool_result]
+    assert results[-1].status == "succeeded"
+    assert not any("verification_stop" in r.data for r in results)

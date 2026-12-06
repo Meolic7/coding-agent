@@ -21,9 +21,24 @@ def command_failed(result: ToolResult) -> bool:
     )
 
 
-def failed_executions(action: ProposedAction, attempts: list[ToolAttempt]) -> int:
-    """An edit can justify a retry but cannot erase prior attempts at this command."""
-    count = 0
+def failure_signature(result: ToolResult) -> tuple[int | None, str, str, str]:
+    return (
+        result.exit_code,
+        result.error.code if result.error is not None else "",
+        result.stdout_preview.strip(),
+        result.stderr_preview.strip(),
+    )
+
+
+def failed_executions(
+    action: ProposedAction,
+    attempts: list[ToolAttempt],
+    *,
+    current: ToolResult | None = None,
+) -> int:
+    """Count consecutive identical command failures; new failure output resets the streak."""
+    target = failure_signature(current) if current is not None and command_failed(current) else None
+    count = 1 if target is not None else 0
     for attempt in reversed(attempts):
         previous = attempt.action
         if (
@@ -35,7 +50,14 @@ def failed_executions(action: ProposedAction, attempts: list[ToolAttempt]) -> in
         if attempt.status == "SUCCEEDED":
             break
         if attempt.result and command_failed(attempt.result):
-            count += 1
+            signature = failure_signature(attempt.result)
+            if target is None:
+                target = signature
+                count = 1
+            elif signature == target:
+                count += 1
+            else:
+                break
     return count
 
 

@@ -784,8 +784,9 @@ class Gateway:
             dependency = missing_dependency(action, result)
             reason: str | None = None
             # A configured one-failure budget is fail-fast, including after recovery.
-            if failures and failures + 1 >= limit and command_failed(result):
-                reason = limit_reason(action, failures + 1)
+            streak_after = failed_executions(action, attempts, current=result)
+            if failures and streak_after >= limit and command_failed(result):
+                reason = limit_reason(action, streak_after)
             elif dependency:
                 reason = (
                     f"缺少依赖 {dependency}，依赖它的检查尚未验证。命令：{command_label(action)}"
