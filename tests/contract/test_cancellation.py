@@ -478,7 +478,8 @@ async def test_production_composition_cancels_fake_command_and_retains_workspace
     )
     workspace.runner.monitor_interval_seconds = 0.01
     task = asyncio.create_task(application.execute(run.run_id))
-    await asyncio.wait_for(entered.wait(), 3)
+    # Snapshot and archive start real worker processes before cancellation can be tested.
+    await asyncio.wait_for(entered.wait(), 30)
     store.request_cancel(run.run_id)
     result = await asyncio.wait_for(task, 3)
     assert result.run.status == RunStatus.CANCELLED
@@ -515,7 +516,7 @@ async def test_lost_copy_reply_is_recovery_required_and_never_launches_model(sto
         client=transport,
     )
     task = asyncio.create_task(application.execute(run.run_id))
-    await asyncio.wait_for(copy_started.wait(), 3)
+    await asyncio.wait_for(copy_started.wait(), 30)
     store.request_cancel(run.run_id)
     release.set()
     result = await asyncio.wait_for(task, 3)
