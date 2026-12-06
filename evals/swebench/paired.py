@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -56,12 +56,97 @@ def select_cases(split, dataset):
     return [selected[iid] for iid in pins]
 
 
-def task_text(split, row):
+def task_text(split, row, *, prompt_mode="baseline"):
     if split == "lite":
-        from lite_env import TASK_PREFIX
+        from lite_env import PRODUCTION_ONLY_PREFIX, TASK_PREFIX
 
-        return TASK_PREFIX + row["problem_statement"]
+        prefix = PRODUCTION_ONLY_PREFIX if prompt_mode == "production-only" else TASK_PREFIX
+        return prefix + row["problem_statement"]
+    if prompt_mode == "production-only":
+        from lite_env import PRODUCTION_ONLY_PREFIX
+
+        return PRODUCTION_ONLY_PREFIX + row["problem_statement"].strip()
     return row["problem_statement"].strip()
+
+
+_HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def is_test_path(path):
+    parts = PurePosixPath(path).parts
+    if not parts:
+        return False
+    dirs = {part.lower() for part in parts[:-1]}
+    if dirs & {"tests", "testing", "test"}:
+        return True
+    name = parts[-1].lower()
+    return name == "conftest.py" or (
+        name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+    )
+
+
+def _section_path(lines):
+    for prefix in ("+++ ", "--- "):
+        for line in lines:
+            if line.startswith(prefix):
+                raw = line[len(prefix) :].split("\t", 1)[0].strip()
+                if raw == "/dev/null":
+                    continue
+                if raw.startswith(("a/", "b/")):
+                    return raw[2:]
+                return raw
+            if line.startswith("@@ "):
+                break
+    return None
+
+
+def strip_test_diffs(patch):
+    """Remove unified diff sections for test files without altering production hunks."""
+    if not patch:
+        return "", []
+    sections = []
+    current = []
+    old_rem = new_rem = 0
+    lines = patch.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        if old_rem > 0 or new_rem > 0:
+            current.append(line)
+            if line.startswith(" "):
+                old_rem = max(0, old_rem - 1)
+                new_rem = max(0, new_rem - 1)
+            elif line.startswith("-"):
+                old_rem = max(0, old_rem - 1)
+            elif line.startswith("+"):
+                new_rem = max(0, new_rem - 1)
+            continue
+        is_new_file = line.startswith("diff --git ") or (
+            line.startswith("--- ")
+            and index + 1 < len(lines)
+            and lines[index + 1].startswith("+++ ")
+            and not (current and current[-1].startswith("diff --git "))
+            and not any(
+                hdr.startswith(("diff --git ", "index ", "new file mode", "deleted file mode"))
+                for hdr in current[-4:]
+            )
+        )
+        if is_new_file and current:
+            sections.append(current)
+            current = []
+        current.append(line)
+        match = _HUNK_HEADER.match(line)
+        if match:
+            old_rem = 1 if match.group(2) is None else int(match.group(2))
+            new_rem = 1 if match.group(4) is None else int(match.group(4))
+    if current:
+        sections.append(current)
+    kept, excluded = [], []
+    for section in sections:
+        path = _section_path(section)
+        if path is not None and is_test_path(path):
+            excluded.append(path)
+        else:
+            kept.append("".join(section))
+    return "".join(kept), excluded
 
 
 def candidate(folder, issue):
@@ -168,6 +253,11 @@ def run_arm(args):
         if not config.get("context"):
             raise ValueError("Configure an explicit context strategy for this experiment")
         varied = config["context"].pop("strategy")
+    elif args.vary == "model.deepseek_thinking":
+        varied = config["model"].pop("deepseek_thinking", None)
+        config["model"].pop("reasoning_effort", None)
+    prompt_mode = getattr(args, "prompt_mode", "baseline")
+    exclude_test_patches = bool(getattr(args, "exclude_test_patches", False))
     args.out.mkdir(parents=True, exist_ok=False)
     if environments:
         save(args.out / "solver-environments.json", environments)
@@ -185,6 +275,10 @@ def run_arm(args):
         "endpoint_hash": digest(url.encode()),
         "vary": args.vary,
     }
+    if prompt_mode != "baseline":
+        controls["prompt_mode"] = prompt_mode
+    if exclude_test_patches:
+        controls["exclude_test_patches"] = True
     save(
         args.out / "arm.json",
         {"revision": revision, "label": label, "controls": controls, "varied_value": varied},
@@ -193,7 +287,7 @@ def run_arm(args):
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": str(runtime / "src")}
     with (args.out / "predictions.jsonl").open("x", encoding="utf-8", newline="\n") as predictions:
         for row in rows:
-            iid, issue = row["instance_id"], task_text(args.split, row)
+            iid, issue = row["instance_id"], task_text(args.split, row, prompt_mode=prompt_mode)
             folder = args.out.resolve() / iid
             folder.mkdir()
             with (folder / "agent.json").open("xb") as output:
@@ -221,6 +315,13 @@ def run_arm(args):
                     check=False,
                 )
             info, patch = candidate(folder, issue)
+            if exclude_test_patches and patch:
+                filtered, excluded_tests = strip_test_diffs(patch)
+                if excluded_tests:
+                    info["raw_patch_sha256"] = digest(patch.encode())
+                    info["excluded_test_paths"] = excluded_tests
+                    patch = filtered
+                    info["export"] = "submitted" if patch else "empty"
             info["patch_sha256"] = digest(patch.encode())
             save(folder / "attempt.json", info)
             predictions.write(
@@ -306,8 +407,19 @@ def main():
     run.add_argument("--runtime", type=Path, default=ROOT, help="Harness Git checkout to execute")
     run.add_argument(
         "--vary",
-        choices=["parallel_investigation", "context.strategy"],
+        choices=["parallel_investigation", "context.strategy", "model.deepseek_thinking"],
         help="Declare a single configuration setting for same-revision comparisons",
+    )
+    run.add_argument(
+        "--prompt-mode",
+        choices=["baseline", "production-only"],
+        default="baseline",
+        help="Use production-only guidance to avoid test edits that conflict with test_patch",
+    )
+    run.add_argument(
+        "--exclude-test-patches",
+        action="store_true",
+        help="Strip test-file hunks from submitted patches to avoid official test_patch conflicts",
     )
     for name in ("dataset", "resources", "config", "out"):
         run.add_argument("--" + name, required=True, type=Path)

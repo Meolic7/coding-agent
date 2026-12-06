@@ -21,6 +21,11 @@ BASELINE = {
 TASK_PREFIX = (
     "Please fix the following issue in the repository and make the changes needed for testing.\n\n"
 )
+PRODUCTION_ONLY_PREFIX = (
+    "Please fix the following issue in the repository. "
+    "You may run existing tests or temporary checks to verify your fix, "
+    "but do not leave new or modified test files in the final workspace.\n\n"
+)
 VERSION_FILE = "src/_pytest/_version.py"
 
 

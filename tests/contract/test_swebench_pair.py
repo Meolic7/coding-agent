@@ -292,3 +292,67 @@ def test_compare_counts_missing_evidence_and_rejects_changed_controls(paired, tm
     paired.save(path, metadata)
     with pytest.raises(ValueError, match="Non-matching"):
         paired.compare(arms)
+
+
+def test_strip_test_diffs_filters_test_files_and_keeps_production_hunks(paired):
+    unified = (
+        "--- a/sphinx/ext/autodoc/__init__.py\n"
+        "+++ b/sphinx/ext/autodoc/__init__.py\n"
+        "@@ -1,3 +1,3 @@\n"
+        " header\n"
+        "---- old separator line\n"
+        "+--- new separator line\n"
+        " footer\n"
+        "--- /dev/null\n"
+        "+++ b/tests/roots/test-ext-autodoc/target/empty_all.py\n"
+        "@@ -0,0 +1,2 @@\n"
+        "+__all__ = []\n"
+        "+def f(): pass\n"
+        "--- a/pylint/testutils/checker.py\n"
+        "+++ b/pylint/testutils/checker.py\n"
+        "@@ -1 +1 @@\n"
+        "-old\n"
+        "+new\n"
+        "--- a/testing/code/test_excinfo.py\n"
+        "+++ b/testing/code/test_excinfo.py\n"
+        "@@ -1 +1 @@\n"
+        "-a\n"
+        "+b\n"
+    )
+    filtered, excluded = paired.strip_test_diffs(unified)
+    assert excluded == [
+        "tests/roots/test-ext-autodoc/target/empty_all.py",
+        "testing/code/test_excinfo.py",
+    ]
+    assert "sphinx/ext/autodoc/__init__.py" in filtered
+    assert "pylint/testutils/checker.py" in filtered
+    assert "---- old separator line" in filtered
+    assert "empty_all.py" not in filtered
+    assert "test_excinfo.py" not in filtered
+
+    git_patch = (
+        "diff --git a/test_zz_repro.py b/test_zz_repro.py\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        "+++ b/test_zz_repro.py\n"
+        "@@ -0,0 +1 @@\n"
+        "+assert True\n"
+        "diff --git a/src/app.py b/src/app.py\n"
+        "--- a/src/app.py\n"
+        "+++ b/src/app.py\n"
+        "@@ -1 +1 @@\n"
+        "-1\n"
+        "+2\n"
+    )
+    filtered_git, excluded_git = paired.strip_test_diffs(git_patch)
+    assert excluded_git == ["test_zz_repro.py"]
+    assert "src/app.py" in filtered_git and "test_zz_repro.py" not in filtered_git
+
+
+def test_production_only_prompt_mode_avoids_test_file_instruction(paired):
+    row = {"instance_id": "demo__one-1", "problem_statement": "Fix bug\n"}
+    baseline = paired.task_text("lite", row)
+    prod = paired.task_text("lite", row, prompt_mode="production-only")
+    assert "make the changes needed for testing" in baseline
+    assert "do not leave new or modified test files" in prod
+    assert prod.endswith("Fix bug\n")
