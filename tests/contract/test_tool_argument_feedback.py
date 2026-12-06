@@ -54,7 +54,7 @@ async def test_corrected_command_runs_after_validation_error(system):
     argv = ["pytest", "-q"]
     app, runner, model, run = system(
         [
-            _tool("run_command", {"argv": argv, "cwd": "/workspace", "timeout_seconds": 120}),
+            _tool("run_command", {"argv": argv, "cwd": "/workspace", "timeout_seconds": 301}),
             _tool("run_command", {"argv": argv}),
             [TextDelta(text="Done"), TurnCompleted(stop_reason=StopReason.END)],
         ]
@@ -65,7 +65,7 @@ async def test_corrected_command_runs_after_validation_error(system):
     feedback = model.requests[1].messages[-1].tool_result.error.message
     assert all(
         item in feedback
-        for item in ("cwd", "project-relative", "timeout_seconds", "1", "60", "120")
+        for item in ("cwd", "project-relative", "timeout_seconds", "1", "300", "301")
     )
     assert len(runner.executions) == 1
     assert runner.executions[0].action.arguments["timeout_seconds"] == 60

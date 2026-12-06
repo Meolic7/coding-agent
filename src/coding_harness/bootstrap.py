@@ -640,6 +640,9 @@ def _assemble_docker(
         ),
         store,
         guard=workspace,
+        persistent_shell=config.sandbox.persistent_shell,
+        command_timeout_limit=config.sandbox.command_timeout_seconds,
+        background_processes=config.sandbox.background_processes,
         external=external,
         approval_binder=DockerApprovalBinder(workspace, external=external)
         if config.policy.profile == "ask_writes" or continuation is not None

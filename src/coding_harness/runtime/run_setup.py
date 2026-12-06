@@ -40,6 +40,7 @@ def tool_schema_hash(
     include_write_hash: bool = True,
     symbol_search: bool = True,
     planning: bool = False,
+    config: Config | None = None,
 ) -> str:
     return content_hash(
         json.dumps(
@@ -51,6 +52,9 @@ def tool_schema_hash(
                     include_write_hash=include_write_hash,
                     symbol_search=symbol_search,
                     planning=planning,
+                    persistent_shell=bool(config and config.sandbox.persistent_shell),
+                    background_processes=bool(config and config.sandbox.background_processes),
+                    command_timeout_limit=config.sandbox.command_timeout_seconds if config else 60,
                 )
             ],
             sort_keys=True,
@@ -59,7 +63,12 @@ def tool_schema_hash(
 
 
 def matches_tool_schema(
-    digest: str, *, desktop_checks: bool, investigations: bool, planning: bool = False
+    digest: str,
+    *,
+    desktop_checks: bool,
+    investigations: bool,
+    planning: bool = False,
+    config: Config | None = None,
 ) -> bool:
     # Older setups pinned the same schemas with the read-only version binding description.
     return any(
@@ -70,6 +79,15 @@ def matches_tool_schema(
             include_write_hash=include_writes,
             symbol_search=symbols,
             planning=planning,
+            config=profile,
+        )
+        for profile in (
+            (config, None)
+            if config
+            and not config.sandbox.persistent_shell
+            and not config.sandbox.background_processes
+            and config.sandbox.command_timeout_seconds != 60
+            else (config,)
         )
         for include_writes, symbols in ((True, True), (True, False), (False, False))
     )
@@ -132,6 +150,7 @@ def save_setup(
         system_prompt_hash=content_hash(system_prompt(config.model)),
         tool_schema_hash=tool_schema_hash(
             planning=config.planning_enabled,
+            config=config,
             desktop_checks=desktop_enabled() and provider == "openai_compatible",
             investigations=config.parallel_investigation and provider == "openai_compatible",
         ),
@@ -184,6 +203,7 @@ def load_setup(store: StateStore, state_dir: Path, run_id: str) -> RunSetup:
                     setup.tool_schema_hash,
                     desktop_checks=checks,
                     planning=setup.config.planning_enabled,
+                    config=setup.config,
                     investigations=setup.config.parallel_investigation
                     and setup.provider == "openai_compatible",
                 )

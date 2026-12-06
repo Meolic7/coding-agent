@@ -22,6 +22,7 @@ from coding_harness.runtime.docker_plan import SandboxUnavailable, create_plan, 
 from coding_harness.runtime.doctor import DockerReport
 from coding_harness.runtime.edit_worker import edit_command
 from coding_harness.runtime.file_read import READ_WORKER, ReadSnapshots, page_frame
+from coding_harness.runtime.shell_session import CLIENT_COMMAND, KEEPER
 from coding_harness.runtime.symbol_search_worker import symbol_command, uses_symbol_search
 from coding_harness.runtime.task_command import SUPERVISOR
 from coding_harness.runtime.text_search_worker import (
@@ -116,6 +117,7 @@ class DockerRunner:
         self.config, self.report, self.run_id = config, report, run_id
         self.client, self.artifacts = client, artifacts
         self.readonly = readonly
+
         self.identities: dict[str, ExecutionIdentity] = {}
         self.active: dict[str, asyncio.Task[DockerOutput]] = {}
         self.bindings: dict[str, tuple[str, str]] = {}
@@ -129,6 +131,12 @@ class DockerRunner:
         self.cancel_requested = False
         self.uncertain_launches = False
         self.cancelled_attempts: set[str] = set()
+
+    @property
+    def managed_processes(self) -> bool:
+        return not self.readonly and (
+            self.config.persistent_shell or self.config.background_processes
+        )
 
     def cancel_checkpoint(self) -> None:
         if self.cancel_requested:
@@ -171,6 +179,8 @@ class DockerRunner:
                 "-c",
                 "import signal; signal.signal(signal.SIGCHLD, signal.SIG_IGN); signal.pause()",
             ]
+            if self.managed_processes:
+                command = ["python", "-I", "-c", KEEPER]
             cwd = "."
         try:
             require_sandbox(self.config, self.report)
@@ -430,11 +440,22 @@ class DockerRunner:
             else 30
         )
         arguments = ["start", "--attach", "--interactive", identity.execution_id]
+        persistent = (
+            self.task_mode and command and self.config.persistent_shell and not workspace_control
+        )
+        background = (
+            self.task_mode
+            and self.config.background_processes
+            and request.action.tool_name == "background_process"
+        )
+        managed = persistent or background
         if self.task_mode:
             arguments = ["exec", "-i"]
             if workspace_control:
                 arguments.extend(["--env", "HARNESS_PROJECT_BIN="])
-            if command:
+            if managed:
+                arguments.extend([identity.execution_id, *CLIENT_COMMAND])
+            elif command:
                 params = DesktopCheckCommand.model_validate(request.action.arguments)
                 cwd = relative_path(params.cwd, directory=True)
                 arguments.extend(
@@ -454,7 +475,9 @@ class DockerRunner:
         task = asyncio.create_task(
             self.client.call(
                 arguments,
-                input_bytes=None if command else request.model_dump_json().encode("utf-8"),
+                input_bytes=None
+                if command and not managed
+                else request.model_dump_json().encode("utf-8"),
                 timeout_seconds=timeout + 15,
                 limit=MAX_FILE_BYTES + 1024 if reading else 1024 * 1024,
             )
@@ -509,7 +532,16 @@ class DockerRunner:
         if self.task_mode and error is None and not cancelled:
             if state.get("Status") != "running":
                 raise ExecutionUncertain("Task container stopped during execution")
-            if command:
+            if command and self.managed_processes:
+                audit = await self.client.call(
+                    ["exec", "-i", identity.execution_id, *CLIENT_COMMAND],
+                    input_bytes=b'{"action":{"tool_name":"audit"}}',
+                    timeout_seconds=5,
+                    limit=1024,
+                )
+                if audit.returncode and not await self._stop(identity):
+                    raise ExecutionUncertain("Unowned process cleanup was not confirmed")
+            if command and not self.managed_processes:
                 # Even if a command terminated its supervisor, no surviving process
                 # may write into the next turn. PID 1 is the trusted keeper.
                 probe = (

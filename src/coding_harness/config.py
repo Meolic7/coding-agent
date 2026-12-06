@@ -10,6 +10,8 @@ from coding_harness.mcp.contracts import MCPServerConfig, ServerName
 
 
 class SandboxConfig(Contract):
+    persistent_shell: bool = Field(default=False, exclude_if=lambda value: not value)
+    background_processes: bool = Field(default=False, exclude_if=lambda value: not value)
     backend: Literal["docker"] = "docker"
     image: str | None = None
     network: Literal["none"] = "none"

@@ -3,7 +3,7 @@ from collections.abc import Callable
 from coding_harness.contracts.types import Decision, PolicyContext, ProposedAction
 
 _READ = {"list_files", "read_file", "search"}
-_WRITE = {"edit_file", "run_command"}
+_WRITE = {"edit_file", "run_command", "background_process"}
 
 
 class WorkspacePolicy:

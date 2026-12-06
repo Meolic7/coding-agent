@@ -27,7 +27,11 @@ class DockerApprovalBinder:
                 raise ApprovalRejected("APPROVAL_ACTION_NOT_ACTIVE")
             normalized = self.external.normalize(action.tool_name, args)
         else:
-            normalized = normalize(action.tool_name, action.arguments)
+            normalized = normalize(
+                action.tool_name,
+                action.arguments,
+                background_processes=action.tool_name == "background_process",
+            )
         if run.status != RunStatus.RUNNING or normalized != action:
             raise ApprovalRejected("APPROVAL_ACTION_NOT_ACTIVE")
         fingerprint, scope_hash = await self.workspace.capture_fingerprint(operation_id)

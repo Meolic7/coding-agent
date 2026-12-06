@@ -36,6 +36,7 @@ class InMemoryRunner:
     ) -> None:
         self.files = dict(files)
         self.command_results = dict(command_results)
+        self.jobs: dict[str, tuple[int, bytes]] = {}
         self.executions: list[ExecutionRequest] = []
         self.read_snapshots: dict[tuple[str, str, str], bytes] = {}
 
@@ -193,6 +194,29 @@ class InMemoryRunner:
                     break
             data["matches"] = matches[: search.limit]
             truncated = len(matches) > search.limit
+        elif name == "background_process":
+            if args["action"] == "start":
+                argv = args["argv"]
+                if (
+                    not isinstance(argv, list)
+                    or (key := tuple(str(a) for a in argv)) not in self.command_results
+                ):
+                    raise self._error("UNSCRIPTED_COMMAND")
+                code, stdout, stderr = self.command_results[key]
+                job_id = new_id("job")
+                self.jobs[job_id] = (code, (stdout + stderr).encode())
+                data["job_id"] = job_id
+            else:
+                job_id = str(args["job_id"])
+                if job_id not in self.jobs:
+                    raise self._error("UNKNOWN_JOB")
+                code, pending = self.jobs[job_id]
+                size = args.get("max_bytes", 8192)
+                assert isinstance(size, int)
+                data.update(
+                    running=False, exit_code=code, output=pending[:size].decode(errors="replace")
+                )
+                self.jobs[job_id] = (code, pending[size:])
         elif name == "run_command":
             argv = args["argv"]
             if not isinstance(argv, list) or not all(isinstance(arg, str) for arg in argv):

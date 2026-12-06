@@ -197,6 +197,9 @@ class Gateway:
         investigations: "Investigations | None" = None,
         compact_results: CompactResults | None = None,
         external: ExternalTools | None = None,
+        background_processes: bool = False,
+        persistent_shell: bool = False,
+        command_timeout_limit: int = 60,
         pre_tool_hooks: Sequence[PreToolUseHook] = (),
         planning: bool = False,
         post_tool_hooks: Sequence[PostToolUseHook] = (),
@@ -208,6 +211,9 @@ class Gateway:
         self.store = store
         self.compact_results = compact_results
         self.planning = planning
+        self.background_processes = background_processes
+        self.persistent_shell = persistent_shell
+        self.command_timeout_limit = command_timeout_limit
         self.external = external
         self.pre_tool_hooks = tuple(pre_tool_hooks)
         self._warnings: dict[str, list[str]] = {}
@@ -234,6 +240,9 @@ class Gateway:
 
     def definitions(self) -> list[ToolDefinition]:
         tools = definitions(
+            persistent_shell=self.persistent_shell,
+            command_timeout_limit=self.command_timeout_limit,
+            background_processes=self.background_processes,
             desktop_checks=self.dependency_approval is not None,
             investigations=self.investigations is not None,
             planning=self.planning,
@@ -277,6 +286,7 @@ class Gateway:
         return normalize(
             call.tool_name,
             args,
+            background_processes=self.background_processes,
             investigations=self.investigations is not None,
             planning=self.planning,
         )

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from pydantic import JsonValue
 
-from coding_harness.config import OpenAIModelConfig
+from coding_harness.config import Config, OpenAIModelConfig
 from coding_harness.context.evidence import render_compaction
 from coding_harness.context.history import session_prefix
 from coding_harness.context.structured import render_summary_message
@@ -159,6 +159,7 @@ def turn_context(
     desktop_checks: bool = False,
     investigations: bool = False,
     planning: bool = False,
+    setup_config: Config | None = None,
 ) -> str:
     # A prefix is authoritative only when the reconstructed wire body matches its receipt.
     if config and record:
@@ -167,7 +168,16 @@ def turn_context(
             model_turn_id=tid,
             messages=history,
             tools=definitions(
-                desktop_checks=desktop_checks, investigations=investigations, planning=planning
+                desktop_checks=desktop_checks,
+                investigations=investigations,
+                planning=planning,
+                background_processes=bool(
+                    setup_config and setup_config.sandbox.background_processes
+                ),
+                persistent_shell=bool(setup_config and setup_config.sandbox.persistent_shell),
+                command_timeout_limit=setup_config.sandbox.command_timeout_seconds
+                if setup_config
+                else 60,
             ),
             output_limit=record.reservation.output_limit,
         )
@@ -247,6 +257,7 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
             setup
             and matches_tool_schema(
                 setup.tool_schema_hash,
+                config=setup.config,
                 desktop_checks=True,
                 investigations=investigations,
                 planning=planning,
@@ -574,6 +585,7 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
             desktop_checks,
             investigations,
             planning,
+            setup.config if setup else None,
         )
         detail = view_note + detail
         view_note = ""

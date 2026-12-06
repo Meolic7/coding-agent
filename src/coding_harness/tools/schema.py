@@ -209,7 +209,31 @@ class RunCommand(Contract):
         min_length=1, max_length=100
     )
     cwd: DirectoryPath = "."
-    timeout_seconds: int = Field(default=60, ge=1, le=60)
+    timeout_seconds: int = Field(default=60, ge=1, le=300)
+
+
+class BackgroundProcess(Contract):
+    action: Literal["start", "poll", "stop"]
+    argv: (
+        list[Annotated[str, Field(min_length=1, max_length=8192, pattern=r"^[^\x00]*$")]] | None
+    ) = Field(default=None, min_length=1, max_length=100)
+    cwd: DirectoryPath = "."
+    job_id: str | None = Field(default=None, pattern=r"^job_[a-f0-9]{32}$")
+    max_lifetime_seconds: int = Field(default=300, ge=1, le=300)
+    max_bytes: int = Field(default=8192, ge=1, le=32768)
+
+    @model_validator(mode="after")
+    def required_for_action(self) -> BackgroundProcess:
+        allowed = (
+            {"action", "argv", "cwd", "max_lifetime_seconds"}
+            if self.action == "start"
+            else {"action", "job_id", "max_bytes"}
+        )
+        if self.model_fields_set - allowed or (
+            not self.argv if self.action == "start" else not self.job_id
+        ):
+            raise ValueError("start requires argv; poll and stop require a job_id")
+        return self
 
 
 class DesktopCheckCommand(RunCommand):
@@ -255,18 +279,21 @@ def normalize(
     *,
     investigations: bool = False,
     planning: bool = False,
+    background_processes: bool = False,
 ) -> ProposedAction:
     schema = (
         Investigate if investigations and tool_name == "investigate" else SCHEMAS.get(tool_name)
     )
     if planning and tool_name == "update_plan":
         schema = UpdatePlan
+    if background_processes and tool_name == "background_process":
+        schema = BackgroundProcess
     if schema is None:
         raise LookupError("Unknown tool")
     if tool_name == "run_command" and "verification" in arguments:
         schema = DesktopCheckCommand
     params = schema.model_validate(arguments)
-    normalized = params.model_dump(mode="json")
+    normalized = params.model_dump(mode="json", exclude_defaults=tool_name == "background_process")
     if tool_name == "run_command" and normalized.get("verification") is None:
         normalized.pop("verification", None)
     if tool_name == "edit_file" and normalized.get("edits") is None:
@@ -299,6 +326,8 @@ def validation_feedback(tool_name: str, exc: ValidationError) -> str:
         if tool_name == "run_command" and exc.title == "DesktopCheckCommand"
         else UpdatePlan
         if tool_name == "update_plan"
+        else BackgroundProcess
+        if tool_name == "background_process"
         else SCHEMAS[tool_name]
     )
     properties = schema.model_json_schema()["properties"]
@@ -340,6 +369,9 @@ def definitions(
     include_write_hash: bool = True,
     symbol_search: bool = True,
     planning: bool = False,
+    background_processes: bool = False,
+    persistent_shell: bool = False,
+    command_timeout_limit: int = 60,
 ) -> list[ToolDefinition]:
     bound_version = (
         "version from the latest successful read_file or edit_file"
@@ -406,9 +438,20 @@ def definitions(
         descriptions["update_plan"] = (
             "Save the current task plan, including all steps and their status."
         )
+    if persistent_shell:
+        descriptions["run_command"] += (
+            " Bash -c snippets share working directory and shell variables."
+            " Explicit cwd changes the working directory."
+        )
+    if background_processes:
+        schemas["background_process"] = BackgroundProcess
+        descriptions["background_process"] = (
+            "Start a bounded project process, poll its incremental output, "
+            "or stop it using the returned job_id."
+        )
     if investigations:
         schemas["investigate"] = Investigate
-    return [
+    tools = [
         ToolDefinition(
             name=name,
             description=descriptions.get(name, f"Task workspace tool: {name}"),
@@ -416,6 +459,15 @@ def definitions(
         )
         for name, schema in schemas.items()
     ]
+    for tool in tools:
+        if tool.name == "run_command":
+            properties = tool.parameters.get("properties")
+            if isinstance(properties, dict) and isinstance(
+                timeout := properties.get("timeout_seconds"), dict
+            ):
+                timeout["maximum"] = command_timeout_limit
+                timeout["default"] = min(command_timeout_limit, 60)
+    return tools
 
 
 def mcp_system_note(tools: list[ToolDefinition]) -> str:
