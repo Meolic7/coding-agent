@@ -38,7 +38,7 @@ from coding_harness.contracts.types import (
 )
 from coding_harness.policy.approvals import ApprovalService
 from coding_harness.tools.compact import CompactResults
-from coding_harness.tools.hooks import PostToolUseHook
+from coding_harness.tools.hooks import PostToolUseHook, PreToolDecision, PreToolUseHook
 from coding_harness.tools.progress import ToolProgress
 from coding_harness.tools.schema import RequestedEdit, definitions, normalize, validation_feedback
 from coding_harness.tools.verification import (
@@ -194,6 +194,7 @@ class Gateway:
         dependency_approval: "DependencyApproval | None" = None,
         investigations: "Investigations | None" = None,
         compact_results: CompactResults | None = None,
+        pre_tool_hooks: Sequence[PreToolUseHook] = (),
         planning: bool = False,
         post_tool_hooks: Sequence[PostToolUseHook] = (),
     ) -> None:
@@ -204,6 +205,8 @@ class Gateway:
         self.store = store
         self.compact_results = compact_results
         self.planning = planning
+        self.pre_tool_hooks = tuple(pre_tool_hooks)
+        self._warnings: dict[str, list[str]] = {}
         self.post_tool_hooks = tuple(post_tool_hooks)
         self.progress = ToolProgress()
         self.guard = guard
@@ -216,6 +219,8 @@ class Gateway:
             raise ValueError("Approval state must use the gateway store")
 
     def _finish(self, call: ToolCall, attempt_id: str, result: ToolResult) -> None:
+        if warnings := self._warnings.pop(attempt_id, None):
+            result = result.model_copy(update={"data": {**result.data, "hook_warnings": warnings}})
         if self.compact_results is None:
             self.store.finish_attempt(attempt_id, result)
         else:
@@ -366,6 +371,8 @@ class Gateway:
             )
             self._finish(call, attempt_id, result)
             return result
+        if denial := await self._before_tool(attempt_id, action, call, context):
+            return denial
         if action.tool_name == "update_plan" and self.planning:
             try:
                 self.store.start_attempt(attempt_id)
@@ -427,6 +434,8 @@ class Gateway:
         return await self._execute_allowed(attempt_id, action, call, context)
 
     def can_execute_parallel(self, calls: Sequence[ToolCall], context: PolicyContext) -> bool:
+        if self.pre_tool_hooks:
+            return False
         if len(calls) < 2 or any(call.tool_name not in PARALLEL_READ_TOOLS for call in calls):
             return False
         for call in calls:
@@ -441,6 +450,8 @@ class Gateway:
     async def execute_parallel(
         self, calls: Sequence[ToolCall], context: PolicyContext
     ) -> list[ToolResult]:
+        if self.pre_tool_hooks:
+            return [await self.execute(call, context) for call in calls]
         if len(calls) <= 1:
             return [await self.execute(calls[0], context)] if calls else []
         self.store.event(
@@ -624,8 +635,9 @@ class Gateway:
                 continue
             for hook in self.post_tool_hooks:
                 try:
-                    updated = await hook.after_tool(slot.action, result, context)
-                except (OSError, ValueError, TimeoutError):
+                    async with asyncio.timeout(10):
+                        updated = await hook.after_tool(slot.action, result, context)
+                except Exception:
                     continue
                 if updated is not result:
                     payload: dict[str, object] = {
@@ -634,8 +646,10 @@ class Gateway:
                         "tool_call_id": slot.call.tool_call_id,
                         "tool_name": slot.action.tool_name,
                     }
-                    if isinstance(updated.data.get("syntax_check"), dict):
-                        payload["syntax_check"] = updated.data["syntax_check"]
+                    if isinstance(diagnostic := updated.data.get("syntax_check"), dict):
+                        payload["syntax_check"] = {
+                            k: diagnostic[k] for k in ("status", "line") if k in diagnostic
+                        }
                     self.store.event(context.run_id, "hook.post_tool", payload)
                     result = updated
             result = self.progress.observe(
@@ -739,7 +753,48 @@ class Gateway:
         self.store.authorize_tool_approval(
             context.run_id, attempt.attempt_id, binding, decision, self.approvals.clock()
         )
+        if denial := await self._before_tool(attempt.attempt_id, action, call, context):
+            return denial
         return await self._execute_allowed(attempt.attempt_id, action, call, context)
+
+    async def _before_tool(
+        self, attempt_id: str, action: ProposedAction, call: ToolCall, context: PolicyContext
+    ) -> ToolResult | None:
+        for hook in self.pre_tool_hooks:
+            try:
+                async with asyncio.timeout(5):
+                    decision = await hook.before_tool(
+                        action.model_copy(deep=True), context.model_copy(deep=True)
+                    )
+            except Exception:
+                decision = PreToolDecision(
+                    effect="deny", code="HOOK_FAILED", reason="Pre-tool check unavailable"
+                )
+            self.store.event(
+                context.run_id,
+                "hook.pre_tool",
+                {"attempt_id": attempt_id, "hook": hook.name[:64], "decision": decision.effect},
+            )
+            if decision.effect == "deny":
+                result = ToolResult(
+                    tool_call_id=call.tool_call_id,
+                    status="denied",
+                    error=ErrorInfo(
+                        code=decision.code,
+                        layer="policy",
+                        message=decision.reason or "Blocked by pre-tool hook",
+                    ),
+                )
+                self._finish(call, attempt_id, result)
+                return result
+            if decision.effect == "warn":
+                self._warnings.setdefault(attempt_id, []).append(decision.reason or decision.code)
+                self.store.event(
+                    context.run_id,
+                    "hook.warning",
+                    {"attempt_id": attempt_id, "code": decision.code},
+                )
+        return None
 
     async def _execute_allowed(
         self, attempt_id: str, action: ProposedAction, call: ToolCall, context: PolicyContext
@@ -881,8 +936,9 @@ class Gateway:
             )
         for hook in self.post_tool_hooks:
             try:
-                updated = await hook.after_tool(action, result, context)
-            except (OSError, ValueError, TimeoutError):
+                async with asyncio.timeout(10):
+                    updated = await hook.after_tool(action, result, context)
+            except Exception:
                 continue
             if updated is not result:
                 payload: dict[str, object] = {
@@ -891,8 +947,10 @@ class Gateway:
                     "tool_call_id": call.tool_call_id,
                     "tool_name": action.tool_name,
                 }
-                if isinstance(updated.data.get("syntax_check"), dict):
-                    payload["syntax_check"] = updated.data["syntax_check"]
+                if isinstance(diagnostic := updated.data.get("syntax_check"), dict):
+                    payload["syntax_check"] = {
+                        k: diagnostic[k] for k in ("status", "line") if k in diagnostic
+                    }
                 self.store.event(context.run_id, "hook.post_tool", payload)
                 result = updated
         result = self.progress.observe(context.run_id, call.model_turn_id, action, result)

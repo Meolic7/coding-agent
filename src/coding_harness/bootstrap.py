@@ -70,7 +70,11 @@ from coding_harness.state.trials import RegistryRejected, TrialRegistry
 from coding_harness.testing import InMemoryRunner
 from coding_harness.tools.compact import CompactResults
 from coding_harness.tools.executor import Gateway
-from coding_harness.tools.hooks import PythonSyntaxHook
+from coding_harness.tools.hooks import (
+    PythonSyntaxHook,
+    RuffDiagnosticHook,
+    UnresolvedSyntaxStopHook,
+)
 
 type DemoScenario = Literal["success", "denied", "budget", "model-error", "stream-interrupted"]
 
@@ -157,6 +161,9 @@ def build_demo(
         lock_factory=lambda run_id: run_lock(state_dir / "locks", run_id),
         sink=sink,
     )
+    if config.hooks and config.hooks.unresolved_syntax_stop:
+        application.loop.stop_hooks = (UnresolvedSyntaxStopHook(store),)
+        application.loop.max_stop_hook_retries = config.hooks.max_stop_hook_retries
     return application, runner
 
 
@@ -635,7 +642,9 @@ def _assemble_docker(
         compact_results=CompactResults(artifacts)
         if config.model and config.model.tool_result_format == "compact"
         else None,
-        post_tool_hooks=(PythonSyntaxHook(runner),),
+        post_tool_hooks=(PythonSyntaxHook(runner), RuffDiagnosticHook(runner))
+        if config.hooks and config.hooks.ruff_diagnostics
+        else (PythonSyntaxHook(runner),),
     )
     application = Application(
         model,
@@ -676,6 +685,9 @@ def _assemble_docker(
         canceller=workspace,
         model_budget=model_budget,
     )
+    if config.hooks and config.hooks.unresolved_syntax_stop:
+        application.loop.stop_hooks = (UnresolvedSyntaxStopHook(store),)
+        application.loop.max_stop_hook_retries = config.hooks.max_stop_hook_retries
     return application, run, workspace
 
 

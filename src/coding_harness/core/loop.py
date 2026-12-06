@@ -35,6 +35,7 @@ from coding_harness.contracts.types import (
 )
 from coding_harness.core.active_clock import ActiveClock, active_timeout
 from coding_harness.core.stream import InvalidToolJSON, collect_turn
+from coding_harness.tools.hooks import StopHook
 
 PARALLEL_READ_TOOLS = frozenset({"list_files", "read_file", "search"})
 
@@ -54,6 +55,8 @@ class AgentLoop:
         self.store, self.sink = store, sink
         self.finalizer = finalizer
         self.model_budget = model_budget
+        self.stop_hooks: tuple[StopHook, ...] = ()
+        self.max_stop_hook_retries = 2
 
     async def execute(
         self,
@@ -108,7 +111,9 @@ class AgentLoop:
             async with active_timeout(remaining) as clock:
                 if saved_final is not None:
                     self.store.check_model_budget(run_id)
-                    if not self.store.take_instructions(run_id, finishing=True):
+                    if not await self._retry_before_stop(
+                        run_id, saved_final
+                    ) and not self.store.take_instructions(run_id, finishing=True):
                         return await self._complete(run_id, saved_final, elapsed, failures)
                 while True:
                     run = self.store.read_run(run_id)
@@ -194,6 +199,8 @@ class AgentLoop:
                         if self.store.read_run(run_id).cancel_requested:
                             raise CancellationRequested()
                         if reason == StopReason.END:
+                            if await self._retry_before_stop(run_id, message.content):
+                                continue
                             if self.store.take_instructions(run_id, finishing=True):
                                 continue
                             return await self._complete(run_id, message.content, elapsed, failures)
@@ -358,6 +365,47 @@ class AgentLoop:
                 elapsed(),
                 failures,
             )
+
+    async def _retry_before_stop(self, run_id: str, output: str) -> bool:
+        if not self.stop_hooks:
+            return False
+        run = self.store.read_run(run_id)
+        retries = sum(
+            e.kind == "hook.stop" and e.payload.get("decision") == "retry"
+            for e in self.store.events(run_id)
+        )
+        room = retries < self.max_stop_hook_retries and run.model_turns < run.budget.max_model_turns
+        if run.budget.max_total_tokens is not None:
+            spent = sum(r.accounted_tokens for r in self.store.model_requests(run_id))
+            room = room and spent < run.budget.max_total_tokens
+        for hook in self.stop_hooks:
+            try:
+                async with asyncio.timeout(5):
+                    decision = await hook.before_stop(run_id, output)
+            except Exception:
+                self.store.event(
+                    run_id, "hook.stop", {"hook": hook.name, "decision": "unavailable"}
+                )
+                continue
+            retry = room and not decision.allow_stop
+            self.store.event(
+                run_id,
+                "hook.stop",
+                {
+                    "hook": hook.name,
+                    "decision": "retry" if retry else "allow" if decision.allow_stop else "limit",
+                },
+            )
+            if retry:
+                self.store.append_message(
+                    Message(
+                        run_id=run_id,
+                        role="user",
+                        content="Runtime verification: " + decision.feedback,
+                    )
+                )
+                return True
+        return False
 
     async def _complete(
         self, run_id: str, output: str, elapsed: Callable[[], float], failures: int

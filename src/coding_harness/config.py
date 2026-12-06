@@ -136,7 +136,15 @@ class MemoryConfig(Contract):
         return kind == "observed_test_command" or self.mode == "observed_test_and_build_commands"
 
 
+class HooksConfig(Contract):
+    ruff_diagnostics: bool = False
+    unresolved_syntax_stop: bool = False
+    max_stop_hook_retries: int = Field(default=2, ge=0, le=8)
+
+
 class Config(Contract):
+    hooks: HooksConfig | None = Field(default=None, exclude_if=lambda v: v is None)
+
     planning: bool = Field(default=False, exclude_if=lambda v: not v)
 
     @property

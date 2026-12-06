@@ -628,6 +628,24 @@ class DockerRunner:
             if not await self._stop(identity):
                 raise ExecutionUncertain("An execution has not stopped")
 
+    async def ruff_diagnostics(self, path: str, expected_hash: str) -> list[str]:
+        if not self.task_mode or self.task_container is None or self.cancel_requested:
+            return []
+        from coding_harness.runtime.ruff_diagnostics import RUFF_SCRIPT
+
+        reply = await self.client.call(
+            ["exec", "-i", self.task_container.execution_id, "python", "-I", "-c", RUFF_SCRIPT],
+            input_bytes=json.dumps([path, expected_hash]).encode(),
+            timeout_seconds=7,
+            limit=8192,
+        )
+        if reply.returncode or reply.truncated:
+            return []
+        issues = json.loads(reply.stdout)
+        if not isinstance(issues, list):
+            return []
+        return [item[:240] for item in issues[:12] if isinstance(item, str)]
+
     async def check_python_syntax(self, path: str, expected_hash: str) -> SyntaxDiagnostic | None:
         if not self.task_mode or self.task_container is None or self.cancel_requested:
             return None
