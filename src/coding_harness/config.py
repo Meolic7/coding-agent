@@ -159,6 +159,8 @@ class Config(Contract):
     def planning_enabled(self) -> bool:
         return self.planning or self.policy.profile == "plan_only"
 
+    code_intelligence: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
+
     parallel_investigation: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     run: Budget = Field(default_factory=Budget)
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)

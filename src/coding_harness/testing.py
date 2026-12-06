@@ -22,7 +22,8 @@ from coding_harness.tools.hooks import (
 )
 from coding_harness.tools.python_symbols import symbol_search
 from coding_harness.tools.replacements import ReplacementError, diff_preview, replace_text
-from coding_harness.tools.schema import EditFile, ListFiles, ReadFile, SymbolSearch
+from coding_harness.tools.repo_map import repo_outline
+from coding_harness.tools.schema import EditFile, ListFiles, ReadFile, RepoMap, SymbolSearch
 from coding_harness.tools.search_context import matches_search_glob, merge_search_context
 
 
@@ -69,7 +70,19 @@ class InMemoryRunner:
         name, args = request.action.tool_name, request.action.arguments
         data: dict[str, object] = {"simulated": True}
         truncated = False
-        if name == "read_file":
+        if name == "repo_map":
+            params = RepoMap.model_validate(args)
+            outline, truncated = repo_outline(
+                ((p, len(v.encode())) for p, v in self.files.items()),
+                lambda p: self.files[p].encode(),
+                params.path,
+                params.max_tokens,
+                lambda p: matches_search_glob(p, params.glob),
+            )
+            data["outline"] = outline
+        elif name == "diagnostics":
+            data.update(status="unavailable", detected=[], checked=[], issues=[])
+        elif name == "read_file":
             read = ReadFile.model_validate(args)
             if read.read_ref:
                 raw = self.read_snapshots.get((request.run_id, read.path, read.read_ref))

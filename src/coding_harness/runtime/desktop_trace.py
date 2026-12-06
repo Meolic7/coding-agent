@@ -174,6 +174,7 @@ def turn_context(
                 background_processes=bool(
                     setup_config and setup_config.sandbox.background_processes
                 ),
+                code_intelligence=bool(setup_config and setup_config.code_intelligence),
                 persistent_shell=bool(setup_config and setup_config.sandbox.persistent_shell),
                 command_timeout_limit=setup_config.sandbox.command_timeout_seconds
                 if setup_config

@@ -22,6 +22,7 @@ from coding_harness.runtime.docker_plan import SandboxUnavailable, create_plan, 
 from coding_harness.runtime.doctor import DockerReport
 from coding_harness.runtime.edit_worker import edit_command
 from coding_harness.runtime.file_read import READ_WORKER, ReadSnapshots, page_frame
+from coding_harness.runtime.repo_map_worker import static_command
 from coding_harness.runtime.shell_session import CLIENT_COMMAND, KEEPER
 from coding_harness.runtime.symbol_search_worker import symbol_command, uses_symbol_search
 from coding_harness.runtime.task_command import SUPERVISOR
@@ -35,7 +36,7 @@ from coding_harness.tools.schema import DesktopCheckCommand, relative_path
 from coding_harness.tools.search_context import merge_search_context
 
 _WORKER = ["python", "-I", "-m", "coding_harness.runtime.sandbox_worker"]
-_READ_ONLY_TOOLS = frozenset({"list_files", "read_file", "search"})
+_READ_ONLY_TOOLS = frozenset({"list_files", "read_file", "search", "repo_map"})
 _EDIT_SYNTAX_COMPILE = """
 import hashlib, json, os, re, sys
 from pathlib import Path
@@ -78,6 +79,8 @@ _EDIT_SYNTAX_COMMAND = [
 
 
 def _worker_command(request: ExecutionRequest) -> list[str]:
+    if request.action.tool_name in {"repo_map", "diagnostics"}:
+        return static_command()
     if request.action.tool_name == "edit_file":
         return edit_command()
     if request.action.tool_name == "read_file":

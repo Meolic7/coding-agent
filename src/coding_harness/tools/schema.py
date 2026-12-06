@@ -106,6 +106,19 @@ def search_glob(value: str) -> str:
     return value
 
 
+class RepoMap(Contract):
+    path: DirectoryPath = "."
+    max_tokens: int = Field(default=2048, ge=256, le=8192)
+    glob: Annotated[str, AfterValidator(search_glob)] | None = None
+
+
+class Diagnostics(Contract):
+    paths: list[FilePath] = Field(min_length=1, max_length=32)
+
+
+STATIC_TOOLS: dict[str, type[Contract]] = {"repo_map": RepoMap, "diagnostics": Diagnostics}
+
+
 class Search(Contract):
     query: str = Field(min_length=1, max_length=1024)
     path: DirectoryPath = "."
@@ -280,12 +293,15 @@ def normalize(
     investigations: bool = False,
     planning: bool = False,
     background_processes: bool = False,
+    code_intelligence: bool = False,
 ) -> ProposedAction:
     schema = (
         Investigate if investigations and tool_name == "investigate" else SCHEMAS.get(tool_name)
     )
     if planning and tool_name == "update_plan":
         schema = UpdatePlan
+    if code_intelligence and tool_name in STATIC_TOOLS:
+        schema = STATIC_TOOLS[tool_name]
     if background_processes and tool_name == "background_process":
         schema = BackgroundProcess
     if schema is None:
@@ -293,7 +309,9 @@ def normalize(
     if tool_name == "run_command" and "verification" in arguments:
         schema = DesktopCheckCommand
     params = schema.model_validate(arguments)
-    normalized = params.model_dump(mode="json", exclude_defaults=tool_name == "background_process")
+    normalized = params.model_dump(
+        mode="json", exclude_defaults=tool_name == "background_process" or tool_name in STATIC_TOOLS
+    )
     if tool_name == "run_command" and normalized.get("verification") is None:
         normalized.pop("verification", None)
     if tool_name == "edit_file" and normalized.get("edits") is None:
@@ -328,6 +346,8 @@ def validation_feedback(tool_name: str, exc: ValidationError) -> str:
         if tool_name == "update_plan"
         else BackgroundProcess
         if tool_name == "background_process"
+        else STATIC_TOOLS[tool_name]
+        if tool_name in STATIC_TOOLS
         else SCHEMAS[tool_name]
     )
     properties = schema.model_json_schema()["properties"]
@@ -371,6 +391,7 @@ def definitions(
     planning: bool = False,
     background_processes: bool = False,
     persistent_shell: bool = False,
+    code_intelligence: bool = False,
     command_timeout_limit: int = 60,
 ) -> list[ToolDefinition]:
     bound_version = (
@@ -437,6 +458,14 @@ def definitions(
         schemas["update_plan"] = UpdatePlan
         descriptions["update_plan"] = (
             "Save the current task plan, including all steps and their status."
+        )
+    if code_intelligence:
+        schemas.update(STATIC_TOOLS)
+        descriptions["repo_map"] = (
+            "List important files and declaration lines in a bounded static outline."
+        )
+        descriptions["diagnostics"] = (
+            "Check specified source files with installed sandbox analyzers."
         )
     if persistent_shell:
         descriptions["run_command"] += (

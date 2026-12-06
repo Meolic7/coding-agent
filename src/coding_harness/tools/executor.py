@@ -170,7 +170,7 @@ class FileReadRequired(ValueError):
     """The call omitted a version and the model has no matching read in its history."""
 
 
-PARALLEL_READ_TOOLS = frozenset({"list_files", "read_file", "search"})
+PARALLEL_READ_TOOLS = frozenset({"list_files", "read_file", "search", "repo_map"})
 
 
 @dataclass
@@ -199,6 +199,7 @@ class Gateway:
         external: ExternalTools | None = None,
         background_processes: bool = False,
         persistent_shell: bool = False,
+        code_intelligence: bool = False,
         command_timeout_limit: int = 60,
         pre_tool_hooks: Sequence[PreToolUseHook] = (),
         planning: bool = False,
@@ -211,6 +212,7 @@ class Gateway:
         self.store = store
         self.compact_results = compact_results
         self.planning = planning
+        self.code_intelligence = code_intelligence
         self.background_processes = background_processes
         self.persistent_shell = persistent_shell
         self.command_timeout_limit = command_timeout_limit
@@ -243,6 +245,7 @@ class Gateway:
             persistent_shell=self.persistent_shell,
             command_timeout_limit=self.command_timeout_limit,
             background_processes=self.background_processes,
+            code_intelligence=self.code_intelligence,
             desktop_checks=self.dependency_approval is not None,
             investigations=self.investigations is not None,
             planning=self.planning,
@@ -287,6 +290,7 @@ class Gateway:
             call.tool_name,
             args,
             background_processes=self.background_processes,
+            code_intelligence=self.code_intelligence,
             investigations=self.investigations is not None,
             planning=self.planning,
         )

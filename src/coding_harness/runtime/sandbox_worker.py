@@ -141,14 +141,36 @@ class WorkspaceTools:
         return sorted(found)
 
     def execute(self, request: ExecutionRequest) -> ToolResult:
-        action = normalize(request.action.tool_name, request.action.arguments)
+        action = normalize(
+            request.action.tool_name, request.action.arguments, code_intelligence=True
+        )
         if action.arguments_hash != request.action.arguments_hash:
             raise WorkerError("ACTION_HASH_MISMATCH")
         inventory = self.inventory()
         name, args = action.tool_name, action.arguments
         data: dict[str, object] = {"simulated": False}
         truncated = False
-        if name == "read_file":
+        if name == "repo_map":
+            from coding_harness.tools.repo_map import repo_outline
+            from coding_harness.tools.schema import RepoMap
+
+            params_map = RepoMap.model_validate(args)
+            data["outline"], truncated = repo_outline(
+                inventory,
+                lambda p: self.read_bytes(p)[0],
+                params_map.path,
+                params_map.max_tokens,
+                lambda p: matches_search_glob(p, params_map.glob),
+            )
+        elif name == "diagnostics":
+            from coding_harness.runtime.static_diagnostics import diagnose
+            from coding_harness.tools.schema import Diagnostics
+
+            targets = Diagnostics.model_validate(args).paths
+            if not set(targets) <= {p for p, _ in inventory}:
+                raise WorkerError("FILE_NOT_FOUND")
+            data.update(diagnose(self, targets))
+        elif name == "read_file":
             params = ReadFile.model_validate(args)
             if params.read_ref:
                 raise WorkerError("READ_REFERENCE_UNAVAILABLE")

@@ -37,7 +37,7 @@ from coding_harness.core.active_clock import ActiveClock, active_timeout
 from coding_harness.core.stream import InvalidToolJSON, collect_turn
 from coding_harness.tools.hooks import StopHook
 
-PARALLEL_READ_TOOLS = frozenset({"list_files", "read_file", "search"})
+PARALLEL_READ_TOOLS = frozenset({"list_files", "read_file", "search", "repo_map"})
 
 
 class AgentLoop:
