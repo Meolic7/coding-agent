@@ -45,6 +45,7 @@ class LiveTrialInput(Contract):
         if (
             profile.configuration_hash
             != content_hash(json.dumps(descriptor, sort_keys=True, ensure_ascii=True))
+            or profile.provider != model.provider
             or profile.context_window_tokens != model.context_window_tokens
             or profile.max_input_tokens != model.max_input_tokens
             or profile.max_output_tokens != model.max_output_tokens
@@ -62,7 +63,7 @@ class LiveTrialInput(Contract):
 
 class LiveBatch(Contract):
     schema_version: Literal["live-batch-v1"] = "live-batch-v1"
-    provider: Literal["openai_compatible"] = "openai_compatible"
+    provider: Literal["openai_compatible", "anthropic"] = "openai_compatible"
     plan_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
     registered_plan_hash: Digest
     inputs: list[LiveTrialInput] = Field(min_length=1, max_length=1000)
@@ -73,6 +74,12 @@ class LiveBatch(Contract):
         if len({item.trial_id for item in value}) != len(value):
             raise ValueError("LIVE_BATCH_DUPLICATE_TRIAL")
         return value
+
+    @model_validator(mode="after")
+    def coherent_provider(self) -> "LiveBatch":
+        if any(item.profile.provider != self.provider for item in self.inputs):
+            raise ValueError("LIVE_BATCH_PUBLIC_PROFILE_MISMATCH")
+        return self
 
     @property
     def manifest_hash(self) -> str:

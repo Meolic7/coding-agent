@@ -456,7 +456,14 @@ class LiveModelSetup:
 
 
 def _traced_model(planner: ModelBudgetPlanner, store: SQLiteStore) -> OpenAICompatibleModel:
-    model = OpenAICompatibleModel(planner.settings)
+    from coding_harness.models.anthropic import AnthropicMessagesModel
+
+    provider = (
+        AnthropicMessagesModel
+        if planner.settings.config.provider == "anthropic"
+        else OpenAICompatibleModel
+    )
+    model = provider(planner.settings)
     model.transport_observer = store.event
     return model
 
@@ -534,7 +541,7 @@ def build_live_run(
         run.run_id,
         "model.configured",
         {
-            "provider": "openai_compatible",
+            "provider": planner.profile.provider,
             "profile_hash": planner.profile.identity_hash,
             "price_revision": planner.profile.price.revision if planner.profile.price else None,
             "config_revision": config.revision,
@@ -548,7 +555,7 @@ def build_live_run(
         run,
         config,
         report.image_id,
-        "openai_compatible",
+        planner.profile.provider,
         model_profile=planner.profile,
     )
     return _assemble_docker(
@@ -839,6 +846,9 @@ def _build_context(
         config.context,
         gateway.definitions(),
         system_prompt(config.model),
+        save_observation=(lambda rid, p, b: LocalArtifacts(state_dir, rid).save_read(p, b))
+        if state_dir is not None
+        else None,
         dynamic_tools=gateway.definitions if config.mcp_servers else None,
         context_window_tokens=context_window_tokens,
         max_output_tokens=max_output_tokens,

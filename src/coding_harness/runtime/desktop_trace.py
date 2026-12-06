@@ -251,7 +251,9 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
             setup = None
         config = setup.config.model if setup else None
         investigations = bool(
-            setup and setup.config.parallel_investigation and setup.provider == "openai_compatible"
+            setup
+            and setup.config.parallel_investigation
+            and setup.provider in {"openai_compatible", "anthropic"}
         )
         planning = bool(setup and setup.config.planning_enabled)
         desktop_checks = bool(

@@ -3,7 +3,7 @@ import json
 import re
 from collections.abc import AsyncIterator
 
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 
 from coding_harness.contracts.errors import HarnessError
 from coding_harness.contracts.interfaces import ModelProvider, TextSink
@@ -74,6 +74,7 @@ async def collect_turn(
     reasoning_bytes = 0
     fragments: dict[int, list[str]] = {}
     names: dict[int, str] = {}
+    provider_blocks: list[dict[str, JsonValue]] = []
     reason: StopReason | None = None
     usage: Usage | None = None
     byte_count = 0
@@ -122,6 +123,7 @@ async def collect_turn(
                 fragments.setdefault(event.index, []).append(event.arguments_json)
             elif isinstance(event, TurnCompleted):
                 reason = event.stop_reason
+                provider_blocks = event.anthropic_blocks
             else:
                 raise fail("INVALID_MODEL_EVENT")
     except asyncio.CancelledError as exc:
@@ -221,6 +223,7 @@ async def collect_turn(
             model_turn_id=request.model_turn_id,
             role="assistant",
             content="".join(text),
+            anthropic_blocks=provider_blocks,
             reasoning_content="".join(reasoning) if reasoning else None,
             tool_calls=calls,
         ),

@@ -78,6 +78,7 @@ class ModelPrice(Contract):
     currency: Literal["USD"] = "USD"
     input_per_million: TokenRate
     output_per_million: TokenRate
+    cache_write_per_million: TokenRate | None = Field(default=None, exclude_if=lambda v: v is None)
     cached_input_per_million: TokenRate | None = None
     source: str = Field(min_length=1, max_length=2048)
     valid_from: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
@@ -109,6 +110,9 @@ class Usage(Contract):
     unconfirmed_estimate: int | None = Field(default=None, ge=0, exclude_if=lambda v: v is None)
     input_tokens: int | None = Field(default=None, ge=0, le=10**12)
     output_tokens: int | None = Field(default=None, ge=0, le=10**12)
+    cache_creation_input_tokens: int | None = Field(
+        default=None, ge=0, le=10**12, exclude_if=lambda v: v is None
+    )
     cached_input_tokens: int | None = Field(default=None, ge=0, le=10**12)
     request_count: int = Field(default=1, ge=0)
     source: Literal["provider", "estimated", "unknown"] = "unknown"
@@ -119,7 +123,7 @@ class Usage(Contract):
 
 
 class ModelBudgetProfile(Contract):
-    provider: Literal["openai_compatible"] = "openai_compatible"
+    provider: Literal["openai_compatible", "anthropic"] = "openai_compatible"
     model: str
     endpoint_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     configuration_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -255,6 +259,9 @@ class ToolResult(Contract):
 
 
 class Message(Contract):
+    anthropic_blocks: list[dict[str, JsonValue]] = Field(
+        default_factory=list, max_length=128, exclude_if=lambda v: not v
+    )
     message_id: str = Field(default_factory=lambda: new_id("msg"))
     run_id: str
     model_turn_id: str | None = None
@@ -457,6 +464,9 @@ class ToolCallDelta(Contract):
 
 
 class TurnCompleted(Contract):
+    anthropic_blocks: list[dict[str, JsonValue]] = Field(
+        default_factory=list, max_length=128, exclude_if=lambda v: not v
+    )
     kind: Literal["turn_completed"] = "turn_completed"
     stop_reason: StopReason
 

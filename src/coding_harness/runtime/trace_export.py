@@ -331,6 +331,7 @@ def _operation_spans(
         elif event.kind == "model.configured" and event.payload.get("provider") in (
             "scripted",
             "openai_compatible",
+            "anthropic",
         ):
             provider = str(event.payload["provider"])
         elif event.kind == "workspace.prepare_intent":

@@ -123,6 +123,14 @@ def system_prompt(config: OpenAIModelConfig | None) -> str:
 
 
 def request_body(request: ModelRequest, settings: ResolvedModel) -> bytes:
+    if settings.config.provider == "anthropic":
+        from coding_harness.models.anthropic import messages_body
+
+        return messages_body(request, settings)
+    return openai_body(request, settings)
+
+
+def openai_body(request: ModelRequest, settings: ResolvedModel) -> bytes:
     summary = request.purpose == "context_summary"
     if summary and (
         request.tools
@@ -469,6 +477,18 @@ class CompletionStream:
 
 
 class OpenAICompatibleModel:
+    event_types: frozenset[str] = frozenset({"", "message"})
+
+    def assembler(self) -> CompletionStream:
+        return CompletionStream(
+            self.settings.config.deepseek_thinking == "enabled",
+            max_output_tokens=self.settings.config.max_output_tokens,
+        )
+
+    def headers(self) -> dict[str, str]:
+        key = self.settings.api_key
+        return {"Authorization": "Bearer " + key.get_secret_value()} if key is not None else {}
+
     def __init__(
         self,
         settings: ResolvedModel,
@@ -510,13 +530,13 @@ class OpenAICompatibleModel:
                 "Accept-Encoding": "identity",
                 "Content-Type": "application/json",
             }
-            if self.settings.api_key is not None:
-                headers["Authorization"] = "Bearer " + self.settings.api_key.get_secret_value()
+            headers.update(self.headers())
             transport = self.transport_factory() if self.transport_factory is not None else None
             progress.mark("connect")
             async with asyncio.timeout(config.request_timeout_seconds):
                 async with httpx.AsyncClient(
                     transport=transport,
+                    trust_env=self.settings.config.provider != "anthropic",
                     follow_redirects=False,
                     timeout=httpx.Timeout(
                         config.connect_timeout_seconds, read=config.read_timeout_seconds
@@ -558,10 +578,7 @@ class OpenAICompatibleModel:
                             "content-encoding", "identity"
                         ).strip().lower() not in {"", "identity"}:
                             raise wire_error("PROVIDER_RESPONSE_ENCODING_UNSUPPORTED")
-                        assembler = CompletionStream(
-                            self.settings.config.deepseek_thinking == "enabled",
-                            max_output_tokens=self.settings.config.max_output_tokens,
-                        )
+                        assembler = self.assembler()
                         # Fragmented reasoning and tool arguments can each use a frame per token.
                         # Allow transport overhead while retaining the separate byte ceiling.
                         frame_limit = max(10000, 2 * self.settings.config.max_output_tokens + 128)
@@ -569,6 +586,7 @@ class OpenAICompatibleModel:
                             progress.chunks(response),
                             max_mib=self.settings.config.max_stream_mib,
                             max_frames=frame_limit,
+                            allowed_event_types=self.event_types,
                         ):
                             if data == "[DONE]":
                                 for event in assembler.complete():
@@ -590,7 +608,7 @@ class OpenAICompatibleModel:
                                         > self.settings.config.max_output_tokens
                                     ):
                                         raise wire_error("PROVIDER_CONFIGURED_LIMIT_EXCEEDED")
-                                if isinstance(event, ModelError):
+                                if isinstance(event, (ModelError, TurnCompleted)):
                                     return
                             progress.output_bytes = (
                                 assembler.visible_bytes + assembler.reasoning_bytes

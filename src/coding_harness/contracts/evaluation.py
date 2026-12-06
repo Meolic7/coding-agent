@@ -66,7 +66,7 @@ class CandidateSource(Contract):
     run_status: RunStatus
     stop_code: str | None = None
     model_config_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
-    provider: Literal["scripted", "openai_compatible", "unknown"] = "unknown"
+    provider: Literal["scripted", "anthropic", "openai_compatible", "unknown"] = "unknown"
     image_id: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
     budget_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     task_hash: str = Field(pattern=r"^[a-f0-9]{64}$")

@@ -104,7 +104,7 @@ class RunSetup(Contract):
     project_id: str
     task_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     config: Config
-    provider: Literal["scripted", "openai_compatible"]
+    provider: Literal["scripted", "anthropic", "openai_compatible"]
     model_config_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     script_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     model_profile: ModelBudgetProfile | None = None
@@ -120,7 +120,11 @@ class RunSetup(Contract):
             if self.script_hash is None or self.model_profile is not None:
                 raise ValueError("Scripted setup requires only its script identity")
         elif (
-            self.model_profile is None or self.script_hash is not None or self.config.model is None
+            self.model_profile is None
+            or self.script_hash is not None
+            or self.config.model is None
+            or self.provider != self.config.model.provider
+            or self.provider != self.model_profile.provider
         ):
             raise ValueError("Live setup requires only its public model profile")
         return self
@@ -132,7 +136,7 @@ def save_setup(
     run: Run,
     config: Config,
     image_id: str,
-    provider: Literal["scripted", "openai_compatible"],
+    provider: Literal["scripted", "anthropic", "openai_compatible"],
     *,
     script_hash: str | None = None,
     model_profile: ModelBudgetProfile | None = None,
@@ -153,8 +157,9 @@ def save_setup(
         tool_schema_hash=tool_schema_hash(
             planning=config.planning_enabled,
             config=config,
-            desktop_checks=desktop_enabled() and provider == "openai_compatible",
-            investigations=config.parallel_investigation and provider == "openai_compatible",
+            desktop_checks=desktop_enabled() and provider in {"openai_compatible", "anthropic"},
+            investigations=config.parallel_investigation
+            and provider in {"openai_compatible", "anthropic"},
         ),
         package_version=__version__,
     )
@@ -207,7 +212,7 @@ def load_setup(store: StateStore, state_dir: Path, run_id: str) -> RunSetup:
                     planning=setup.config.planning_enabled,
                     config=setup.config,
                     investigations=setup.config.parallel_investigation
-                    and setup.provider == "openai_compatible",
+                    and setup.provider in {"openai_compatible", "anthropic"},
                 )
                 for checks in (False, True)
             )

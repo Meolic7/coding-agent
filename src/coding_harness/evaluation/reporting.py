@@ -214,13 +214,13 @@ def _trial(
         len(records),
         sum(event.kind in {"model.started", "investigation.model_started"} for event in events),
     )
-    if isinstance(provider, str) and provider in {"scripted", "openai_compatible"}:
+    if isinstance(provider, str) and provider in {"scripted", "openai_compatible", "anthropic"}:
         report = report.model_copy(update={"provider": provider})
     report = report.model_copy(
         update={
             "unsettled_model_requests": sum(record.status != "SETTLED" for record in records),
             "model_requests_started": started,
-            "model_accounting_incomplete": provider == "openai_compatible"
+            "model_accounting_incomplete": provider in {"openai_compatible", "anthropic"}
             and len(records) != started,
             "model": records[0].reservation.profile.model if records else None,
             "request_prompt_hashes": [record.reservation.prompt_hash for record in records],
@@ -257,7 +257,7 @@ def _trial(
             update={"outcome": "EVIDENCE_ERROR", "reason": "PLANNED_AGENT_BINDING_MISMATCH"}
         )
     if len(configured) > 1 or (
-        provider == "openai_compatible"
+        provider in {"openai_compatible", "anthropic"}
         and configured[0].payload.get("profile_hash") != run.model_config_hash
     ):
         return report.model_copy(

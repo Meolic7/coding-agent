@@ -90,7 +90,7 @@ class TrialReport(Contract):
     agent_run_id: str | None = None
     grading_run_id: str | None = None
     agent_status: RunStatus | None = None
-    provider: Literal["scripted", "openai_compatible", "unknown"] = "unknown"
+    provider: Literal["scripted", "anthropic", "openai_compatible", "unknown"] = "unknown"
     model: str | None = None
     request_prompt_hashes: list[str] = Field(default_factory=list)
     model_config_hash: str | None = None

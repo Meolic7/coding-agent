@@ -29,7 +29,7 @@ from coding_harness.state.trials import TrialRegistry
 
 
 class LiveBatchResult(BatchOutcome):
-    provider: Literal["openai_compatible"] = "openai_compatible"
+    provider: Literal["openai_compatible", "anthropic"] = "openai_compatible"
     model_requests_started: int = Field(ge=0)
     new_agent_model_requests_started: int = Field(ge=0)
     request_count_source: Literal["PERSISTED_DISPATCH_INTENTS"] = "PERSISTED_DISPATCH_INTENTS"
@@ -54,6 +54,7 @@ class LiveBatchRunner(BatchRunner[LiveBatch, LiveBatchResult]):
         allocated = set(self.agent_ids)
         return LiveBatchResult(
             **outcome.model_dump(),
+            provider=self.prepared.definition.provider,
             model_requests_started=outcome.report.usage.model_requests_started,
             new_agent_model_requests_started=sum(
                 trial.model_requests_started
@@ -80,7 +81,7 @@ class LiveBatchRunner(BatchRunner[LiveBatch, LiveBatchResult]):
         except SetupRejected:
             return "LIVE_BATCH_EXISTING_SETUP_UNAVAILABLE"
         if (
-            setup.provider != "openai_compatible"
+            setup.provider != item.profile.provider
             or setup.config != item.config
             or setup.model_profile != item.profile
         ):

@@ -18,7 +18,11 @@ def wire_error(code: str) -> HarnessError:
 
 
 async def sse_data(
-    chunks: AsyncIterator[bytes], *, max_mib: int = 2, max_frames: int = 10000
+    chunks: AsyncIterator[bytes],
+    *,
+    max_mib: int = 2,
+    max_frames: int = 10000,
+    allowed_event_types: frozenset[str] = frozenset({"", "message"}),
 ) -> AsyncIterator[str]:
     pending = bytearray()
     data: list[str] = []
@@ -60,7 +64,7 @@ async def sse_data(
                 first_line = False
             if line == "":
                 if data:
-                    if event_type not in {"", "message"}:
+                    if event_type not in allowed_event_types:
                         raise wire_error("PROVIDER_EVENT_UNSUPPORTED")
                     frames += 1
                     if frames > max_frames:

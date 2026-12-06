@@ -42,6 +42,7 @@ def maximum_cost(profile: ModelBudgetProfile, inputs: int, outputs: int) -> str 
         context.prec = 60
         rate = max(
             Decimal(price.input_per_million),
+            Decimal(price.cache_write_per_million or price.input_per_million),
             Decimal(price.cached_input_per_million or price.input_per_million),
         )
         return money((inputs * rate + outputs * Decimal(price.output_per_million)) / 1000000)
@@ -54,12 +55,14 @@ def priced_usage(profile: ModelBudgetProfile, usage: Usage) -> Usage:
         cached = usage.cached_input_tokens
         if price.cached_input_per_million is None:
             cached = 0  # This explicit rate profile applies the input rate to all input tokens.
-        if cached is not None and 0 <= cached <= usage.input_tokens:
+        writes = usage.cache_creation_input_tokens or 0
+        if cached is not None and 0 <= cached <= usage.input_tokens - writes:
             with localcontext() as context:
                 context.prec = 60
                 cost = money(
                     (
-                        (usage.input_tokens - cached) * Decimal(price.input_per_million)
+                        (usage.input_tokens - cached - writes) * Decimal(price.input_per_million)
+                        + writes * Decimal(price.cache_write_per_million or price.input_per_million)
                         + cached
                         * Decimal(price.cached_input_per_million or price.input_per_million)
                         + usage.output_tokens * Decimal(price.output_per_million)

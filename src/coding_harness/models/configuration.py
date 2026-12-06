@@ -45,7 +45,10 @@ class ResolvedModel:
 
     @property
     def endpoint(self) -> str:
-        return self.base_url.rstrip("/") + "/chat/completions"
+        base = self.base_url.rstrip("/")
+        if self.config.provider == "anthropic":
+            return base + ("/messages" if base.endswith("/v1") else "/v1/messages")
+        return base + "/chat/completions"
 
     @property
     def descriptor(self) -> dict[str, object]:

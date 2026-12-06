@@ -22,7 +22,8 @@ class SandboxConfig(Contract):
 
 
 class OpenAIModelConfig(Contract):
-    provider: Literal["openai_compatible"]
+    provider: Literal["openai_compatible", "anthropic"]
+    prompt_caching: bool = Field(default=True, exclude_if=lambda enabled: enabled)
     base_url_env: str = Field(default="HARNESS_MODEL_BASE_URL", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
     api_key_env: str | None = Field(
         default="HARNESS_MODEL_API_KEY", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$"
@@ -65,6 +66,12 @@ class OpenAIModelConfig(Contract):
 
     @model_validator(mode="after")
     def explicit_limits(self) -> "OpenAIModelConfig":
+        if self.provider == "anthropic" and (
+            self.deepseek_thinking is not None
+            or self.api_key_env is None
+            or self.output_token_field != "max_tokens"
+        ):
+            raise ValueError("Anthropic requires an API key reference and max_tokens")
         if self.reasoning_effort is not None and self.deepseek_thinking != "enabled":
             raise ValueError("Reasoning effort requires DeepSeek thinking mode")
         if (
@@ -83,6 +90,7 @@ class OpenAIModelConfig(Contract):
 
 
 class ContextConfig(Contract):
+    observation_masking: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     estimate_mode: Literal["json_bytes", "provider_usage"] = Field(
         default="json_bytes", exclude_if=lambda mode: mode == "json_bytes"
     )

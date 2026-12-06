@@ -33,6 +33,7 @@ class BoundedHistoryContext:
         tools: list[ToolDefinition],
         trusted_prompt: str,
         *,
+        save_observation: Callable[[str, str, bytes], str] | None = None,
         dynamic_tools: Callable[[], list[ToolDefinition]] | None = None,
         context_window_tokens: int | None = None,
         max_output_tokens: int = 0,
@@ -58,6 +59,7 @@ class BoundedHistoryContext:
                 )
             )
         self.trusted_prompt = trusted_prompt
+        self.save_observation = save_observation
         self.dynamic_tools = dynamic_tools
         self.bound_tools = tools
         self._set_envelope(tools)
@@ -162,11 +164,7 @@ class BoundedHistoryContext:
 
         # Reuse a previously compacted evidence prefix while appending new turns keeps the KV cache
         # prefix stable instead of re-summarizing and invalidating the cache on every turn.
-        if (
-            self.config.strategy == "evidence_summary"
-            and self.augmenter is None
-            and run_id in self._pinned
-        ):
+        if compression and self.augmenter is None and run_id in self._pinned:
             pinned_source_ids, pinned_view = self._pinned[run_id]
             prefix_len = len(pinned_source_ids)
             if (
@@ -258,8 +256,8 @@ class BoundedHistoryContext:
                 )
                 recent_limit -= reserved
                 if (
-                    self.config.strategy == "evidence_summary"
-                    and self.config.estimate_mode == "provider_usage"
+                    self.config.strategy == "structured_summary"
+                    or self.config.estimate_mode == "provider_usage"
                 ):
                     # Target ~65% of the input limit on compaction so the pinned prefix has room
                     # to append many turns before another cache-breaking compaction is needed.
@@ -332,6 +330,18 @@ class BoundedHistoryContext:
                 {"record_hash": record.record_hash, "record": record.model_dump(mode="json")},
             )
             estimated = self.estimate(selected)
+        if summarize:
+            if self.config.observation_masking and self.save_observation is not None:
+                from coding_harness.context.masking import mask_observations
+
+                selected, bindings = mask_observations(
+                    run_id, selected, groups, self.config.keep_recent_rounds, self.save_observation
+                )
+                if bindings:
+                    self.store.event(
+                        run_id, "context.observations_masked", {"messages": dict(bindings)}
+                    )
+                    estimated = self.estimate(selected)
             if self.augmenter is None:
                 self._pinned[run_id] = ([m.message_id for m in original], list(selected))
         if self.augmenter is not None:

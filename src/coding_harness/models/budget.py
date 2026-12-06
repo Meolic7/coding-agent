@@ -67,6 +67,7 @@ class ModelBudgetPlanner:
             raise invalid("MODEL_PRICE_MISMATCH")
         self.settings = settings
         self.profile = ModelBudgetProfile(
+            provider=settings.config.provider,
             model=settings.model,
             endpoint_hash=content_hash(settings.base_url),
             configuration_hash=settings.identity_hash,
@@ -98,7 +99,12 @@ class ModelBudgetPlanner:
         if estimate is None:
             body = json.loads(request_body(request, self.settings))
             estimate = 64 + text_tokens(
-                json.dumps([body["messages"], body.get("tools", [])], ensure_ascii=False)
+                json.dumps(
+                    [body.get("system", ""), body["messages"], body.get("tools", [])]
+                    if "system" in body
+                    else [body["messages"], body.get("tools", [])],
+                    ensure_ascii=False,
+                )
             )
         limit = store.read_run(request.run_id).budget.max_total_tokens
         if limit is None:
@@ -201,7 +207,7 @@ class ModelBudgetPlanner:
 
     def _input_bound(self, request: ModelRequest, store: StateStore | None = None) -> int:
         raw_body = request_body(request, self.settings)
-        if store is not None:
+        if store is not None and self.settings.config.provider == "openai_compatible":
             anchored = self._anchored_bound(request, store, raw_body)
             if anchored is not None:
                 return anchored
@@ -221,7 +227,12 @@ class ModelBudgetPlanner:
         # Their provider receipts release the excess after each turn.
         body = json.loads(request_body(request, self.settings))
         estimate = 64 + text_tokens(
-            json.dumps([body["messages"], body.get("tools", [])], ensure_ascii=False)
+            json.dumps(
+                [body.get("system", ""), body["messages"], body.get("tools", [])]
+                if "system" in body
+                else [body["messages"], body.get("tools", [])],
+                ensure_ascii=False,
+            )
         )
         bound = self._input_bound(request)
         if estimate > self.profile.input_reservation:

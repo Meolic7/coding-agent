@@ -47,9 +47,13 @@ def source_evidence(store: StateStore, run_id: str, review: ExportIdentity) -> C
     if len(configured) > 1:
         raise CandidateRejected("SOURCE_MODEL_CONFIG_AMBIGUOUS")
     provider = configured[0].payload.get("provider") if configured else "unknown"
-    if not isinstance(provider, str) or provider not in {"scripted", "openai_compatible"}:
+    if not isinstance(provider, str) or provider not in {
+        "scripted",
+        "openai_compatible",
+        "anthropic",
+    }:
         provider = "unknown"
-    if provider == "openai_compatible" and (
+    if provider in {"openai_compatible", "anthropic"} and (
         configured[0].payload.get("profile_hash") != run.model_config_hash
     ):
         raise CandidateRejected("SOURCE_MODEL_CONFIG_MISMATCH")
