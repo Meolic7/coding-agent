@@ -17,17 +17,57 @@ from coding_harness.contracts.types import (
     ToolResult,
     action_hash,
 )
-from coding_harness.runtime.docker_client import DockerOutput, DockerTransport
+from coding_harness.runtime.docker_client import DockerOutput, DockerRPCError, DockerTransport
 from coding_harness.runtime.docker_plan import SandboxUnavailable, create_plan, require_sandbox
 from coding_harness.runtime.doctor import DockerReport
 from coding_harness.runtime.file_read import READ_WORKER, ReadSnapshots, page_frame
 from coding_harness.runtime.symbol_search_worker import symbol_command, uses_symbol_search
 from coding_harness.runtime.task_command import SUPERVISOR
 from coding_harness.tools.file_pages import MAX_FILE_BYTES
+from coding_harness.tools.hooks import SyntaxDiagnostic
 from coding_harness.tools.schema import DesktopCheckCommand, relative_path
 from coding_harness.tools.search_context import merge_search_context
 
 _WORKER = ["python", "-I", "-m", "coding_harness.runtime.sandbox_worker"]
+_EDIT_SYNTAX_COMPILE = """
+import hashlib, json, os, re, sys
+from pathlib import Path
+
+path, expected = json.load(sys.stdin)
+p = Path(path)
+if p.is_symlink() or not p.is_file():
+    print(json.dumps({"ok": True}))
+    raise SystemExit(0)
+source = p.read_bytes()
+if len(source) > 2 * 1024 * 1024 or hashlib.sha256(source).hexdigest() != expected:
+    print(json.dumps({"ok": True}))
+    raise SystemExit(0)
+shebang = re.compile(
+    rb"^#![ \\t]*(?:\\S*/)?(?:env[ \\t]+(?:-S[ \\t]+)?)?(?:python|pypy)(?:[0-9.]+)?(?:\\s|$)"
+)
+if p.suffix.lower() not in {".py", ".pyw", ".pyi"} and not shebang.match(source[:256]):
+    print(json.dumps({"ok": True}))
+    raise SystemExit(0)
+try:
+    compile(source, path, "exec", dont_inherit=True)
+except (SyntaxError, ValueError) as exc:
+    msg = (type(exc).__name__ + ": " + str(getattr(exc, "msg", exc)))[:240]
+    print(json.dumps({
+        "ok": False,
+        "version": sys.version.split()[0],
+        "line": getattr(exc, "lineno", None),
+        "message": msg,
+    }))
+else:
+    print(json.dumps({"ok": True}))
+"""
+_EDIT_SYNTAX_COMMAND = [
+    "sh",
+    "-c",
+    'exec "${HARNESS_PROJECT_BIN:+$HARNESS_PROJECT_BIN/}python" -I -S -B -W ignore -c "$1"',
+    "edit-syntax-check",
+    _EDIT_SYNTAX_COMPILE,
+]
 
 
 def _worker_command(request: ExecutionRequest) -> list[str]:
@@ -558,3 +598,34 @@ class DockerRunner:
         for identity in list(self.identities.values()):
             if not await self._stop(identity):
                 raise ExecutionUncertain("An execution has not stopped")
+
+    async def check_python_syntax(self, path: str, expected_hash: str) -> SyntaxDiagnostic | None:
+        if not self.task_mode or self.task_container is None or self.cancel_requested:
+            return None
+        try:
+            output = await self.client.call(
+                ["exec", "-i", self.task_container.execution_id, *_EDIT_SYNTAX_COMMAND],
+                input_bytes=json.dumps([path, expected_hash]).encode("utf-8"),
+                timeout_seconds=10,
+                limit=16384,
+            )
+        except (DockerRPCError, TimeoutError, OSError):
+            return None
+        if output.returncode or output.truncated:
+            return None
+        try:
+            payload = json.loads(output.stdout)
+        except ValueError:
+            return None
+        if not isinstance(payload, dict) or payload.get("ok") is not False:
+            return None
+        line = payload.get("line")
+        message = payload.get("message")
+        version = payload.get("version")
+        if (
+            not isinstance(message, str)
+            or not isinstance(version, str)
+            or (line is not None and type(line) is not int)
+        ):
+            return None
+        return SyntaxDiagnostic(line=line, message=message, python_version=version)

@@ -13,6 +13,12 @@ from coding_harness.contracts.types import (
     new_id,
 )
 from coding_harness.tools.file_pages import file_page
+from coding_harness.tools.hooks import (
+    SyntaxDiagnostic,
+    compile_python_bytes,
+    is_python_path,
+    is_python_shebang,
+)
 from coding_harness.tools.python_symbols import symbol_search
 from coding_harness.tools.replacements import ReplacementError, replace_text
 from coding_harness.tools.schema import EditFile, ListFiles, ReadFile, SymbolSearch
@@ -46,6 +52,15 @@ class InMemoryRunner:
 
     async def result_committed(self, identity: ExecutionIdentity) -> None:
         pass
+
+    async def check_python_syntax(self, path: str, expected_hash: str) -> SyntaxDiagnostic | None:
+        content = self.files.get(path)
+        if content is None or content_hash(content) != expected_hash:
+            return None
+        raw = content.encode("utf-8")
+        if not is_python_path(path) and not is_python_shebang(raw):
+            return None
+        return compile_python_bytes(path, raw)
 
     async def execute(self, request: ExecutionRequest) -> ToolResult:
         self.executions.append(request.model_copy(deep=True))

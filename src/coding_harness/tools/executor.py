@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from pydantic import JsonValue, ValidationError
@@ -35,6 +36,7 @@ from coding_harness.contracts.types import (
 )
 from coding_harness.policy.approvals import ApprovalService
 from coding_harness.tools.compact import CompactResults
+from coding_harness.tools.hooks import PostToolUseHook
 from coding_harness.tools.progress import ToolProgress
 from coding_harness.tools.schema import RequestedEdit, definitions, normalize, validation_feedback
 from coding_harness.tools.verification import (
@@ -152,6 +154,7 @@ class Gateway:
         dependency_approval: "DependencyApproval | None" = None,
         investigations: "Investigations | None" = None,
         compact_results: CompactResults | None = None,
+        post_tool_hooks: Sequence[PostToolUseHook] = (),
     ) -> None:
         if runner.workspace_guard_required and guard is None:
             raise ValueError("Docker execution requires a workspace guard")
@@ -159,6 +162,7 @@ class Gateway:
         self.policy = policy
         self.store = store
         self.compact_results = compact_results
+        self.post_tool_hooks = tuple(post_tool_hooks)
         self.progress = ToolProgress()
         self.guard = guard
         self.approval_binder = approval_binder
@@ -560,6 +564,22 @@ class Gateway:
                     }
                 }
             )
+        for hook in self.post_tool_hooks:
+            try:
+                updated = await hook.after_tool(action, result, context)
+            except (OSError, ValueError, TimeoutError):
+                continue
+            if updated is not result:
+                payload: dict[str, object] = {
+                    "hook": hook.name,
+                    "attempt_id": attempt_id,
+                    "tool_call_id": call.tool_call_id,
+                    "tool_name": action.tool_name,
+                }
+                if isinstance(updated.data.get("syntax_check"), dict):
+                    payload["syntax_check"] = updated.data["syntax_check"]
+                self.store.event(context.run_id, "hook.post_tool", payload)
+                result = updated
         result = self.progress.observe(context.run_id, call.model_turn_id, action, result)
         result = _budget_feedback(self.store, context.run_id, result)
         if dependencies is not None:

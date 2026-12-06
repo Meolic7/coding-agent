@@ -70,6 +70,7 @@ from coding_harness.state.trials import RegistryRejected, TrialRegistry
 from coding_harness.testing import InMemoryRunner
 from coding_harness.tools.compact import CompactResults
 from coding_harness.tools.executor import Gateway
+from coding_harness.tools.hooks import PythonSyntaxHook
 
 type DemoScenario = Literal["success", "denied", "budget", "model-error", "stream-interrupted"]
 
@@ -141,7 +142,7 @@ def build_demo(
             ("pytest", "-q"): (0, "SIMULATED preset: 1 passed\n", ""),
         },
     )
-    gateway = Gateway(runner, WorkspacePolicy(), store)
+    gateway = Gateway(runner, WorkspacePolicy(), store, post_tool_hooks=(PythonSyntaxHook(runner),))
     application = Application(
         model=model,
         context=_build_context(config, store, gateway, state_dir=state_dir),
@@ -624,6 +625,7 @@ def _assemble_docker(
         compact_results=CompactResults(artifacts)
         if config.model and config.model.tool_result_format == "compact"
         else None,
+        post_tool_hooks=(PythonSyntaxHook(runner),),
     )
     application = Application(
         model,
