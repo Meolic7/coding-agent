@@ -293,3 +293,29 @@ async def test_verification_limit_resets_when_command_failure_output_changes(sys
     results = [m.tool_result for m in model.requests[-1].messages if m.tool_result]
     assert results[-1].status == "succeeded"
     assert not any("verification_stop" in r.data for r in results)
+
+
+async def test_mid_budget_convergence_nudge_fires_once_without_prior_edits(system):
+    runner = InMemoryRunner({f"f{i}.py": f"v = {i}\n" for i in range(8)}, {})
+    turns = [
+        [
+            ToolCallDelta(
+                index=0, tool_name="read_file", arguments_json=json.dumps({"path": f"f{i}.py"})
+            ),
+            TurnCompleted(stop_reason=StopReason.TOOLS),
+        ]
+        for i in range(8)
+    ]
+    turns.append([TextDelta(text="Done"), TurnCompleted(stop_reason=StopReason.END)])
+    app, _, model, run = system(turns, runner=runner, budget=Budget(max_model_turns=12))
+    summary = await app.execute(run.run_id)
+    assert summary.run.status == "COMPLETED"
+    results = [m.tool_result for m in model.requests[-1].messages if m.tool_result]
+    nudged = [
+        index
+        for index, r in enumerate(results)
+        if isinstance(r.data.get("run_budget"), dict)
+        and "convergence_guidance" in r.data["run_budget"]
+    ]
+    # Fires exactly once at turn 6 (half of 12 turns) without spamming subsequent turns.
+    assert nudged == [5]

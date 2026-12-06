@@ -84,13 +84,38 @@ def _budget_feedback(store: StateStore, run_id: str, result: ToolResult) -> Tool
         "tool_calls_remaining": calls,
     }
     near_limit = turns <= 3 or calls <= 3
+    past_half_budget = run.model_turns >= 6 and run.model_turns * 2 >= run.budget.max_model_turns
     if run.budget.max_total_tokens is not None:
         records = store.model_requests(run_id)
         if records:
-            balance = run.budget.max_total_tokens - sum(r.accounted_tokens for r in records)
+            used_tokens = sum(r.accounted_tokens for r in records)
+            balance = run.budget.max_total_tokens - used_tokens
             available["tokens_remaining"] = max(0, balance)
             near_limit |= balance <= 3 * records[-1].accounted_tokens
-    if not near_limit and "progress_hint" not in result.data:
+            past_half_budget |= (
+                run.model_turns >= 6 and used_tokens * 2 >= run.budget.max_total_tokens
+            )
+    convergence_nudge = False
+    if past_half_budget and not near_limit:
+        attempts = store.attempts(run_id)
+        edited = any(
+            a.action.tool_name == "edit_file" and a.status == "SUCCEEDED" for a in attempts
+        )
+        already_nudged = any(
+            a.result is not None
+            and isinstance(prior_budget := a.result.data.get("run_budget"), dict)
+            and "convergence_guidance" in prior_budget
+            for a in attempts
+        )
+        if not edited and not already_nudged:
+            convergence_nudge = True
+            available["convergence_guidance"] = (
+                "Half of the run budget has been used without modifying any workspace files. "
+                "If the task requires code changes, settle on your strongest hypothesis, make the "
+                "targeted edit now, and verify it before the remaining budget runs out. "
+                "If the task is read-only, answer concisely now."
+            )
+    if not near_limit and not convergence_nudge and "progress_hint" not in result.data:
         return result
     if near_limit:
         available["guidance"] = (
