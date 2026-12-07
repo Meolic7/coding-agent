@@ -1,8 +1,66 @@
 # Coding Agent Harness
 
-面向个人开发者的 Python Coding Agent CLI。显式配置的模型或 JSON ScriptedModel 通过顺序工具网关
-在 Docker 任务卷中执行，生成冻结变更报告。CLI 提供持久化预算、恢复与审批、独立评分、项目记忆，
-以及 Linux 和 Windows 的受控回写与回滚。 [模型配置](docs/MODELS.md) [回写与回滚](docs/APPLY.md)
+面向工程可控性与可复现评测的 Python Coding Agent Harness（CLI + Windows 桌面端）。核心控制面与 Docker 沙箱严格解耦：目标项目代码**绝不在宿主机执行**，所有读写、搜索、诊断、命令、持久 Shell、后台任务及可写 Subagent 均在无外网 Docker 任务卷中运行，通过 SQLite 事务状态机、一次性指纹审批、崩溃协调与冻结补丁回写/回滚保障生产级安全边界。
+
+> 快速导航：[架构概览](#系统架构与核心能力) · [实测数据](#实测与验收基线) · [Windows 快速开始](#windows-快速开始) · [轨迹归因分析](#轨迹遥测与失败归因分析) · [模型与协议](docs/MODELS.md) · [Anthropic](docs/ANTHROPIC.md) · [MCP](docs/MCP.md) · [Subagents](docs/SUBAGENTS.md) · [静态工具](docs/STATIC_TOOLS.md) · [持久进程](docs/TASK_PROCESSES.md) · [回写与回滚](docs/APPLY.md)
+
+## 系统架构与核心能力
+
+```mermaid
+flowchart LR
+    UI["CLI / Windows Desktop"] --> Boot["bootstrap & Config"]
+    Boot --> App["Application (Lock + Cancel + Recovery)"]
+    App --> Loop["AgentLoop"]
+    Loop --> Model["ModelProvider\nOpenAI-Compatible / Anthropic / Scripted"]
+    Loop --> Ctx["ContextManager\nPinned-Prefix Compaction + Masking + Memory"]
+    Loop --> GW["Tool Gateway\nParallel Read Batch + 3-Phase Hooks + Plan + MCP"]
+    GW --> Pol["PolicyEngine\nworkspace / ask_writes / plan_only"]
+    Pol --> Run["DockerRunner (network=none)\nTask Container / Persistent Shell / Subagent Clones"]
+    App --> DB["SQLite Schema 7 (Single Source of Truth)\nBudget Ledger / Approvals / Audit / OTLP Trace"]
+    Run --> Exp["Frozen ChangeSet Export\nReview -> Approve -> Apply -> Rollback"]
+```
+
+### 核心工程能力矩阵
+
+| 能力域 | 实现设计 | 关键保障 / 参考文档 |
+| --- | --- | --- |
+| **并发工具调度与可观测性** | 同轮连续只读工具（`list_files` / `read_file` / `search` / `repo_map` / `diagnostics`）按 `max_parallel_reads` 真并发执行，遇写工具自动插入屏障并严格按模型调用顺序提交 SQLite；导出本地脱敏 OTLP/JSON 并发批次 Span | [ARCHITECTURE](docs/ARCHITECTURE.md#本地追踪导出) |
+| **受控编辑容错与即时反馈** | `edit_file` 支持三层严格唯一匹配（逐字节精确 → 行尾空白归一化 → 公共缩进平移），拒绝模糊猜测；成功即返回 ≤2 KiB 紧凑 `diff_preview`，并自动触发编辑后语法检查 | `tools/replacements.py`、`tools/hooks.py` |
+| **显式 Plan Mode 与进度锚定** | 支持 `policy.profile = "plan_only"`（`harness run --plan`）只读调研规划；控制面 `update_plan` 将结构化步骤持久化为 `plan.updated` 事件，可用 `harness plan RUN_ID` 只读查询 | `tools/plan.py` |
+| **完整 3 阶段 Hook 生命周期** | 覆盖 `PreToolUseHook`（前置确定性拦截）、`PostToolUseHook`（编辑后 Python 语法 / 可选 Ruff 诊断）、`StopHook`（交卷前未解决语法阻断与有界重试） | `tools/hooks.py` |
+| **轻量 MCP Client 与延迟加载** | 仅从可信用户 TOML 加载 `stdio`（隔离容器）或 `streamable_http` MCP 服务，统一 `mcp__<server>__<tool>` 命名空间并纳入 `ask_writes` / `plan_only` 管控；外部工具超过阈值自动切换 `search_tools` 按需激活 | [MCP](docs/MCP.md) |
+| **长超时 / 持久 Shell / 后台任务** | `run_command` 超时可配至 300s；可选任务容器内持久化 Bash 会话（延续 `cwd`/环境变量）；支持有界 `background_process`（`start`/`poll`/`stop`）且任务结束/超时强制回收 | [TASK_PROCESSES](docs/TASK_PROCESSES.md) |
+| **多语言 Repo Map 与沙箱静态诊断** | 兼容既有 protocol-v1 镜像的内联 `repo_map`（AST/多语言大纲 + 依赖排序 + token 上限）与 `diagnostics`（沙箱内运行 `ruff`/`pyright`/`mypy`/`tsc`）；`search` 支持 `regex`/`glob`/`ignore_case` 与 Python 符号定义/引用追踪 | [STATIC_TOOLS](docs/STATIC_TOOLS.md) |
+| **多供应商 Prompt Caching 与上下文治理** | 同时支持 OpenAI 兼容流（含 DeepSeek 思考模式）与原生 Anthropic Messages API（`cache_control` 断点）；`evidence_summary` 与 `structured_summary` 均采用固定前缀 + 滞回水位压缩与压缩边界 Observation Masking；v7 System Prompt 按启用静态工具稳定拼装策略指引 | [ANTHROPIC](docs/ANTHROPIC.md) · [CONTEXT](docs/CONTEXT.md) |
+| **隔离卷角色化 Subagent 编排** | `delegate_task` 支持 `researcher`（只读）、`reviewer`（只读命令）、`implementer`（独立克隆 Docker 任务卷写入并导出冻结补丁），共享父运行预算账本并由主代理显式 `apply_subagent_patch` 哈希冲突核验后合并 | [SUBAGENTS](docs/SUBAGENTS.md) |
+| **安全边界、恢复与受控回写** | 一次性指纹绑定审批、崩溃协调（`resume` / `abandon` / `restart-checkpoint`）、跨进程取消确认、冻结补丁逐字节冲突检测与可逆回滚 | [SECURITY](docs/SECURITY.md) · [RECOVERY](docs/RECOVERY.md) · [APPLY](docs/APPLY.md) |
+
+## 实测与验收基线
+
+- **Windows Docker Desktop 全量集成验收（`52 passed, 1 POSIX-only skipped, 0 failed`）**：覆盖全部 21 个 `tests/docker/` 文件（含真实容器执行、持久 Shell 与后台进程回收、既有镜像内联 `repo_map`/`diagnostics`、独立克隆卷 Subagent 冲突拦截与取消清理、崩溃恢复、跨进程取消、审批续接及 `local10` 30 容器独立评分验证），验证结束后宿主机残留容器与卷均为 0。
+- **SWE-bench Lite 8 题实测对比（`deepseek-flash`，100 万 token / 45 轮上限，官方 SWE-bench 5.0.2 独立评分）**：
+
+| 评测对象 | 解决数 | 有效非空补丁 | 准备/导出/语法故障 | KV Cache 命中率 | 关键变化 |
+| --- | :---: | :---: | :---: | :---: | --- |
+| `pi 1.5.2`（对照组） | **2 / 8** | - | - | - | 同题基线 |
+| 本 Harness 升级前（`dbf172e`） | **4 / 8** | 6 / 8 | 2 次预算误杀 + 1 次语法交付失败 | - | 存在估算过保守与压缩重算 |
+| 本 Harness（`87cd170` 思考开启，`lite-upgrade-30`） | **4 / 8** | **7 / 8** | **0** | **95.29%** | 并发读 42 批；缓存未命中输入较固定前缀前下降 **51.8%**（`pylint-7228` 单题下降 89.2%） |
+
+- **local10 开发集实测**：`deepseek-flash` 首次作答 **10 / 10**（20/20 评分测试通过，约 ¥0.0381），详见下方 [DeepSeek Flash 十题实测](#deepseek-flash-十题实测)。
+
+## 轨迹遥测与失败归因分析
+
+仓库提供离线只读分析脚本 [scripts/analyze_trajectories.py](scripts/analyze_trajectories.py)，直接读取 SQLite 账本与评测汇总，统计 KV Cache 命中率、并发读批次数、编辑成功/容错率与自动失败归因（如 `budget_exhausted_before_edit`、`unverified_edit`、`incorrect_fix_passed_local_checks`）：
+
+```powershell
+# 分析单次或整个 state-dir 下的所有运行
+.\.venv\Scripts\python.exe scripts/analyze_trajectories.py --state-dir PATH --format table
+
+# 分析 SWE-bench arm 目录并导出 Markdown 或 JSON 报告
+.\.venv\Scripts\python.exe scripts/analyze_trajectories.py `
+  --arm-dir swebench-results/lite-upgrade-30/runs/thinking-on `
+  --format markdown
+```
 
 ## Windows 快速开始
 
