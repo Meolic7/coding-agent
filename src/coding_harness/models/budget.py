@@ -3,7 +3,7 @@
 import hashlib
 import json
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from coding_harness.context.tokens import text_tokens
 from coding_harness.contracts.errors import HarnessError
@@ -20,7 +20,12 @@ from coding_harness.contracts.types import (
 )
 from coding_harness.models.configuration import ResolvedModel, invalid
 from coding_harness.models.openai_compatible import request_body
-from coding_harness.state.accounting import maximum_cost, parent_follow_up_room
+from coding_harness.state.accounting import (
+    affordable_output_tokens,
+    maximum_cost,
+    money,
+    parent_follow_up_room,
+)
 
 
 def validate_profile_price(profile: ModelBudgetProfile) -> None:
@@ -106,14 +111,17 @@ class ModelBudgetPlanner:
                     ensure_ascii=False,
                 )
             )
-        limit = store.read_run(request.run_id).budget.max_total_tokens
+        budget = store.read_run(request.run_id).budget
+        limit = budget.max_total_tokens
         if limit is None:
             raise invalid("MODEL_TOKEN_BUDGET_REQUIRED")
-        remaining = limit - sum(r.accounted_tokens for r in store.model_requests(request.run_id))
+        records = store.model_requests(request.run_id)
+        remaining = limit - sum(r.accounted_tokens for r in records)
         bound = None
         if self.settings.config.conservative_balance_guard:
             bound = self._input_bound(request, store)
-        output_limit = min(self.profile.max_output_tokens, remaining - max(estimate, bound or 0))
+        reserved_inputs = max(estimate, bound or 0)
+        output_limit = min(self.profile.max_output_tokens, remaining - reserved_inputs)
         if estimate > self.profile.input_reservation:
             raise HarnessError(
                 ErrorInfo(
@@ -136,6 +144,30 @@ class ModelBudgetPlanner:
                     message=diagnostic,
                 )
             )
+        if budget.max_cost_usd is not None:
+            if self.profile.price is None:
+                raise invalid("MODEL_PRICE_REQUIRED")
+            with localcontext() as context:
+                context.prec = 60
+                spent_cost = sum(
+                    (Decimal(r.accounted_cost_usd or "0") for r in records), Decimal(0)
+                )
+                remaining_cost = Decimal(budget.max_cost_usd) - spent_cost
+            cost_output = affordable_output_tokens(self.profile, reserved_inputs, remaining_cost)
+            if cost_output is not None:
+                if cost_output < 1:
+                    bal = money(max(Decimal(0), remaining_cost))
+                    raise HarnessError(
+                        ErrorInfo(
+                            code="MODEL_COST_BUDGET",
+                            layer="budget",
+                            message=(
+                                f"Input reservation {reserved_inputs} tokens exceeds remaining "
+                                f"cost budget ${bal}"
+                            ),
+                        )
+                    )
+                output_limit = min(output_limit, cost_output)
         request = request.model_copy(update={"output_limit": output_limit})
         body = request_body(request, self.settings)
         return request, ModelReservation(
@@ -218,11 +250,13 @@ class ModelBudgetPlanner:
     ) -> tuple[ModelRequest, ModelReservation]:
         self._validate_price()
         records = store.model_requests(request.run_id)
-        total = store.read_run(request.run_id).budget.max_total_tokens
+        budget = store.read_run(request.run_id).budget
+        total = budget.max_total_tokens
         if total is None:
             raise invalid("MODEL_TOKEN_BUDGET_REQUIRED")
         remaining = total - sum(r.accounted_tokens for r in records)
-        room = sum(parent_follow_up_room(self.profile, records))
+        parent_in, parent_out = parent_follow_up_room(self.profile, records)
+        room = parent_in + parent_out
         # A byte-based upper estimate keeps two simultaneous helper requests conservative.
         # Their provider receipts release the excess after each turn.
         body = json.loads(request_body(request, self.settings))
@@ -243,7 +277,8 @@ class ModelBudgetPlanner:
                     message="Helper context exceeds the per-request input cap",
                 )
             )
-        output = min(2048, self.profile.max_output_tokens, remaining - room - max(bound, estimate))
+        reserved_inputs = max(bound, estimate)
+        output = min(2048, self.profile.max_output_tokens, remaining - room - reserved_inputs)
         if output < 1:
             raise HarnessError(
                 ErrorInfo(
@@ -252,6 +287,27 @@ class ModelBudgetPlanner:
                     message="Remaining budget is reserved for the parent",
                 )
             )
+        if budget.max_cost_usd is not None:
+            if self.profile.price is None:
+                raise invalid("MODEL_PRICE_REQUIRED")
+            with localcontext() as context:
+                context.prec = 60
+                spent_cost = sum(
+                    (Decimal(r.accounted_cost_usd or "0") for r in records), Decimal(0)
+                )
+                parent_cost = Decimal(maximum_cost(self.profile, parent_in, parent_out) or "0")
+                remaining_cost = Decimal(budget.max_cost_usd) - spent_cost - parent_cost
+            cost_output = affordable_output_tokens(self.profile, reserved_inputs, remaining_cost)
+            if cost_output is not None:
+                if cost_output < 1:
+                    raise HarnessError(
+                        ErrorInfo(
+                            code="MODEL_COST_BUDGET",
+                            layer="budget",
+                            message="Remaining cost budget is reserved for the parent",
+                        )
+                    )
+                output = min(output, cost_output)
         request = request.model_copy(update={"output_limit": output})
         return request, ModelReservation(
             profile=self.profile,

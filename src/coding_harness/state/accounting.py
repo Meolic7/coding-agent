@@ -48,6 +48,25 @@ def maximum_cost(profile: ModelBudgetProfile, inputs: int, outputs: int) -> str 
         return money((inputs * rate + outputs * Decimal(price.output_per_million)) / 1000000)
 
 
+def affordable_output_tokens(
+    profile: ModelBudgetProfile, inputs: int, remaining_cost_usd: Decimal
+) -> int | None:
+    """Return the largest output reservation whose worst-case turn cost fits remaining_cost_usd."""
+    price = profile.price
+    if price is None:
+        return None
+    with localcontext() as context:
+        context.prec = 60
+        input_cost = Decimal(maximum_cost(profile, inputs, 0) or "0")
+        headroom = remaining_cost_usd - input_cost
+        if headroom <= 0:
+            return 0
+        output_rate = Decimal(price.output_per_million)
+        if output_rate <= 0:
+            return profile.max_output_tokens
+        return int((headroom * Decimal(1_000_000)) // output_rate)
+
+
 def priced_usage(profile: ModelBudgetProfile, usage: Usage) -> Usage:
     price = profile.price
     cost = None

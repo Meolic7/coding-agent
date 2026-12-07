@@ -1,6 +1,7 @@
 import asyncio
 import time
 from collections.abc import Callable
+from decimal import Decimal, localcontext
 
 from coding_harness.contracts.errors import (
     MODEL_REPAIR_HINTS,
@@ -379,9 +380,21 @@ class AgentLoop:
             for e in self.store.events(run_id)
         )
         room = retries < self.max_stop_hook_retries and run.model_turns < run.budget.max_model_turns
+        records = (
+            self.store.model_requests(run_id)
+            if run.budget.max_total_tokens is not None or run.budget.max_cost_usd is not None
+            else []
+        )
         if run.budget.max_total_tokens is not None:
-            spent = sum(r.accounted_tokens for r in self.store.model_requests(run_id))
+            spent = sum(r.accounted_tokens for r in records)
             room = room and spent < run.budget.max_total_tokens
+        if run.budget.max_cost_usd is not None:
+            with localcontext() as context:
+                context.prec = 60
+                spent_cost = sum(
+                    (Decimal(r.accounted_cost_usd or "0") for r in records), Decimal(0)
+                )
+                room = room and spent_cost < Decimal(run.budget.max_cost_usd)
         for hook in self.stop_hooks:
             try:
                 async with asyncio.timeout(5):

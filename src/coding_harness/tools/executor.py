@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal, localcontext
 from typing import TYPE_CHECKING
 
 from pydantic import JsonValue, ValidationError
@@ -88,16 +89,31 @@ def _budget_feedback(store: StateStore, run_id: str, result: ToolResult) -> Tool
     }
     near_limit = turns <= 3 or calls <= 3
     past_half_budget = run.model_turns >= 6 and run.model_turns * 2 >= run.budget.max_model_turns
-    if run.budget.max_total_tokens is not None:
-        records = store.model_requests(run_id)
-        if records:
-            used_tokens = sum(r.accounted_tokens for r in records)
-            balance = run.budget.max_total_tokens - used_tokens
-            available["tokens_remaining"] = max(0, balance)
-            near_limit |= balance <= 3 * records[-1].accounted_tokens
-            past_half_budget |= (
-                run.model_turns >= 6 and used_tokens * 2 >= run.budget.max_total_tokens
+    records = (
+        store.model_requests(run_id)
+        if run.budget.max_total_tokens is not None or run.budget.max_cost_usd is not None
+        else []
+    )
+    if run.budget.max_total_tokens is not None and records:
+        used_tokens = sum(r.accounted_tokens for r in records)
+        balance = run.budget.max_total_tokens - used_tokens
+        available["tokens_remaining"] = max(0, balance)
+        near_limit |= balance <= 3 * records[-1].accounted_tokens
+        past_half_budget |= run.model_turns >= 6 and used_tokens * 2 >= run.budget.max_total_tokens
+    if run.budget.max_cost_usd is not None and records:
+        with localcontext() as context:
+            context.prec = 60
+            spent_cost = sum((Decimal(r.accounted_cost_usd or "0") for r in records), Decimal(0))
+            cap_cost = Decimal(run.budget.max_cost_usd)
+            remaining_cost = max(Decimal(0), cap_cost - spent_cost)
+            last_cost = Decimal(records[-1].accounted_cost_usd or "0")
+            formatted = format(remaining_cost, "f")
+            available["cost_usd_remaining"] = (
+                formatted.rstrip("0").rstrip(".") if "." in formatted else formatted
             )
+            if last_cost > 0:
+                near_limit |= remaining_cost <= 3 * last_cost
+            past_half_budget |= run.model_turns >= 6 and spent_cost * 2 >= cap_cost
     convergence_nudge = False
     if past_half_budget and not near_limit:
         attempts = store.attempts(run_id)

@@ -2867,6 +2867,10 @@ def run(
         bool, typer.Option(envvar="HARNESS_DESKTOP_STREAM", help="Emit live progress with --json.")
     ] = False,
     max_total_tokens: Annotated[int | None, typer.Option(min=1, max=10**12)] = None,
+    max_cost_usd: Annotated[
+        str | None,
+        typer.Option(help="Maximum model spend in USD (requires dated [pricing] in config)."),
+    ] = None,
     max_model_turns: Annotated[int | None, typer.Option(min=1, max=1000)] = None,
     max_tool_calls: Annotated[int | None, typer.Option(min=1, max=10000)] = None,
     deepseek_effort: Annotated[Literal["off", "low", "high", "max"] | None, typer.Option()] = None,
@@ -2941,17 +2945,25 @@ def run(
         if context_strategy in {"none", "recent_only"}:
             values["summary_max_input_tokens"] = None
         config = config.model_copy(update={"context": ContextConfig.model_validate(values)})
-    run_limits = {
+    run_limits: dict[str, object] = {
         key: value
         for key, value in {
             "max_total_tokens": max_total_tokens,
+            "max_cost_usd": max_cost_usd,
             "max_model_turns": max_model_turns,
             "max_tool_calls": max_tool_calls,
         }.items()
         if value is not None
     }
     if run_limits:
-        config = config.model_copy(update={"run": config.run.model_copy(update=run_limits)})
+        try:
+            updated_budget = Budget.model_validate({**config.run.model_dump(), **run_limits})
+        except ValidationError:
+            output(
+                {"status": "INVALID_INPUT", "error_code": "MODEL_LIMITS_INVALID"}, as_json=as_json
+            )
+            raise typer.Exit(2) from None
+        config = config.model_copy(update={"run": updated_budget})
     if image is not None:
         config = config.model_copy(
             update={"sandbox": config.sandbox.model_copy(update={"image": image})}
