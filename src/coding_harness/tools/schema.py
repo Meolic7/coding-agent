@@ -293,6 +293,31 @@ SCHEMAS: dict[str, type[Contract]] = {
 }
 
 
+_DEF_QUERY_RE = re.compile(
+    r"^\s*(?:async\s+def|def|class)\s+([A-Za-z_][A-Za-z0-9_.]*)\s*(?:\(\s*\))?\s*:?\s*$"
+)
+
+
+def _normalize_search_arguments(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    cleaned = dict(arguments)
+    if "query" not in cleaned and isinstance(cleaned.get("pattern"), str):
+        cleaned["query"] = cleaned.pop("pattern")
+    if cleaned.get("path") == "":
+        cleaned["path"] = "."
+    query = cleaned.get("query")
+    if cleaned.get("mode") == "definition" and isinstance(query, str):
+        match = _DEF_QUERY_RE.match(query)
+        if match:
+            cleaned["query"] = match.group(1)
+    limit = cleaned.get("limit")
+    if type(limit) is int and limit > 100:
+        cleaned["limit"] = 100
+    context_lines = cleaned.get("context_lines")
+    if type(context_lines) is int and context_lines > 20:
+        cleaned["context_lines"] = 20
+    return cleaned
+
+
 def normalize(
     tool_name: str,
     arguments: dict[str, JsonValue],
@@ -318,7 +343,8 @@ def normalize(
         raise LookupError("Unknown tool")
     if tool_name == "run_command" and "verification" in arguments:
         schema = DesktopCheckCommand
-    params = schema.model_validate(arguments)
+    validated_input = _normalize_search_arguments(arguments) if tool_name == "search" else arguments
+    params = schema.model_validate(validated_input)
     normalized = params.model_dump(
         mode="json",
         exclude_defaults=tool_name == "background_process"
