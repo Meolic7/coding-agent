@@ -858,7 +858,7 @@ def _build_context(
         store,
         config.context,
         gateway.definitions(),
-        system_prompt(config.model),
+        system_prompt(config.model, gateway.definitions()),
         save_observation=(lambda rid, p, b: LocalArtifacts(state_dir, rid).save_read(p, b))
         if state_dir is not None
         else None,

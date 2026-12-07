@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
 
@@ -22,6 +22,7 @@ from coding_harness.contracts.types import (
     StopReason,
     TextDelta,
     ToolCallDelta,
+    ToolDefinition,
     TurnCompleted,
     Usage,
     UsageEvent,
@@ -89,11 +90,58 @@ FILE_CREATION_GUIDANCE = (
 )
 
 
-def system_prompt(config: OpenAIModelConfig | None) -> str:
-    if config is not None and config.system_prompt_version in (5, 6):
-        return (
+V7_EXECUTION_GUIDANCE = (
+    " Batch independent read-only tool calls (list_files, search, read_file) in the same turn "
+    "when exploring. After edit_file, inspect the returned diff_preview and any hook diagnostics "
+    "before re-reading unchanged code."
+)
+
+# Canonical order for static opt-in harness tools only (excludes dynamic MCP tools so the
+# prompt prefix never mutates mid-run and preserves KV cache hits).
+V7_TOOL_GUIDANCE: tuple[tuple[str, str], ...] = (
+    (
+        "repo_map",
+        "On unfamiliar or multi-file repositories, start with repo_map to locate key modules "
+        "and declarations before reading individual files.",
+    ),
+    (
+        "diagnostics",
+        "Run diagnostics on modified source files when available before broader test suites.",
+    ),
+    (
+        "update_plan",
+        "For multi-step tasks, record and update a concise step plan with update_plan "
+        "(keep at most one step in_progress) so progress stays anchored.",
+    ),
+    (
+        "delegate_task",
+        "Handle straightforward or single-file edits directly. Use delegate_task only when "
+        "independent research (researcher), isolated multi-file implementation (implementer), "
+        "or read-only verification (reviewer) justifies the shared budget; inspect candidate "
+        "summaries and explicitly merge verified changes with apply_subagent_patch.",
+    ),
+    (
+        "background_process",
+        "Use background_process only for long-running servers or watchers (start, poll, stop), "
+        "and stop every started job before finishing.",
+    ),
+)
+
+
+def _v7_tool_notes(tools: Sequence[ToolDefinition]) -> str:
+    available = {tool.name for tool in tools}
+    notes = [text for name, text in V7_TOOL_GUIDANCE if name in available]
+    return (" " + " ".join(notes)) if notes else ""
+
+
+def system_prompt(
+    config: OpenAIModelConfig | None,
+    tools: Sequence[ToolDefinition] = (),
+) -> str:
+    if config is not None and config.system_prompt_version in (5, 6, 7):
+        base = (
             WORKSPACE_INTRO
-            + (DOCKER_WORKSPACE_CONTEXT if config.system_prompt_version == 6 else "")
+            + (DOCKER_WORKSPACE_CONTEXT if config.system_prompt_version >= 6 else "")
             + WORKSPACE_BOUNDARY
             + "Follow the user's requirements. Inspect the project when the task depends on "
             "existing code or files. For a new file, use edit_file with operation=create and "
@@ -106,6 +154,9 @@ def system_prompt(config: OpenAIModelConfig | None) -> str:
             "Choose checks appropriate to the task and the user's instructions. "
             "Report the result concisely, with relevant paths, evidence, and unresolved issues."
         )
+        if config.system_prompt_version == 7:
+            return base + V7_EXECUTION_GUIDANCE + _v7_tool_notes(tools)
+        return base
     if config is not None and config.system_prompt_version == 4:
         return DIRECT_CREATION_PROMPT + (
             " For a simple standalone HTML illustration or animation, default to a compact "
@@ -139,7 +190,7 @@ def openai_body(request: ModelRequest, settings: ResolvedModel) -> bytes:
         or request.messages[0].tool_calls
     ):
         raise wire_error("MODEL_SUMMARY_ENVELOPE_INVALID")
-    prompt = system_prompt(settings.config)
+    prompt = system_prompt(settings.config, request.tools)
     if summary:
         prompt = SUMMARY_PROMPT
     elif request.purpose == "delegation":
@@ -149,7 +200,7 @@ def openai_body(request: ModelRequest, settings: ResolvedModel) -> bytes:
         )
     elif request.purpose == "investigation":
         prompt = INVESTIGATION_PROMPT
-        if settings.config.system_prompt_version == 6:
+        if settings.config.system_prompt_version >= 6:
             prompt += " " + DOCKER_WORKSPACE_CONTEXT.rstrip()
     from coding_harness.tools.schema import mcp_system_note
 
