@@ -40,11 +40,12 @@ flowchart LR
 - **Windows Docker Desktop 全量集成验收（`52 passed, 1 POSIX-only skipped, 0 failed`）**：覆盖全部 21 个 `tests/docker/` 文件（含真实容器执行、持久 Shell 与后台进程回收、既有镜像内联 `repo_map`/`diagnostics`、独立克隆卷 Subagent 冲突拦截与取消清理、崩溃恢复、跨进程取消、审批续接及 `local10` 30 容器独立评分验证），验证结束后宿主机残留容器与卷均为 0。
 - **SWE-bench Lite 8 题实测对比（`deepseek-flash`，100 万 token / 45 轮上限，官方 SWE-bench 5.0.2 独立评分）**：
 
-| 评测对象 | 解决数 | 有效非空补丁 | 准备/导出/语法故障 | KV Cache 命中率 | 关键变化 |
+| 评测对象 | 解决数 | 有效非空补丁 | 准备/导出/命令超时/语法故障 | KV Cache 命中率 | 关键变化 |
 | --- | :---: | :---: | :---: | :---: | --- |
-| `pi 1.5.2`（对照组） | **2 / 8** | - | - | - | 同题基线 |
-| 本 Harness 升级前（`dbf172e`） | **4 / 8** | 6 / 8 | 2 次预算误杀 + 1 次语法交付失败 | - | 存在估算过保守与压缩重算 |
-| 本 Harness（`87cd170` 思考开启，`lite-upgrade-30`） | **4 / 8** | **7 / 8** | **0** | **95.29%** | 并发读 42 批；缓存未命中输入较固定前缀前下降 **51.8%**（`pylint-7228` 单题下降 89.2%） |
+| `pi 1.5.2`（对照组） | **2 / 8（25.0%）** | - | - | - | 同题基线 |
+| 本 Harness 升级前（`dbf172e`） | **4 / 8（50.0%）** | 6 / 8 | 2 次预算误杀 + 1 次语法交付失败 | - | 存在估算过保守与压缩重算 |
+| 本 Harness（`87cd170` v6，`lite-upgrade-30`） | **4 / 8（50.0%）** | 7 / 8 | 1 次命令超时 | 95.29% | 并发读 42 批；缓存未命中输入较固定前缀前下降 **51.8%** |
+| **本 Harness（`d0a4c61` U1–U8 + v7，`lite-upgrade-31`）** | **5 / 8（62.5%）** | **8 / 8** | **0** | **96.09%** | 并发读 **58 批（+38.1%）**；`repo_map` 4/8、`diagnostics` 7/8 命中；零回归并净新增解出 `pylint-7228`（-23.6% token） |
 
 - **local10 开发集实测**：`deepseek-flash` 首次作答 **10 / 10**（20/20 评分测试通过，约 ¥0.0381），详见下方 [DeepSeek Flash 十题实测](#deepseek-flash-十题实测)。
 
@@ -58,7 +59,7 @@ flowchart LR
 
 # 分析 SWE-bench arm 目录并导出 Markdown 或 JSON 报告
 .\.venv\Scripts\python.exe scripts/analyze_trajectories.py `
-  --arm-dir swebench-results/lite-upgrade-30/runs/thinking-on `
+  --arm-dir swebench-results/lite-upgrade-31/runs/u1-u8-v7 `
   --format markdown
 ```
 
