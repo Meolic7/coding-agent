@@ -738,22 +738,39 @@ class DockerWorkspace:
         self.cancel_checkpoint()
         if run_id != self.runner.run_id or not self.ready or stage not in {"before", "after"}:
             raise ExecutionUncertain("Workspace monitor binding or readiness is unknown")
-        request = self._helper_request(
-            ["python", "-I", "-m", "coding_harness.runtime.sandbox_worker", "measure"]
-        )
-        self.store.event(
-            run_id,
-            "workspace.monitor_intent",
-            {
-                "attempt_id": request.attempt_id,
-                "parent_attempt_id": attempt_id,
-                "stage": stage,
-            },
-        )
-        identity = await self.runner.prepare_execution(request)
-        self.store.event(run_id, "workspace.execution_created", identity.model_dump())
-        result = await self.runner.execute(request, workspace_control=True)
-        self.cancel_checkpoint()
+        max_attempts = 2 if stage == "before" else 1
+        for probe_attempt in range(1, max_attempts + 1):
+            request = self._helper_request(
+                ["python", "-I", "-m", "coding_harness.runtime.sandbox_worker", "measure"]
+            )
+            self.store.event(
+                run_id,
+                "workspace.monitor_intent",
+                {
+                    "attempt_id": request.attempt_id,
+                    "parent_attempt_id": attempt_id,
+                    "stage": stage,
+                },
+            )
+            try:
+                identity = await self.runner.prepare_execution(request)
+                self.store.event(run_id, "workspace.execution_created", identity.model_dump())
+                result = await self.runner.execute(request, workspace_control=True)
+            except TimeoutError:
+                if probe_attempt < max_attempts and not self.runner.cancel_requested:
+                    self.cancel_checkpoint()
+                    continue
+                raise
+            self.cancel_checkpoint()
+            if (
+                result.error is not None
+                and result.error.code == "COMMAND_TIMEOUT"
+                and probe_attempt < max_attempts
+                and not self.runner.cancel_requested
+            ):
+                await self.runner.result_committed(identity)
+                continue
+            break
         try:
             measurement = json.loads(result.stdout_preview)
             if (

@@ -293,9 +293,17 @@ class DockerRunner:
             raise ExecutionUncertain("Task volume is missing or ownership is unknown") from exc
 
     async def _inspect(self, identity: ExecutionIdentity) -> dict[str, object]:
-        output = await self.client.call(
-            ["inspect", "--format", _INSPECT, identity.execution_id], limit=16384
-        )
+        for attempt in (1, 2):
+            try:
+                output = await self.client.call(
+                    ["inspect", "--format", _INSPECT, identity.execution_id],
+                    timeout_seconds=15,
+                    limit=16384,
+                )
+                break
+            except TimeoutError:
+                if attempt == 2 or self.cancel_requested:
+                    raise
         if output.returncode or output.truncated:
             raise ExecutionUncertain("Cannot inspect the execution container")
         try:
@@ -370,7 +378,7 @@ class DockerRunner:
         if not active:
             return
         output = await self.client.call(
-            ["exec", identity.execution_id, *_WORKER, "measure"], timeout_seconds=5, limit=4096
+            ["exec", identity.execution_id, *_WORKER, "measure"], timeout_seconds=15, limit=4096
         )
         if output.returncode or output.truncated:
             state = await self._inspect(identity)
@@ -499,7 +507,7 @@ class DockerRunner:
                     done, _ = await asyncio.wait([task], timeout=self.monitor_interval_seconds)
                     if done:
                         break
-                    if command:
+                    if command and not workspace_control:
                         state = await self._inspect(identity)
                         if state.get("Running") is True:
                             await self._measure(identity, active=True)
@@ -535,16 +543,16 @@ class DockerRunner:
         if self.task_mode and error is None and not cancelled:
             if state.get("Status") != "running":
                 raise ExecutionUncertain("Task container stopped during execution")
-            if command and self.managed_processes:
+            if command and not workspace_control and self.managed_processes:
                 audit = await self.client.call(
                     ["exec", "-i", identity.execution_id, *CLIENT_COMMAND],
                     input_bytes=b'{"action":{"tool_name":"audit"}}',
-                    timeout_seconds=5,
+                    timeout_seconds=15,
                     limit=1024,
                 )
                 if audit.returncode and not await self._stop(identity):
                     raise ExecutionUncertain("Unowned process cleanup was not confirmed")
-            if command and not self.managed_processes:
+            if command and not workspace_control and not self.managed_processes:
                 # Even if a command terminated its supervisor, no surviving process
                 # may write into the next turn. PID 1 is the trusted keeper.
                 probe = (
@@ -552,7 +560,8 @@ class DockerRunner:
                     "for p in os.listdir('/proc')))"
                 )
                 clean = await self.client.call(
-                    ["exec", identity.execution_id, "python", "-I", "-c", probe]
+                    ["exec", identity.execution_id, "python", "-I", "-c", probe],
+                    timeout_seconds=15,
                 )
                 if clean.returncode and not await self._stop(identity):
                     raise ExecutionUncertain("Background process cleanup was not confirmed")
