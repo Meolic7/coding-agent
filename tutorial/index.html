@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Coding Agent Harness · 架构深挖与面试通关交互教程</title>
+  <link rel="stylesheet" href="assets/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Navigation Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-badge">CA</div>
+        <div>
+          <div class="brand-title">Coding Agent 深度教学</div>
+          <div class="brand-sub">面试高频考点 · 源码级拆解</div>
+        </div>
+      </div>
+
+      <div class="progress-card">
+        <div class="progress-row">
+          <span>总体掌握进度</span>
+          <strong id="globalProgressText">0%</strong>
+        </div>
+        <div class="progress-bar">
+          <div class="progress-fill" id="globalProgressFill" style="width: 0%"></div>
+        </div>
+        <div class="progress-meta">
+          <span id="masteredCount">0 / 0 面试题已掌握</span>
+          <span id="quizScoreSummary">自测 0/0</span>
+        </div>
+      </div>
+
+      <div class="search-box">
+        <input id="globalSearch" type="search" placeholder="搜索考点：KV Cache / SO_PEERCRED / 沙箱..." autocomplete="off" />
+        <div id="searchResults" class="search-results hidden"></div>
+      </div>
+
+      <nav class="nav-section">
+        <div class="nav-label">快速视图</div>
+        <button class="nav-item active" data-view="overview">
+          <span class="nav-icon">◈</span>
+          <span class="nav-text">全景总览 &amp; 面试开场白</span>
+        </button>
+        <button class="nav-item" data-view="mock">
+          <span class="nav-icon">⚡</span>
+          <span class="nav-text">模拟面试抽卡模式</span>
+          <span class="nav-pill" id="mockCountPill">0</span>
+        </button>
+        <button class="nav-item" data-view="cheatsheet">
+          <span class="nav-icon">★</span>
+          <span class="nav-text">高频数字 &amp; 避坑速查表</span>
+        </button>
+      </nav>
+
+      <nav class="nav-section">
+        <div class="nav-label">8 大核心章节</div>
+        <div id="chapterNavList"></div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button id="themeToggle" class="ghost-btn" title="切换深色/浅色模式">◐ 切换主题</button>
+        <button id="resetProgressBtn" class="ghost-btn danger" title="重置学习进度">↺ 重置进度</button>
+      </div>
+    </aside>
+
+    <!-- Main Content Area -->
+    <main class="main">
+      <header class="topbar">
+        <button id="menuToggle" class="icon-btn mobile-only" aria-label="展开目录">☰</button>
+        <div class="breadcrumb" id="breadcrumb">全景总览 / 面试开场白</div>
+        <div class="topbar-actions">
+          <span class="badge-chip" id="chapterMasteryChip">本地离线可运行</span>
+          <button id="jumpMockBtn" class="primary-btn small">开始模拟面试</button>
+        </div>
+      </header>
+
+      <div id="contentRoot" class="content-root">
+        <!-- Dynamically rendered by app.js -->
+      </div>
+    </main>
+  </div>
+
+  <!-- Chapter data scripts (classic script tags ensure 100% file:// compatibility without CORS) -->
+  <script>window.TUTORIAL_CHAPTERS = [];</script>
+  <script src="chapters/ch01-architecture.js"></script>
+  <script src="chapters/ch02-streaming-budget.js"></script>
+  <script src="chapters/ch03-context-kvcache.js"></script>
+  <script src="chapters/ch04-tools-hooks.js"></script>
+  <script src="chapters/ch05-sandbox-security.js"></script>
+  <script src="chapters/ch06-state-recovery.js"></script>
+  <script src="chapters/ch07-subagents-mcp.js"></script>
+  <script src="chapters/ch08-eval-ablation.js"></script>
+  <script src="assets/simulators.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>
