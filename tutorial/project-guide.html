@@ -365,9 +365,9 @@ const E2E_STEPS = [
   },
   {
     idx: "STEP 2", name: "沙箱准备", module: "Application & DockerWorkspace",
-    what: "获取单个 run 的独占文件锁；创建带归属标签的独立 Docker 命名卷，把原项目快照（排除 .git）导入任务卷；原项目目录全程不挂载进容器。",
+    what: "用操作系统级非阻塞文件锁锁定本次 run（防多进程同时操作同一任务）；安全遍历原项目生成带 SHA-256 清单的不可变快照（拒绝软链接、排除 .git/.env/缓存）；打成 Tar 流灌入未启动的独立 Docker 命名卷并复验，宿主机原项目全程不挂载进容器。",
     why: "彻底物理隔离：Agent 在容器里无论怎么改文件、删库或跑坏测试，宿主机原项目都 0 字节受损；且 Windows 下 Linux 命名卷的 IO 比跨系统挂载快得多。",
-    fallback: "准备阶段如果超时或中断 → 转入待恢复状态，拒绝直接进入模型循环。"
+    fallback: "准备阶段如果原文件在扫描中途被外部修改、或超时/中断 → 直接中止并转入待恢复状态，绝不导入脏快照或硬进模型循环。"
   },
   {
     idx: "STEP 3", name: "上下文构建", module: "ContextManager",
@@ -411,7 +411,7 @@ const MODULES = [
     pain: "普通 Agent 脚本把锁、容器准备、LLM 循环、异常处理全揉在一个 while 循环里：一超时就重跑有副作用的工具、一暂停审批就把超时时间耗光、模型卡死就一直烧钱。",
     elevator: "我们把控制面拆成两层：Application 负责进程级边界（独占文件锁、工作区准备、异步取消监测、收尾清理），AgentLoop 专注单次推理-工具状态推进；两者只依赖抽象协议（Protocol），不绑定 Docker 或具体模型 SDK，天然支持毫秒级内存单测和故障注入。",
     steps: [
-      { title: "架构分层与依赖倒置", desc: "调用链严格单向：CLI/桌面端 → Application → AgentLoop → Model / Context / Gateway → Policy → Runner；状态统一走 SQLite 协议注入，核心层零外部框架耦合。" },
+      { title: "架构分层与单 run 独占文件锁", desc: "调用链严格单向：CLI/桌面端 → Application → AgentLoop → Model / Context / Gateway → Policy → Runner（核心层零外部框架耦合）。进入任务先对 {run_id}.lock 抢非阻塞 OS 文件锁（timeout=0），保证同一时刻最多一个进程控制该 run（防止双开 resume/continue 把状态和容器卷写花）；若进程崩溃，操作系统会自动释放锁供恢复流程接管。" },
       { title: "活跃时钟（ActiveClock）", desc: "审批模式下用户可能隔 10 分钟才点同意。系统把等待审批的时间从活跃耗时里剔除，避免人类审批慢误杀超时预算。" },
       { title: "只读真并发 + 写操作屏障", desc: "同轮模型发来多个工具调用时，自动把连续的只读调用（列目录/读文件/搜索/仓库大纲）打包并发执行，一旦遇到改文件或跑命令立刻插入屏障排队，最终严格按模型原顺序写回 SQLite。临近熔断阈值时自动退化串行。" },
       { title: "先出队再执行，杜绝非幂等重放", desc: "执行工具前先把调用从待办队列移除再触发容器；如果工具执行中途超时或被杀，系统直接标记为“需恢复（RECOVERY_REQUIRED）”而不是重试，防止写文件或执行脚本被重复跑两次。" },
@@ -570,13 +570,15 @@ const MODULES = [
     pain: "Coding Agent 要执行陌生仓库里的任意测试和脚本。一旦存在恶意代码或 Prompt Injection，宿主机运行会直接泄露 API Key、改坏 .git、外泄公司源码甚至发起内网攻击。",
     elevator: "我们构建了五道纵深防线：全隔离无外网 Docker 命名卷、不可变安全启动计划、持久 Shell 下的 Linux 内核双向进程鉴权与孤儿进程清剿、防穿越路径白名单、以及一次性全参数指纹绑定的人工审批机制。",
     steps: [
-      { title: "独立任务卷 + 极限加固容器", desc: "宿主机原项目绝不 bind-mount 进容器，而是复制进命名卷；容器强制断网（--network=none 且清空所有大小写代理变量）、只读根文件系统、非 root UID 10001、移除全部 Linux Capabilities、禁止提权、限制 CPU/内存/禁 Swap/PID 上限防 Fork 炸弹、/tmp 禁止执行二进制，并全局注入 SHELLOPTS=pipefail 防止管道命令吞掉测试失败退出码。" },
+      { title: "项目快照 4 步受控导入（排除 .git 与敏感文件）", desc: "① <strong>安全遍历 + 过滤</strong>：用底层句柄扫描且<strong>拒绝跟随符号链接</strong>（防软链偷拷宿主机私密文件），自动排除 <code>.git</code>（防密钥/hooks 泄露、防评测偷看历史、省体积且不靠 Git 算 Diff）、<code>.env*</code>、<code>.ssh/.aws</code>、<code>.venv/node_modules</code>，并检查大小写路径冲突。<br>② <strong>内容哈希存块 + 基线清单</strong>：边读边算 SHA-256 去重落盘并生成 <code>manifest.json</code> 基线；读完复核文件版本防止扫描中途被外部修改。<br>③ <strong>Tar 流灌入未启动容器</strong>：打包成 <code>import.tar</code> 通过 <code>docker cp</code> 灌进独立命名卷后销毁导入容器。<br>④ <strong>卷内复验</strong>：校验布局无误才正式开跑，宿主机目录全程不挂载。" },
+      { title: "独立任务卷 + 极限加固容器", desc: "容器强制断网（--network=none 且清空所有大小写代理变量）、只读根文件系统、非 root UID 10001、移除全部 Linux Capabilities、禁止提权、限制 CPU/内存/禁 Swap/PID 上限防 Fork 炸弹、/tmp 禁止执行二进制，并全局注入 SHELLOPTS=pipefail 防止管道命令吞掉测试失败退出码。" },
       { title: "复用任务容器 + 持久 Bash + 后台进程", desc: "为免每条命令都重建容器且支持连续命令共享目录和环境变量，任务容器常驻运行；同时支持有界后台任务（如起 dev server 后 poll 输出再 stop），任务结束强制回收。" },
       { title: "内核级防伪造：持久 Shell 双向认证（高分亮点）", desc: "容器内 PID 1 开了一个本地 Socket 管持久 Bash。为防止恶意测试代码偷偷连这个 Socket 伪造命令，PID 1 利用 Linux 内核的 SO_PEERCRED 查对端真实 PID，并核对它的父进程 PPID 必须等于 0——在 Linux PID Namespace 里，只有宿主机通过 docker exec 注入的可信控制进程父进程在容器外（PPID=0），容器里恶意代码派生的进程 PPID 必然 >=1！每次命令结束还会清剿全部游离孤儿进程。" },
       { title: "路径与配置零信任", desc: "严格禁止访问绝对路径、..、.git、.harness 和 Windows 保留设备名；控制面绝不自动读取目标仓库里的配置文件或插件，杜绝仓库配置投毒。" },
       { title: "一次性全指纹绑定审批（ask_writes / plan_only）", desc: "支持只读规划模式（plan_only）和写入暂停审批（ask_writes）。审批记录强绑定操作、规范化参数哈希、策略版本和 TTL 有效期；approve 只落库决定不执行，真正 continue 消费时由控制面自己查库重验三方哈希并一次性标记已消费，绝不信模型声称的审批 ID。" }
     ],
     edges: [
+      ["扫描导入中途宿主机有编辑器改了源码", "每个文件拷贝完都会复核文件版本与大小，一旦变化立刻报 SOURCE_CHANGED_DURING_IMPORT 中止，拒绝生成前后不一致的脏快照。"],
       ["管道命令 pytest | head 导致失败变退出码 0", "容器环境变量注入 SHELLOPTS=pipefail，连复用容器里的 exec Bash 也自动生效，真实暴露失败。"],
       ["审批暂停期间任务卷里的文件被改了", "继续执行时仍绑定审批当时的文件哈希，底层乐观锁检测到文件变了直接拒绝执行。"],
       ["模型试图在容器里启动守护进程偷偷驻留", "每条前台命令结束 PID 1 都会扫进程树强制清理非白名单孤儿进程，并支持全量进程审计。"]
@@ -591,7 +593,15 @@ const MODULES = [
         follow: "追问：复用容器跑持久 Bash 时，怎么防止容器里的测试脚本连上你的控制 Socket 伪造指令？→ 讲出 <strong>SO_PEERCRED + Linux PID Namespace 的 PPID==0 校验</strong>，只放行宿主机 docker exec 进来的进程，这是极硬核的系统安全加分点！"
       },
       {
-        id: "m5-q2", q: "人工审批（Human-in-the-loop）怎么做才不会被绕过或重放？",
+        id: "m5-q2", q: "为什么导入任务卷的项目快照要排除 .git？项目快照具体是怎么安全做出来的？",
+        ans: [
+          "<strong>排除 .git 的 4 个原因：</strong> ① 防 <code>.git/config</code> 凭据、历史残留密钥和 <code>.git/hooks</code> 脚本风险；② 防评测场景下 Agent 跑 <code>git log</code> 偷看历史答案作弊；③ 避开动辄几百 MB 的 <code>.git/objects</code> 拖慢导入；④ 我们自己维护快照基线算 Diff，根本不依赖 Git（无 Git 目录也能跑）。",
+          "<strong>快照 4 步安全实现：</strong> 拒绝跟随符号链接遍历并过滤敏感/缓存目录 → 边读边算 SHA-256 按内容寻址落盘并生成不可变基线清单（同时检测导入中途源文件是否被篡改）→ 打包成 Tar 流通过未启动的临时容器 <code>docker cp</code> 灌入独立命名卷 → 卷内复验布局无误才正式开跑。"
+        ],
+        follow: "追问：为什么还专门给每个 run 加了独占文件锁？→ 用操作系统级非阻塞锁（{run_id}.lock）防止同一时刻两个进程并发操作同一个 run 的 SQLite 和 Docker 卷；进程一旦崩溃系统会自动释锁，方便 resume 接管。"
+      },
+      {
+        id: "m5-q3", q: "人工审批（Human-in-the-loop）怎么做才不会被绕过或重放？",
         ans: [
           "把审批做成<strong>“全指纹绑定 + 审批执行解耦 + 一次性消费”</strong>：批准的不是“允许改文件”，而是“允许对这个参数哈希 + 这个策略版本 + 有效期内的这一次操作”；执行前控制面按受控操作 ID 自己查 SQLite 重算哈希核对，绝不信模型嘴里说的 approval_id，消费完即作废。"
         ],
@@ -607,7 +617,7 @@ const MODULES = [
     pain: "普通 Agent 用 JSONL 追加日志、直接覆盖宿主机文件：进程一崩状态脑裂、工具到底跑没跑完不知道、改到一半原项目一片狼藉还回滚不了。",
     elevator: "把 Agent 控制面当成事务型数据库来做：SQLite Schema 7 是唯一事实源，严禁在事务内等外部 IO；崩溃后靠持久化容器标签核对停止、宁可标 UNKNOWN 也绝不盲目重放；宿主机写回引入类 WAL 意图日志和私有备份槽，全程支持冲突拦截和逐字节可逆回滚。",
     steps: [
-      { title: "SQLite Schema 7 事实源 + 短事务铁律", desc: "会话、运行、消息、工具尝试、预算账本、审批、记忆、评测、回写与回滚全在 SQLite 里（支持旧库 1→7 平滑事务升级）。每次状态变化和审计事件同事务原子提交，但**绝不在 SQLite 写事务内等待模型或 Docker IO**，彻底杜绝锁表。" },
+      { title: "SQLite Schema 7 事实源 + 短事务铁律", desc: "会话、运行、消息、工具尝试、预算账本、审批、记忆、评测、回写与回滚全在 SQLite 里（支持旧库 1→7 平滑事务升级）。每次状态变化和审计事件同事务原子提交，但<strong>绝不在 SQLite 写事务内等待模型或 Docker IO</strong>，彻底杜绝锁表。" },
       { title: "工具意图落盘与崩溃协调（resume）", desc: "每个工具执行前先落 PREPARED 意图，创建确定性命名的容器拿到 ID 后记 STARTED。万一中途崩溃，重启执行 resume：先抢 run 锁、按 Docker 归属标签核实并停掉遗留容器、缺少可信完整结果的尝试诚实标 UNKNOWN，绝不猜测或自动重跑！返回带 observation_hash 的报告，由人工确认后选择无损续跑、放弃或基于检查点另开新任务。" },
       { title: "两阶段跨进程取消确认", desc: "另一终端执行 cancel 先往 SQLite 写取消请求，若控制器还活着则返回 CANCEL_PENDING（绝不撒谎说已取消）；主控制器 50ms 监测到后停止新调度并协调容器停稳，确认所有进程停止后才提交 CANCELLED（退出码 130）。" },
       { title: "类 WAL 的宿主机受控回写与可逆回滚", desc: "改完代码不会直接覆盖原项目：先 review-apply 核对差异 → prepare-apply 生成独立方案与审批 → apply 执行时，<strong>先遍历检查全部目标文件的当前哈希和目录身份</strong>（有 1 个冲突就全拒），再逐文件写 SQLite INTENT 日志、把旧版移入私有备份槽、原子替换落盘。哪怕写到第 4/10 个文件断电，也能精确核对日志与备份，执行完全可逆的 rollback！" },
