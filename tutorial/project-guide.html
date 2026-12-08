@@ -1,0 +1,1073 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Coding Agent 全模块机制与面试精讲手册</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --elev: #11192c;
+      --card: #162036;
+      --card-2: #1b2842;
+      --border: rgba(148, 163, 184, 0.16);
+      --border-hi: rgba(56, 189, 248, 0.42);
+      --text: #e8eef8;
+      --muted: #94a3b8;
+      --soft: #cbd5e1;
+      --cyan: #38bdf8;
+      --cyan-bg: rgba(56, 189, 248, 0.12);
+      --indigo: #818cf8;
+      --indigo-bg: rgba(129, 140, 248, 0.14);
+      --green: #34d399;
+      --green-bg: rgba(52, 211, 153, 0.13);
+      --amber: #fbbf24;
+      --amber-bg: rgba(251, 191, 36, 0.13);
+      --red: #f87171;
+      --red-bg: rgba(248, 113, 113, 0.13);
+      --radius: 14px;
+      --rsm: 10px;
+      --font: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      --mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+    }
+
+    [data-theme="light"] {
+      --bg: #f5f7fb;
+      --elev: #ffffff;
+      --card: #ffffff;
+      --card-2: #f8fafc;
+      --border: rgba(15, 23, 42, 0.11);
+      --border-hi: rgba(2, 132, 199, 0.45);
+      --text: #0f172a;
+      --muted: #475569;
+      --soft: #334155;
+      --cyan: #0284c7;
+      --cyan-bg: rgba(2, 132, 199, 0.1);
+      --indigo: #4f46e5;
+      --indigo-bg: rgba(79, 70, 229, 0.1);
+      --green: #059669;
+      --green-bg: rgba(5, 150, 105, 0.1);
+      --amber: #d97706;
+      --amber-bg: rgba(217, 119, 6, 0.12);
+      --red: #dc2626;
+      --red-bg: rgba(220, 38, 38, 0.1);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0;
+      background: var(--bg); color: var(--text);
+      font-family: var(--font); line-height: 1.68; font-size: 15px;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 276px minmax(0, 1fr);
+      min-height: 100vh;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      position: sticky; top: 0; height: 100vh; overflow-y: auto;
+      background: var(--elev); border-right: 1px solid var(--border);
+      padding: 18px 14px; display: flex; flex-direction: column; gap: 12px;
+      z-index: 20;
+    }
+    .brand { display: flex; gap: 10px; align-items: center; padding: 2px 4px; }
+    .logo {
+      width: 36px; height: 36px; border-radius: 10px; flex-shrink: 0;
+      background: linear-gradient(135deg, #0ea5e9, #6366f1);
+      color: #fff; font-weight: 800; display: grid; place-items: center; font-size: 14px;
+    }
+    .brand h1 { margin: 0; font-size: 15px; line-height: 1.25; }
+    .brand p { margin: 0; font-size: 12px; color: var(--muted); }
+
+    .prog-box {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: var(--rsm); padding: 11px 12px;
+    }
+    .prog-top { display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 6px; }
+    .bar { height: 7px; background: var(--border); border-radius: 99px; overflow: hidden; }
+    .bar-fill { height: 100%; background: linear-gradient(90deg, var(--cyan), var(--green)); transition: width .3s; }
+    .prog-sub { font-size: 11.5px; color: var(--muted); margin-top: 6px; }
+
+    .search-input {
+      width: 100%; padding: 8px 11px; border-radius: var(--rsm);
+      border: 1px solid var(--border); background: var(--card); color: var(--text);
+      font-size: 13px; outline: none;
+    }
+    .search-input:focus { border-color: var(--cyan); }
+
+    .nav-group { display: flex; flex-direction: column; gap: 3px; }
+    .nav-title {
+      font-size: 11px; font-weight: 700; color: var(--muted);
+      letter-spacing: .06em; text-transform: uppercase; padding: 6px 8px 2px;
+    }
+    .nav-btn {
+      display: flex; align-items: center; gap: 8px; width: 100%;
+      padding: 8px 10px; border-radius: var(--rsm); border: 1px solid transparent;
+      background: transparent; color: var(--soft); cursor: pointer;
+      font-size: 13.5px; text-align: left; transition: .15s;
+    }
+    .nav-btn:hover { background: var(--card-2); color: var(--text); }
+    .nav-btn.active { background: var(--cyan-bg); border-color: var(--border-hi); color: var(--cyan); font-weight: 600; }
+    .nav-num { font-family: var(--mono); font-size: 12px; font-weight: 700; width: 22px; color: var(--cyan); flex-shrink: 0; }
+    .nav-label { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .nav-check { font-size: 11px; padding: 1px 6px; border-radius: 99px; background: var(--border); color: var(--muted); }
+    .nav-check.done { background: var(--green-bg); color: var(--green); font-weight: 700; }
+
+    .side-foot { margin-top: auto; display: flex; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
+
+    /* Main */
+    .main { min-width: 0; display: flex; flex-direction: column; }
+    .topbar {
+      position: sticky; top: 0; z-index: 15;
+      background: color-mix(in srgb, var(--bg) 88%, transparent);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 11px 28px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .crumb { font-size: 13.5px; color: var(--muted); font-weight: 500; }
+    .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    .btn {
+      border-radius: var(--rsm); padding: 7px 13px; font-size: 12.5px;
+      font-weight: 600; cursor: pointer; border: 1px solid var(--border);
+      background: var(--card); color: var(--soft); transition: .15s; font-family: inherit;
+    }
+    .btn:hover { border-color: var(--cyan); color: var(--cyan); }
+    .btn.primary { background: linear-gradient(135deg, #0ea5e9, #6366f1); color: #fff; border: none; }
+    .btn.primary:hover { filter: brightness(1.08); color: #fff; }
+    .btn.active-mode { background: var(--amber-bg); border-color: var(--amber); color: var(--amber); }
+
+    .wrap { max-width: 980px; width: 100%; margin: 0 auto; padding: 24px 28px 80px; }
+
+    /* Hero */
+    .hero {
+      background: linear-gradient(140deg, color-mix(in srgb, var(--cyan-bg) 75%, var(--card)), var(--card));
+      border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 24px 26px; margin-bottom: 20px;
+    }
+    .badges { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 10px; }
+    .tag {
+      display: inline-flex; align-items: center; gap: 4px;
+      font-size: 11.5px; font-weight: 700; padding: 3px 9px; border-radius: 99px;
+    }
+    .tag.cyan { background: var(--cyan-bg); color: var(--cyan); }
+    .tag.indigo { background: var(--indigo-bg); color: var(--indigo); }
+    .tag.green { background: var(--green-bg); color: var(--green); }
+    .tag.amber { background: var(--amber-bg); color: var(--amber); }
+    .tag.red { background: var(--red-bg); color: var(--red); }
+
+    .hero h2 { margin: 0 0 8px; font-size: 24px; line-height: 1.3; }
+    .hero p { margin: 0; color: var(--soft); }
+
+    .callout {
+      margin-top: 14px; padding: 13px 15px;
+      border-left: 3.5px solid var(--indigo);
+      background: color-mix(in srgb, var(--indigo-bg) 60%, var(--elev));
+      border-radius: 0 var(--rsm) var(--rsm) 0; font-size: 14px;
+    }
+    .callout-title { font-size: 11.5px; font-weight: 800; color: var(--indigo); text-transform: uppercase; letter-spacing: .05em; margin-bottom: 4px; }
+
+    /* Cards */
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 20px 22px; margin-bottom: 18px;
+    }
+    .card h3 { margin: 0 0 12px; font-size: 17px; display: flex; align-items: center; gap: 8px; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+
+    .kpi {
+      background: var(--elev); border: 1px solid var(--border);
+      border-radius: var(--rsm); padding: 14px;
+    }
+    .kpi-v { font-size: 23px; font-weight: 800; color: var(--cyan); line-height: 1.2; }
+    .kpi-l { font-size: 12px; color: var(--muted); margin-top: 3px; }
+    .kpi-s { font-size: 11.5px; color: var(--green); margin-top: 4px; font-weight: 600; }
+
+    /* Interactive Flow Stepper */
+    .stepper-rail {
+      display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px;
+      margin-bottom: 14px;
+    }
+    .step-node {
+      padding: 10px 8px; border-radius: var(--rsm); border: 1px solid var(--border);
+      background: var(--elev); cursor: pointer; text-align: center; transition: .15s;
+    }
+    .step-node:hover { border-color: var(--cyan); }
+    .step-node.active { background: var(--cyan-bg); border-color: var(--cyan); }
+    .step-idx { font-family: var(--mono); font-size: 11px; color: var(--cyan); font-weight: 800; }
+    .step-name { font-size: 12.5px; font-weight: 700; margin-top: 3px; line-height: 1.25; }
+    .step-panel {
+      background: var(--elev); border: 1px solid var(--border-hi);
+      border-radius: var(--rsm); padding: 16px 18px;
+    }
+
+    /* Mechanism Flow List */
+    .flow-list { display: grid; gap: 10px; }
+    .flow-item {
+      display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 12px;
+      padding: 12px 14px; border-radius: var(--rsm);
+      background: var(--elev); border: 1px solid var(--border);
+    }
+    .flow-badge {
+      width: 34px; height: 34px; border-radius: 9px;
+      background: var(--cyan-bg); color: var(--cyan);
+      font-family: var(--mono); font-weight: 800; font-size: 13px;
+      display: grid; place-items: center;
+    }
+    .flow-item h4 { margin: 0 0 3px; font-size: 14.5px; }
+    .flow-item p { margin: 0; font-size: 13.5px; color: var(--soft); }
+
+    /* Compare / Tradeoff Table */
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+    th { font-size: 12px; color: var(--muted); background: var(--elev); font-weight: 700; }
+    tr:last-child td { border-bottom: none; }
+
+    /* Inline highlight */
+    code {
+      font-family: var(--mono); font-size: .87em;
+      background: var(--cyan-bg); color: var(--cyan);
+      padding: 1px 6px; border-radius: 5px;
+    }
+
+    /* Q&A Accordion */
+    .qa {
+      border: 1px solid var(--border); border-radius: var(--rsm);
+      background: var(--elev); margin-bottom: 10px; overflow: hidden;
+    }
+    .qa.ok { border-color: rgba(52, 211, 153, 0.45); }
+    .qa-head {
+      padding: 13px 16px; display: flex; justify-content: space-between; align-items: flex-start;
+      gap: 12px; cursor: pointer;
+    }
+    .qa-head:hover { background: var(--card-2); }
+    .qa-q { font-weight: 700; font-size: 14.5px; line-height: 1.45; }
+    .qa-body { padding: 0 16px 15px; border-top: 1px solid var(--border); font-size: 14px; }
+    .qa-body ul { margin: 8px 0; padding-left: 18px; }
+    .qa-body li { margin-bottom: 5px; }
+    .qa-follow {
+      margin-top: 10px; padding: 10px 12px; border-radius: 8px;
+      background: var(--amber-bg); border: 1px solid rgba(251, 191, 36, 0.28);
+      font-size: 13.5px;
+    }
+    .qa-foot { display: flex; gap: 8px; margin-top: 12px; }
+    .hidden { display: none !important; }
+
+    /* Module Cards Grid */
+    .mod-card {
+      background: var(--elev); border: 1px solid var(--border);
+      border-radius: var(--rsm); padding: 15px 16px; cursor: pointer;
+      transition: .16s; display: flex; flex-direction: column; gap: 6px;
+    }
+    .mod-card:hover { border-color: var(--cyan); transform: translateY(-2px); }
+
+    /* Compact interview-only mode */
+    body.interview-only .detail-only { display: none !important; }
+
+    /* Bar visual */
+    .bar-row { display: grid; grid-template-columns: 180px 1fr 90px; gap: 10px; align-items: center; margin-bottom: 8px; font-size: 13px; }
+    .bar-bg { height: 13px; background: var(--card); border-radius: 99px; overflow: hidden; border: 1px solid var(--border); }
+    .bar-fg { height: 100%; border-radius: 99px; }
+
+    .foot-nav {
+      display: flex; justify-content: space-between; align-items: center;
+      margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border);
+    }
+
+    .mobile-btn { display: none; }
+    @media (max-width: 920px) {
+      .layout { grid-template-columns: 1fr; }
+      .sidebar { position: fixed; left: 0; top: 0; width: 276px; transform: translateX(-100%); transition: transform .2s; }
+      .sidebar.open { transform: translateX(0); }
+      .mobile-btn { display: inline-flex; }
+      .stepper-rail { grid-template-columns: repeat(2, 1fr); }
+      .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
+      .wrap { padding: 18px 16px 64px; }
+      .topbar { padding: 10px 16px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="logo">CA</div>
+        <div>
+          <h1>Coding Agent 全模块精讲</h1>
+          <p>讲透机制与权衡 · 不抠代码细节</p>
+        </div>
+      </div>
+
+      <div class="prog-box">
+        <div class="prog-top">
+          <span>面试掌握进度</span>
+          <strong id="progPct">0%</strong>
+        </div>
+        <div class="bar"><div class="bar-fill" id="progBar" style="width:0%"></div></div>
+        <div class="prog-sub" id="progText">0 / 0 道高频问答已掌握</div>
+      </div>
+
+      <input class="search-input" id="searchBox" type="search" placeholder="搜索模块或关键词（如 KV / 沙箱 / 回滚）..." />
+
+      <div class="nav-group">
+        <div class="nav-title">全局视图</div>
+        <button class="nav-btn active" data-target="overview">
+          <span class="nav-num">◎</span>
+          <span class="nav-label">项目全景 &amp; 7 步主流程</span>
+        </button>
+        <button class="nav-btn" data-target="drill">
+          <span class="nav-num">⚡</span>
+          <span class="nav-label">面试随机抽问自测</span>
+        </button>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-title">8 大核心模块拆解</div>
+        <div id="modNav"></div>
+      </div>
+
+      <div class="side-foot">
+        <button class="btn" id="themeBtn" style="flex:1">◐ 切换主题</button>
+        <button class="btn" id="resetBtn" title="清空掌握记录">↺ 重置</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div style="display:flex;align-items:center;gap:10px">
+          <button class="btn mobile-btn" id="menuBtn">☰ 目录</button>
+          <span class="crumb" id="crumb">项目全景 / 一次任务怎么跑完</span>
+        </div>
+        <div class="top-actions">
+          <button class="btn" id="modeToggleBtn" title="隐藏细节，只留核心思路与面试问答">🎯 切换：面试速背模式</button>
+          <button class="btn primary" id="quickDrillBtn">随机抽一道面试题</button>
+        </div>
+      </header>
+
+      <div class="wrap" id="appRoot"></div>
+    </main>
+  </div>
+
+<script>
+/* ==================== DATA: 7-STEP END-TO-END FLOW ==================== */
+const E2E_STEPS = [
+  {
+    idx: "STEP 1", name: "入口预检", module: "CLI / Desktop & Bootstrap",
+    what: "在建数据库、读 API Key、拷项目代码之前，先检查 Docker 引擎、镜像 SHA256、cgroup 资源限制能力以及状态目录是否位于项目之外。",
+    why: "Fail-Fast（快速失败）：环境不达标直接返回退出码 4 并列出阻塞项，绝不产生半截脏状态，也不会提前暴露或读取用户密钥。",
+    fallback: "缺少必要限制能力或镜像 ID 不匹配 → 直接阻断，不降级到宿主机裸跑。"
+  },
+  {
+    idx: "STEP 2", name: "沙箱准备", module: "Application & DockerWorkspace",
+    what: "获取单个 run 的独占文件锁；创建带归属标签的独立 Docker 命名卷，把原项目快照（排除 .git）导入任务卷；原项目目录全程不挂载进容器。",
+    why: "彻底物理隔离：Agent 在容器里无论怎么改文件、删库或跑坏测试，宿主机原项目都 0 字节受损；且 Windows 下 Linux 命名卷的 IO 比跨系统挂载快得多。",
+    fallback: "准备阶段如果超时或中断 → 转入待恢复状态，拒绝直接进入模型循环。"
+  },
+  {
+    idx: "STEP 3", name: "上下文构建", module: "ContextManager",
+    what: "从 SQLite 读取完整历史（永不覆盖原消息），按“完整工具批次”分组；用上次真实 provider 用量锚定估算当前 Token；未超限直接复用固定前缀（Pinned Prefix），超限才压回 65% 水位并做边界大输出指针化。",
+    why: "把多轮任务的 KV Cache 命中率拉到 96.58%，既省 90% 输入成本又大幅降低首字延迟。",
+    fallback: "连“所有用户消息 + 最新一轮”最小视图都塞不下时，直接触发上下文预算停止，绝不悄悄丢弃用户约束。"
+  },
+  {
+    idx: "STEP 4", name: "预算预留与流式推理", module: "ModelBudget & ModelProvider",
+    what: "先算本轮保守输入上界，扣除剩余 Token 和美元成本上限（--max-cost-usd），动态钳制本轮最大输出 Token，并在 SQLite 预占额度；随后发起 OpenAI 或 Anthropic 流式请求，等收到完整终止帧才解析工具调用，拿到真实用量后多退少补。",
+    why: "杜绝“流式截断执行半截工具”和“最后一轮跑飞超支”；中断丢 Usage 时保留保守预留额度防刷爆账单。",
+    fallback: "若输出非法 JSON 或被长度截断 → 整批不执行，把错误转成反馈消息让模型有界自修复。"
+  },
+  {
+    idx: "STEP 5", name: "工具调度与 3 阶段 Hook", module: "AgentLoop, Gateway & Policy",
+    what: "同轮连续只读工具真并发执行，遇到写工具/命令自动加写屏障；每个调用必经路径规范化 → 参数归一化 → 策略裁决（ALLOW/ASK/DENY）→ PreToolUse → 写意图落库 → 容器执行 → PostToolUse（改完立刻语法/Ruff检查）→ 顺序提交 SQLite。",
+    why: "只读加速、写操作保序、改错语法毫秒级反馈；同时支持预算过半收敛提醒与连续失败熔断，防死循环。",
+    fallback: "若触发 ask_writes 策略 → 暂停保存审批指纹退出进程；人类 approve 后由新进程重验指纹续接原任务卷。"
+  },
+  {
+    idx: "STEP 6", name: "交卷门禁与冻结导出", module: "StopHook & FrozenExport",
+    what: "模型准备结束时，StopHook 回扫历史确认没有残留未修的 Python 语法错误（有则打回重修，最多 2 次）；放行后把任务卷相对基线的改动导出为不可变冻结补丁（changes.patch + 文件内容哈希清单），保存成功才记为 COMPLETED。",
+    why: "防止模型留着语法报错就交卷；把运行产物冻结成自包含补丁，任务卷清理后仍可随时审阅和独立评分。",
+    fallback: "如果工具中途崩溃或超时导致工作区不确定 → 严禁导出补丁，保留现场转入 RECOVERY_REQUIRED。"
+  },
+  {
+    idx: "STEP 7", name: "受控写回与独立评分", module: "Applying / Rollback & DockerGrader",
+    what: "开发场景：人类审阅冻结补丁，执行全量原文件冲突检测 → 逐文件写意图日志并备份旧版 → 原子写回原项目（支持逐字节可逆回滚）。评测场景：把冻结补丁送进全新纯净容器，禁用 conftest 和插件自动加载跑隐藏测试，再用离线脚本做失败归因。",
+    why: "把风险最高的“改动真实代码”和“评估改得对不对”彻底隔离在 Agent 之外，做到可审计、可回滚、防作弊。",
+    fallback: "写回前只要有 1 个原文件被外部修改过，立刻拒绝（0 文件改动）；写到一半崩溃也能凭日志与备份精确回滚。"
+  }
+];
+
+/* ==================== DATA: 8 CORE MODULES ==================== */
+const MODULES = [
+  {
+    id: "m1", num: "01", short: "主控与调度循环",
+    title: "入口、Application 与 AgentLoop 主控循环",
+    tagline: "管“一次任务怎么稳稳跑完、怎么防重放、怎么防死循环、怎么不乱停”",
+    freq: "必考核心",
+    pain: "普通 Agent 脚本把锁、容器准备、LLM 循环、异常处理全揉在一个 while 循环里：一超时就重跑有副作用的工具、一暂停审批就把超时时间耗光、模型卡死就一直烧钱。",
+    elevator: "我们把控制面拆成两层：Application 负责进程级边界（独占文件锁、工作区准备、异步取消监测、收尾清理），AgentLoop 专注单次推理-工具状态推进；两者只依赖抽象协议（Protocol），不绑定 Docker 或具体模型 SDK，天然支持毫秒级内存单测和故障注入。",
+    steps: [
+      { title: "架构分层与依赖倒置", desc: "调用链严格单向：CLI/桌面端 → Application → AgentLoop → Model / Context / Gateway → Policy → Runner；状态统一走 SQLite 协议注入，核心层零外部框架耦合。" },
+      { title: "活跃时钟（ActiveClock）", desc: "审批模式下用户可能隔 10 分钟才点同意。系统把等待审批的时间从活跃耗时里剔除，避免人类审批慢误杀超时预算。" },
+      { title: "只读真并发 + 写操作屏障", desc: "同轮模型发来多个工具调用时，自动把连续的只读调用（列目录/读文件/搜索/仓库大纲）打包并发执行，一旦遇到改文件或跑命令立刻插入屏障排队，最终严格按模型原顺序写回 SQLite。临近熔断阈值时自动退化串行。" },
+      { title: "先出队再执行，杜绝非幂等重放", desc: "执行工具前先把调用从待办队列移除再触发容器；如果工具执行中途超时或被杀，系统直接标记为“需恢复（RECOVERY_REQUIRED）”而不是重试，防止写文件或执行脚本被重复跑两次。" },
+      { title: "三层防死循环机制", desc: "① 预算过半还没改过文件时，注入一次性收敛提醒；② 同一命令报错重复出现时，提示模型先改代码或换假设；③ 连续同类失败达上限直接熔断止损。" }
+    ],
+    edges: [
+      ["工具执行中途触发超时", "不记作普通预算耗尽，而是转入 RECOVERY_REQUIRED（执行不确定），禁止在容器可能还在写文件时导出补丁。"],
+      ["模型等待期间收到取消", "模型等待无本地副作用，直接中止网络流；若在工具执行期收到取消，则走协调器确认容器彻底停止。"],
+      ["批量工具中途停止", "还没轮到执行的剩余工具统一补记为 NOT_EXECUTED，确保历史里绝不出现缺少结果的悬挂 tool_call。"]
+    ],
+    qas: [
+      {
+        id: "m1-q1", q: "你们项目为什么不直接用现成的 LangGraph / AutoGen，而是自己写控制循环？",
+        ans: [
+          "Coding Agent 的核心难点根本不是“连几个节点调 LLM”，而是<strong>执行面隔离、工具意图落盘、容器归属核对、预算预留账本、以及 KV Cache 稳定性</strong>。",
+          "通用编排框架往往把状态藏在内存图里、默认宿主机跑工具，出了崩溃或并发取消很难做事务级恢复；我们用极轻的 Protocol 分层自研控制环，零黑盒且能用内存假 Runner 秒级跑完故障注入回归测试。"
+        ],
+        follow: "追问：多轮并发调用工具时怎么保证对话历史不乱？→ 并发只放行只读白名单，遇写工具自动加屏障，执行完毕后按模型原始输出顺序批量落库。"
+      },
+      {
+        id: "m1-q2", q: "Agent 经常陷入“疯狂读文件就是不改代码”或者“反复跑同一条报错命令”的死循环，你怎么处理的？",
+        ans: [
+          "不靠单一的最大轮数硬砍，而是做了<strong>三层渐进防循环</strong>：",
+          "1. <strong>半程收敛引导：</strong> 消耗超过一半轮次/Token/费用还没改代码，自动提醒模型锁定最强假设先动手（只提醒一次，不污染上下文）。",
+          "2. <strong>重复报错诊断：</strong> 上次改代码后如果同一条命令报同样的错，提示模型别再盲目重试。",
+          "3. <strong>连续失败硬熔断：</strong> 连续失败触顶立刻停机止损。"
+        ],
+        follow: "追问：超时发生在等模型和发生在跑工具，处理一样吗？→ 完全不一样！等模型超时无副作用，安全记预算耗尽并导出已有补丁；跑工具超时必须标 RECOVERY_REQUIRED，等人工协调确认容器停稳。"
+      }
+    ]
+  },
+  {
+    id: "m2", num: "02", short: "模型协议与预算账本",
+    title: "双供应商流式适配与账本级 Token / 美元预算控制",
+    tagline: "管“怎么把不同大模型接稳、怎么防止流断了乱执行、怎么死锁账单绝不超支”",
+    freq: "高频必问",
+    pain: "① OpenAI 和 Anthropic 的流式事件、思考块、缓存计费口径完全不同；② 模型输出半路截断或写出非法 JSON 容易搞崩任务；③ 只靠事后统计 Token，最后一轮或高缓存命中任务很容易预算失控或被误杀。",
+    elevator: "模型层把所有供应商统一成内部标准事件流，坚持“完整收到终止帧才解析工具调用”；预算层采用金融账本思路——发请求前按保守上界同时锁死 Token 和美元成本余额并动态钳制最大输出，收到真实用量后再多退少补。",
+    steps: [
+      { title: "OpenAI & Anthropic 双协议统一", desc: "屏蔽底层 SSE 差异：对 DeepSeek 透传思考流；对 Anthropic 完整保留带签名的 thinking 块原样回传，并在系统提示末尾、工具列表末尾、倒数第二条消息末尾自动打 3 个 Prompt Caching 断点；把 Anthropic 的“新鲜输入 + 缓存读 + 缓存写”相加对齐到 OpenAI 的总输入口径。" },
+      { title: "严格流验收与有界自修复", desc: "设置单轮字节和事件数上限防死循环；必须收完正常终止帧才拼接 JSON（拒绝重复字段和 NaN，内部重新生成独立 tool_call_id 不信任供应商 ID）。如果 JSON 语法错或被长度截断，整批拒不执行，自动把报错反馈给模型重试修复。" },
+      { title: "先预留、后结算（Reserve-then-Settle）", desc: "发请求前先估算输入上界（若有历史真实回执则锚定上次真实用量 + 尾部增量），算出剩余 Token 余额与剩余美元成本能买得起的最大输出，动态回填请求上限并在 SQLite 预占；收到服务端真实 Usage 后再按实结算、释放多占的额度。" },
+      { title: "为什么同时要有美元上限（--max-cost-usd）", desc: "SWE-bench 实测发现：KV 命中率 96.6% 时，缓存输入便宜约 10 倍，很多任务只花了几分钱却撞到 100 万总 Token 上限被砍停！因此引入精确十进制（Decimal）+ 带有效期的价格表，按真实美元余额精准控制。" }
+    ],
+    edges: [
+      ["流式请求中途网络中断或被 Ctrl+C 取消", "即使中断也尽量保留已收到的 Usage；若完全拿不到真实用量，账本保留保守预留额度不释放，防止反复超时白嫖超预算。"],
+      ["底层 HTTP 报错含 API Key 或 Header", "模型层捕获所有异常并统一脱敏为标准错误码，绝不把密钥或原始响应泄露进日志或对话。"],
+      ["子代理并发请求抢预算", "子代理预留额度时强制先扣除“父代理收尾预留空间”，保证子代理绝不会把主 Agent 最后的总结与合并额度吃光。"]
+    ],
+    qas: [
+      {
+        id: "m2-q1", q: "你们同时接了 OpenAI 兼容和 Anthropic 原生流，两家协议最大的坑在哪？",
+        ans: [
+          "主要有四个坑：",
+          "1. <strong>Usage 口径陷阱：</strong> OpenAI 的输入 Token 包含缓存命中，而 Anthropic 的 <code>input_tokens</code> 只算未命中部分，必须把 cache_read 和 cache_creation 加回来口径才一致。",
+          "2. <strong>Thinking 块回传：</strong> Anthropic 的思考块带服务端签名，后续轮次必须原样结构化回传，不能只拼纯文本。",
+          "3. <strong>缓存机制不同：</strong> DeepSeek/OpenAI 自动前缀缓存；Anthropic 必须手动在系统提示、工具和倒数第二条消息打 <code>ephemeral</code> 缓存断点。",
+          "4. <strong>工具结果格式：</strong> Anthropic 没有独立 tool 角色，必须把多个 tool_result 合并包装成 user 消息块。"
+        ],
+        follow: "追问：为什么不能流式边收到工具参数边执行？→ 因为半路可能截断、网络断开或整批里后面某个 JSON 解析失败，必须收完终止帧整批验收通过再执行，防止半批脏副作用。"
+      },
+      {
+        id: "m2-q2", q: "怎么保证 Coding Agent 绝对不会跑飞刷爆 API 账单？",
+        ans: [
+          "事后累加 Token 是防不住的（最后一轮发大包或断流漏记账都会超支）。",
+          "我们做成<strong>先预留、后结算的 SQLite 账本</strong>：发请求前就按最坏情况（0% 缓存命中）预占 Token 和精确十进制美元额度，并把本轮的 <code>max_tokens</code> 动态压到余额买得起的范围内；收到真实账单再释放多预留的差额；断流丢账单则不释放预留。"
+        ],
+        follow: "追问：为什么还要单独做 --max-cost-usd，光限制总 Token 不行吗？→ 高 KV 命中场景下缓存输入极便宜，纯限总 Token 会误杀明明很便宜的任务（我们 28 题评测里 11/18 未解题就踩过这个坑）。"
+      }
+    ]
+  },
+  {
+    id: "m3", num: "03", short: "上下文与 KV Cache",
+    title: "上下文治理、96.58% KV Cache 命中率与压缩算法",
+    tagline: "管“对话越来越长怎么不爆窗、不丢关键信息、还能保住 96%+ 缓存命中率”",
+    freq: "最高频杀手锏",
+    pain: "Coding Agent 跑 20~40 轮动辄十几万 Token。一旦触发普通的“滑动窗口”或“每轮重新摘要”，消息前缀轮轮变，导致服务端 KV Cache 几乎 0 命中，延迟和成本直接翻 5~10 倍！",
+    elevator: "我们坚持“原始历史只追加不覆盖 + 原子工具分组不拆散”，用 Pinned-Prefix（固定压缩前缀）+ 65% 滞回水位 + 压缩边界大输出卸载三板斧，把 28 题 SWE-bench 的 KV Cache 命中率推到 96.58%（反超 pi 1.5.2），缓存未命中 Token 直降 51.8%。",
+    steps: [
+      { title: "不引入重型 Tokenizer 的精准估算", desc: "记录每轮发出去的消息清单和服务端真实返回的输入 Token；下一轮只要前缀对得上，就拿上次真实 Token 当锚点，只粗估尾巴新加的少量消息。既免维护多套 Tokenizer，误差又极小。" },
+      { title: "压缩触发：一口气压到 65% 并钉死前缀（Pinned Prefix）", desc: "没超输入上限时绝不压缩；一旦超限，保留全部用户指令 + 最近完整轮次，把保留窗口一口气压到上限的 ~65%（而不是 99%），然后把这段压缩后的前缀缓存钉死。接下来十几轮只需不断往尾部追加新消息，前缀 1 字节不变，KV Cache 持续满血命中！" },
+      { title: "压缩边界 Observation Masking", desc: "只在被迫重建前缀的那一次压缩瞬间，顺手把老轮次里超过 4 KiB 的大工具输出存成只读文件，消息里只留紧凑文件指针（模型需要时还能按指针分页读回）。平时绝不修改历史中间的旧消息，避免破坏缓存。" },
+      { title: "双路径摘要 + 防提示词注入隔离", desc: "支持两种压缩：① 确定性证据摘要（0 模型费用，精准提取路径、文件哈希和报错尾行，100% 可复现）；② 结构化模型摘要（调用同预算模型总结，强制校验每条结论必须引用真实存在的消息 ID 防幻觉）。两种摘要都以 assistant 角色注入，带明确“不可信历史摘要”警示头，所有原始 user 消息永久受保护。" },
+      { title: "v7 稳定 System Prompt & 显式项目记忆", desc: "系统提示按固定顺序拼接启用的静态工具指引（故意不包含动态加载的 MCP 工具，防中途改前缀破缓存）；跨运行项目记忆默认关闭，需显式启用且评测时保持关闭防串题。" }
+    ],
+    edges: [
+      ["裁剪会不会拆散 tool_call 和 tool_result？", "绝不会！选择前先把全历史聚合成“assistant + 对应全部 tool_result”原子组，任何裁剪与保护均以整组为单位。"],
+      ["快撞到总 Token 预算时怎么处理？", "动态收紧本轮输入上限，主动提前触发压缩给模型留出输出空间，而不是坐等下一轮直接预算报错死亡。"],
+      ["动态激活了新 MCP 工具怎么办？", "工具清单变化会自动重算信封哈希并清空旧的 Pinned Prefix，保证上下文一致性。"]
+    ],
+    qas: [
+      {
+        id: "m3-q1", q: "你们怎么把 KV Cache 命中率做到 96.58% 的？和普通压缩方案有什么本质区别？",
+        ans: [
+          "普通方案的致命伤是<strong>频繁改动历史前缀</strong>（比如滑窗每轮踢掉最老一轮，或者每轮把 N 轮前的输出替换成省略号），结果每次请求都要重算整段 KV Cache。",
+          "我们的核心思路就一句话：<strong>平时绝对只追加（Append-only），迫不得已压缩时一次压透（65% 滞回水位），把大输出卸载也打包在这一瞬间做完，然后钉死新前缀再连续白嫖十几轮缓存</strong>。同时保持 System Prompt 和工具顺序静态不变。",
+          "实测效果：固定前缀改造让开思考消融的缓存未命中输入直降 <strong>51.8%</strong>，28 题平均 KV 命中率 <strong>96.58%</strong>，超过极简工具对手 <code>pi 1.5.2</code>（96.21%）。"
+        ],
+        follow: "追问：压缩丢了以前读过的文件哈希，模型改文件岂不是要重读？→ 我们的确定性证据摘要专门为 read_file 保留了行号范围和文件哈希，且工具网关还能直接从 SQLite 查最近读取记录自动补齐哈希！"
+      },
+      {
+        id: "m3-q2", q: "用大模型自己总结历史上下文（Structured Summary）不怕它产生幻觉、或者被代码里的恶意注释提示词注入吗？",
+        ans: [
+          "做了三道护栏：",
+          "1. <strong>强制溯源引用：</strong> 要求摘要输出结构化 JSON 并附带引用的原始消息 ID，系统校验每个 ID 必须真实存在于被压缩轮次中，防凭空编造。",
+          "2. <strong>不可信隔离与降权：</strong> 摘要消息强制带 <code>UNTRUSTED HISTORICAL SUMMARY</code> 警示头、以 assistant 身份插入，且所有原始用户指令永远不被裁剪。",
+          "3. <strong>原始事实不覆写：</strong> SQLite 里保留 100% 原始消息，摘要只是派生视图事件，可随时审计复查。"
+        ],
+        follow: ""
+      }
+    ]
+  },
+  {
+    id: "m4", num: "04", short: "工具网关与 3 阶段 Hooks",
+    title: "工具网关、三层容错编辑、3 阶段 Hooks 与代码智能",
+    tagline: "管“怎么让模型找代码更快、改代码更准、改错语法立刻知道、不交带伤补丁”",
+    freq: "必考落地",
+    pain: "① 模型极易数错行号，纯精确替换又常因少一个空格失败，模糊替换又容易改错地方；② 改完语法报错要等下一轮跑 pytest 才发现，浪费轮次；③ 强类型工具在非思考模型上容易传错参数名。",
+    elevator: "工具设计原则是“对无歧义小失误做确定性容错，对有风险歧义绝不胡乱猜测”：三层严格唯一匹配 + 乐观锁护航编辑，3 阶段 Hook 把语法检查前置到编辑瞬间和交卷门禁，再用 AST 依赖排序 RepoMap 与数据驱动的 Search 归一化降低探索摩擦。",
+    steps: [
+      { title: "统一工具网关（Gateway）", desc: "所有工具必经同一流水线：路径防穿越规范化 → 参数归一化 → 乐观锁哈希补全 → Pydantic 强校验（失败返回带约束说明的中文纠错）→ Policy 裁决 → PreHook → 意图落库 → 执行 → PostHook → 紧凑结果落库。" },
+      { title: "edit_file：三层严格唯一匹配 + 乐观锁", desc: "要求先读后改（绑定文件哈希，防止凭过时记忆覆写；如果之前读过，网关会自动帮模型填好哈希）。替换按三层递进：L1 逐字节精确 → L2 忽略行尾空白 → L3 多行整体缩进平移（单行和 Tab 缩进禁止平移）。无论哪一层，只要全文匹配到 2 处及以上立刻报错拒改！成功后立刻返回 2KiB 紧凑 Diff，省去模型再读一遍确认。" },
+      { title: "完整 3 阶段 Hook 生命周期", desc: "• PreToolUse：策略通过后、执行前确定性拦截或警告。<br>• PostToolUse：改完 Python 文件立刻在容器内无执行编译检查语法（可选叠加 Ruff 诊断），错误行号直接塞进本次返回结果，省去 1~2 轮盲跑。<br>• StopHook：模型宣布完成准备交卷时，回扫历史若还有未修复的语法错误文件，在预算内自动打回让它修完再交（最多打回 2 次）。" },
+      { title: "多语言 Repo Map 与符号搜索", desc: "RepoMap 用 Python AST（及其他语言的 tree-sitter / 正则回退）提取全仓类与函数签名，按文件被 import 引用的次数（入度）降序排列，按 Token 上限截断——模型一眼就能看到仓库核心骨架。Search 支持普通文本/正则/glob 过滤，以及 Python 跨文件定义和导入别名引用追踪。" },
+      { title: "从评测失败反推的 Search 参数归一化", desc: "28 题评测归因发现：关闭思考的模型一半参数错误都出在 search（把 query 写成 pattern、传空 path、在定义搜索里写 def foo()）。于是网关在校验前对这几类零歧义写法做静默归一化，立刻消掉大量无效报错。" }
+    ],
+    edges: [
+      ["模型没读过文件就直接 edit_file", "直接拦截返回 EDIT_REQUIRES_READ，逼模型先 read_file 拿到真实上下文与版本哈希。"],
+      ["StopHook 打回后模型还是修不好怎么办？", "硬限最多打回 2 次且校验剩余 Token/美元预算，防无限死循环；钩子本身带 5 秒超时保护。"],
+      ["工具输出几十 KB 撑爆上下文怎么办？", "分页读取默认 80 行 / 6KiB；大输出落盘返回 artifact 引用指针，模型可按需分页续读。"]
+    ],
+    qas: [
+      {
+        id: "m4-q1", q: "Coding Agent 的改代码工具（edit_file），全文件重写、行号替换、Unified Diff、Search/Replace 怎么选？",
+        ans: [
+          "全文件重写太费输出 Token 且容易写到一半偷懒省略；行号和 Unified Diff 要求模型精准数行号，LLM 极易算错。",
+          "我们主力用 <strong>Search/Replace（精确上下文替换）</strong>，并针对 LLM 最常见的两个小失误（漏行尾空格、整体缩进差几格）做了<strong>三层严格唯一匹配</strong>：绝不做“80% 相似度模糊猜测”，每一层都必须全局唯一，多处匹配立刻报错要求补充上下文；同时绑定文件哈希乐观锁，改完即附带紧凑 Diff 和语法诊断。"
+        ],
+        follow: "追问：为什么 PostToolUse 的语法检查也要放容器里跑，不在宿主机 Python 跑？→ 一来坚守宿主机绝不碰项目字节的安全底线；二来容器里用的是项目对应版本的 Python（比如项目是 3.10 而宿主机是 3.12），且只做 compile 不 import 执行代码。"
+      },
+      {
+        id: "m4-q2", q: "既然 bash 什么都能干，为什么还要大费周章做 read_file、search、edit_file、repo_map 这么多结构化工具？",
+        ans: [
+          "bash 是个黑盒，带来 4 个硬伤：<strong>① 无法安全并发</strong>（你不知道哪条命令只读、哪条会改文件）；<strong>② 无法细粒度审批与只读模式</strong>；<strong>③ 无法挂编辑后语法 Hook 和文件哈希乐观锁</strong>；<strong>④ 无法做精准的参数审计和有界分页</strong>。",
+          "当然我们也实测发现：非思考弱模型对强类型工具参数摩擦较大，需要配合参数归一化；而在思考模式下，结构化工具威力巨大（8 题消融解决率直接干到 62.5%）。"
+        ],
+        follow: ""
+      }
+    ]
+  },
+  {
+    id: "m5", num: "05", short: "沙箱安全与指纹审批",
+    title: "Docker 零信任沙箱、持久 Shell 安全与一次性审批",
+    tagline: "管“就算项目代码带毒或模型被提示词注入，怎么保证宿主机毫发无伤”",
+    freq: "安全必考亮点",
+    pain: "Coding Agent 要执行陌生仓库里的任意测试和脚本。一旦存在恶意代码或 Prompt Injection，宿主机运行会直接泄露 API Key、改坏 .git、外泄公司源码甚至发起内网攻击。",
+    elevator: "我们构建了五道纵深防线：全隔离无外网 Docker 命名卷、不可变安全启动计划、持久 Shell 下的 Linux 内核双向进程鉴权与孤儿进程清剿、防穿越路径白名单、以及一次性全参数指纹绑定的人工审批机制。",
+    steps: [
+      { title: "独立任务卷 + 极限加固容器", desc: "宿主机原项目绝不 bind-mount 进容器，而是复制进命名卷；容器强制断网（--network=none 且清空所有大小写代理变量）、只读根文件系统、非 root UID 10001、移除全部 Linux Capabilities、禁止提权、限制 CPU/内存/禁 Swap/PID 上限防 Fork 炸弹、/tmp 禁止执行二进制，并全局注入 SHELLOPTS=pipefail 防止管道命令吞掉测试失败退出码。" },
+      { title: "复用任务容器 + 持久 Bash + 后台进程", desc: "为免每条命令都重建容器且支持连续命令共享目录和环境变量，任务容器常驻运行；同时支持有界后台任务（如起 dev server 后 poll 输出再 stop），任务结束强制回收。" },
+      { title: "内核级防伪造：持久 Shell 双向认证（高分亮点）", desc: "容器内 PID 1 开了一个本地 Socket 管持久 Bash。为防止恶意测试代码偷偷连这个 Socket 伪造命令，PID 1 利用 Linux 内核的 SO_PEERCRED 查对端真实 PID，并核对它的父进程 PPID 必须等于 0——在 Linux PID Namespace 里，只有宿主机通过 docker exec 注入的可信控制进程父进程在容器外（PPID=0），容器里恶意代码派生的进程 PPID 必然 >=1！每次命令结束还会清剿全部游离孤儿进程。" },
+      { title: "路径与配置零信任", desc: "严格禁止访问绝对路径、..、.git、.harness 和 Windows 保留设备名；控制面绝不自动读取目标仓库里的配置文件或插件，杜绝仓库配置投毒。" },
+      { title: "一次性全指纹绑定审批（ask_writes / plan_only）", desc: "支持只读规划模式（plan_only）和写入暂停审批（ask_writes）。审批记录强绑定操作、规范化参数哈希、策略版本和 TTL 有效期；approve 只落库决定不执行，真正 continue 消费时由控制面自己查库重验三方哈希并一次性标记已消费，绝不信模型声称的审批 ID。" }
+    ],
+    edges: [
+      ["管道命令 pytest | head 导致失败变退出码 0", "容器环境变量注入 SHELLOPTS=pipefail，连复用容器里的 exec Bash 也自动生效，真实暴露失败。"],
+      ["审批暂停期间任务卷里的文件被改了", "继续执行时仍绑定审批当时的文件哈希，底层乐观锁检测到文件变了直接拒绝执行。"],
+      ["模型试图在容器里启动守护进程偷偷驻留", "每条前台命令结束 PID 1 都会扫进程树强制清理非白名单孤儿进程，并支持全量进程审计。"]
+    ],
+    qas: [
+      {
+        id: "m5-q1", q: "Coding Agent 要跑用户项目里的测试和命令，你是怎么保证宿主机安全的？为什么不直接 bind-mount 挂载目录？",
+        ans: [
+          "核心是<strong>物理隔离 + 最小权限 + 零凭据入容器</strong>：API Key 只留宿主机；容器断网、非 root、只读根、限资源、禁提权。",
+          "<strong>不用 bind-mount 的 3 个原因：</strong> ① 防止恶意代码直接改坏宿主机文件和 .git 无法挽回；② 防止在宿主机建恶意符号链接逃逸；③ Windows Docker Desktop 下 bind-mount 跨系统 IO 极慢，复制进 Linux 命名卷跑测试快一个数量级。"
+        ],
+        follow: "追问：复用容器跑持久 Bash 时，怎么防止容器里的测试脚本连上你的控制 Socket 伪造指令？→ 讲出 <strong>SO_PEERCRED + Linux PID Namespace 的 PPID==0 校验</strong>，只放行宿主机 docker exec 进来的进程，这是极硬核的系统安全加分点！"
+      },
+      {
+        id: "m5-q2", q: "人工审批（Human-in-the-loop）怎么做才不会被绕过或重放？",
+        ans: [
+          "把审批做成<strong>“全指纹绑定 + 审批执行解耦 + 一次性消费”</strong>：批准的不是“允许改文件”，而是“允许对这个参数哈希 + 这个策略版本 + 有效期内的这一次操作”；执行前控制面按受控操作 ID 自己查 SQLite 重算哈希核对，绝不信模型嘴里说的 approval_id，消费完即作废。"
+        ],
+        follow: ""
+      }
+    ]
+  },
+  {
+    id: "m6", num: "06", short: "状态机、恢复与原子回写",
+    title: "SQLite Schema 7 状态机、崩溃协调与 WAL 级宿主机回写/回滚",
+    tagline: "管“突然断电或 kill -9 怎么不丢不乱、跨进程取消怎么靠谱、写回原项目怎么绝不写花”",
+    freq: "架构加分核心",
+    pain: "普通 Agent 用 JSONL 追加日志、直接覆盖宿主机文件：进程一崩状态脑裂、工具到底跑没跑完不知道、改到一半原项目一片狼藉还回滚不了。",
+    elevator: "把 Agent 控制面当成事务型数据库来做：SQLite Schema 7 是唯一事实源，严禁在事务内等外部 IO；崩溃后靠持久化容器标签核对停止、宁可标 UNKNOWN 也绝不盲目重放；宿主机写回引入类 WAL 意图日志和私有备份槽，全程支持冲突拦截和逐字节可逆回滚。",
+    steps: [
+      { title: "SQLite Schema 7 事实源 + 短事务铁律", desc: "会话、运行、消息、工具尝试、预算账本、审批、记忆、评测、回写与回滚全在 SQLite 里（支持旧库 1→7 平滑事务升级）。每次状态变化和审计事件同事务原子提交，但**绝不在 SQLite 写事务内等待模型或 Docker IO**，彻底杜绝锁表。" },
+      { title: "工具意图落盘与崩溃协调（resume）", desc: "每个工具执行前先落 PREPARED 意图，创建确定性命名的容器拿到 ID 后记 STARTED。万一中途崩溃，重启执行 resume：先抢 run 锁、按 Docker 归属标签核实并停掉遗留容器、缺少可信完整结果的尝试诚实标 UNKNOWN，绝不猜测或自动重跑！返回带 observation_hash 的报告，由人工确认后选择无损续跑、放弃或基于检查点另开新任务。" },
+      { title: "两阶段跨进程取消确认", desc: "另一终端执行 cancel 先往 SQLite 写取消请求，若控制器还活着则返回 CANCEL_PENDING（绝不撒谎说已取消）；主控制器 50ms 监测到后停止新调度并协调容器停稳，确认所有进程停止后才提交 CANCELLED（退出码 130）。" },
+      { title: "类 WAL 的宿主机受控回写与可逆回滚", desc: "改完代码不会直接覆盖原项目：先 review-apply 核对差异 → prepare-apply 生成独立方案与审批 → apply 执行时，<strong>先遍历检查全部目标文件的当前哈希和目录身份</strong>（有 1 个冲突就全拒），再逐文件写 SQLite INTENT 日志、把旧版移入私有备份槽、原子替换落盘。哪怕写到第 4/10 个文件断电，也能精确核对日志与备份，执行完全可逆的 rollback！" },
+      { title: "隐私优先的 OTLP 追踪导出", desc: "基于 SQLite 只读快照导出标准 OTLP JSON 分层 Span（含并发工具批次链接），只含耗时、用量、退出码和参数哈希；源码、任务正文和异常细节默认留在本地，可直接安全接入企业监控。" }
+    ],
+    edges: [
+      ["为什么确认放弃或恢复必须传 observation_hash？", "乐观并发控制（CAS）：确保你做决定时看到的就是最新现场状态，防止看旧报告误操作新状态。"],
+      ["只读分析脚本和桌面 UI 会阻塞主循环写入吗？", "不会！只读查询全部走独立只读快照连接（?mode=ro + query_only），绝不触发迁移或抢写锁。"],
+      ["回滚做到一半又被取消或崩溃怎么办？", "系统保留原备份和被替换版两套快照，支持 prepare-rollback-continuation 为剩余文件生成续回滚方案。"]
+    ],
+    qas: [
+      {
+        id: "m6-q1", q: "如果 Agent 跑工具跑了一半宿主机突然断电/被杀，重启后你们怎么恢复？为什么不自动重试刚才那个工具？",
+        ans: [
+          "<strong>绝不能自动重跑！</strong>因为容器里的命令可能已经产生了一半或全部副作用（如追加写入、迁移脚本），重跑会破坏状态。",
+          "我们的做法是：启动前已写好意图记录和带归属标签的确定性容器名 → 重启后 <code>resume</code> 核对标签停掉遗留容器 → 拿不到完整结果的诚实记为 <code>UNKNOWN</code>，保持 <code>RECOVERY_REQUIRED</code> → 算出当前现场指纹 <code>observation_hash</code>，让人工确认是恢复已捕获结果继续、放弃、还是从快照重开新任务。"
+        ],
+        follow: "追问：SQLite 在异步 asyncio 程序里不怕锁表吗？→ 单 run 文件独占锁 + 事务内严禁 await 任何网络/Docker IO（全是微秒级短事务）+ 只读查询走独立只读快照，完全不锁表。"
+      },
+      {
+        id: "m6-q2", q: "Agent 改完 10 个文件，写回用户原项目时写到第 4 个崩了或者用户期间改过文件怎么办？",
+        ans: [
+          "我们把回写做成了<strong>类数据库 WAL 事务</strong>：",
+          "1. 动第 1 个文件前先全量校验全部 10 个文件的哈希、权限和父目录身份（防符号链接替换），只要有 1 个文件被外部动过就直接拒绝，0 文件受影响。",
+          "2. 每改 1 个文件前先记 SQLite INTENT 日志并把原文件备份到私有槽位，再原子替换。",
+          "3. 中途崩溃或取消后，可核对日志、当前文件和备份槽，走独立审批完成逐字节无损回滚。"
+        ],
+        follow: ""
+      }
+    ]
+  },
+  {
+    id: "m7", num: "07", short: "Subagents 与 MCP 治理",
+    title: "隔离卷 Subagent 编排、补丁冲突合并与 MCP 延迟加载",
+    tagline: "管“多智能体怎么并行干活不踩脏彼此代码、外部工具太多怎么不撑爆上下文”",
+    freq: "前沿热点",
+    pain: "① 多个子 Agent 共享同一个目录改代码会互相覆盖，子代理还会把父代理预算烧光或把探索噪音倒进主上下文；② 接入几十上百个 MCP 工具会吃掉上万 Token 且引入外部密钥泄露风险。",
+    elevator: "多智能体按权限与存储硬隔离划分 3 种角色，可写子代理独占克隆 Docker 卷、干完冻结补丁由主 Agent 三方哈希查冲突后再合入；MCP 工具仅从可信用户配置加载、超阈值自动切 search_tools 按需延迟激活，并做全路径凭据脱敏。",
+    steps: [
+      { title: "3 种角色清晰隔离", desc: "• researcher：只读挂载父卷（零克隆开销），只允许读文件和搜索，负责深度调研。<br>• reviewer：只读挂载父卷，可额外跑只读诊断和检查命令，负责独立审查。<br>• implementer：先等父卷静止，克隆出独立 Docker 卷（同时保留 project 工作副本和 baseline 基线快照），在隔离卷里自由修改和测试。" },
+      { title: "冻结补丁 + 三方哈希冲突合并", desc: "implementer 完成后把相对 baseline 的改动冻结成候选补丁，然后立刻销毁克隆卷（哪怕创建中途被取消也会可靠清理，0 卷残留）。主 Agent 看完浓缩报告（截断 <=4000 字）后，显式调用 apply_subagent_patch：逐文件核对“父卷当前哈希 == 克隆时基线哈希”，若期间主 Agent 也改过同一文件则直接拦截防覆盖！" },
+      { title: "共享预算防饿死 + 尾轮强制收敛", desc: "子代理全部花费记入父 run 同一账本，但预留时强制扣出父代理收尾空间；最多并发 2 个子代理；当子代理走到最后一轮或工具次数用尽时，协议层直接清空工具列表（tools=[]），逼它乖乖输出总结文字而不浪费最后一轮调工具。" },
+      { title: "MCP 延迟加载（search_tools）与安全治理", desc: "外部工具数超过阈值自动切换延迟模式：初始只给模型 1 个 search_tools 元工具，搜到什么再持久化激活什么（崩溃续接也能恢复已激活列表）。强制 mcp__server__tool 命名空间防冒充内置工具；绝不读目标项目里的 MCP 配置；自动把环境变量密钥从描述和返回值里脱敏为 [redacted]；外部写工具同样受策略审批与中断不确定保护。" }
+    ],
+    edges: [
+      ["简单单文件修改该不该派 Subagent？", "不该！v7 Prompt 明确指引单文件直接改，只在需要独立深度调研、多文件隔离实现或独立审查时才派发，省去冷启动开销。"],
+      ["子代理触发了需要审批的危险操作怎么办？", "子代理不允许自己弹窗，策略返回非 ALLOW 时直接拒掉并返回给父 Agent 决定。"],
+      ["外部 MCP 写工具（如发 PR）在半路超时或被取消？", "与本地写工具一视同仁，直接抛 ExecutionUncertain，绝不假设远端没生效。"]
+    ],
+    qas: [
+      {
+        id: "m7-q1", q: "多智能体（Subagent）最容易踩的两个坑——“并发写文件打架”和“子代理把预算吃光”，你们怎么解的？",
+        ans: [
+          "<strong>1. 解决写冲突（Clone → Freeze → 3-Way Check Merge）：</strong> 只读角色共享只读卷，可写 implementer 先等父卷静止再克隆独立 Docker 卷（带 baseline 快照），改完冻结补丁立刻删卷；主 Agent 显式合入时校验父卷当前文件哈希必须等于克隆基线哈希，有冲突直接拦住绝不静默覆盖。",
+          "<strong>2. 解决预算和上下文失控：</strong> 子代理记入父账本但预留时强行保留父代理收尾额度；子代理中间探索全在独立窗口里，只给主 Agent 返回 ≤4000 字精炼报告，不污染主代理 KV Cache。"
+        ],
+        follow: ""
+      },
+      {
+        id: "m7-q2", q: "接入很多 MCP 工具后，工具描述把上下文塞爆了怎么办？还有哪些安全风险？",
+        ans: [
+          "<strong>防撑爆：</strong> 超过阈值自动切延迟模式，只暴露 <code>search_tools</code>，按需检索激活并持久化到事件流。",
+          "<strong>防风险 4 招：</strong> 绝不读目标仓库的 MCP 配置防投毒；强制命名空间前缀防劫持内置工具；自动脱敏所有配置密钥为 <code>[redacted]</code> 且大结果落盘；非只读 MCP 工具纳入统一策略审批和中断保护。"
+        ],
+        follow: ""
+      }
+    ]
+  },
+  {
+    id: "m8", num: "08", short: "防作弊评测与实测闭环",
+    title: "防作弊独立评测、SWE-bench 对照消融与轨迹归因飞轮",
+    tagline: "管“怎么用硬数据证明 Agent 真变强了、防模型作弊、以及怎么靠归因驱动迭代”",
+    freq: "面试压轴王牌",
+    pain: "只看几个 Demo 或听模型自己说“测试通过了”完全不可信——模型可能改坏测试、塞 conftest.py 作弊，或者升级一堆功能其实根本没提升还更贵。",
+    elevator: "我们建了零模型独立防作弊 DockerGrader、跑通了 local10（10/10）与 SWE-bench Lite 28 题配对对照（KV 命中 96.58% 反超 pi 1.5.2）及 8 题消融（解决率 25%→62.5%，0 故障），并用离线 11 类失败归因脚本形成“评测 → 定位短板 → 精准修工程 → 复测”的数据飞轮。",
+    steps: [
+      { title: "四重反作弊评分器（DockerGrader）", desc: "① Agent 跑完一律标 NOT_GRADED，绝不把自测当成绩；② 隐藏评分测试在 Agent 运行期完全不可见；③ 评分时建全新纯净容器卷，仅导入冻结补丁并校验没越界改测试文件；④ 跑 pytest 时禁用插件自动加载、禁用 conftest.py、忽略仓库内 pytest.ini/pyproject.toml，彻底封杀奖励作弊！" },
+      { title: "先验评分器，再评 Agent（local10 30 项对照）", desc: "自建 10 题开发集先跑 30 项基线验证：10 份原始代码全败、10 份空补丁全败、10 份参考修复全过，先证明题库和评分器没有假阳性；随后 DeepSeek Flash 首次作答 10/10（20/20 测试全过，总花费约 ¥0.0381）。" },
+      { title: "SWE-bench Lite 28 题严格同条件对照（关思考）", desc: "覆盖 Flask/pytest/SymPy/Pylint/Sphinx 五仓，同预算对比外部标杆 pi 1.5.2：我们 KV 命中率 96.58% 三方最高（较旧版未命中 -13.6%）、有效补丁 27/28（高于 pi 的 25/28）、0 基础设施/语法故障，独立解出 3~4 道 pi 没解出的题。" },
+      { title: "SWE-bench 8 题消融（开思考爆发）", desc: "同一子集阶梯对比：pi 关思考 2/8 (25%) → 我们关思考 3/8 (37.5%) → 我们旧版开思考 4/8 (50%，未命中降 51.8%) → 我们新版 U1-U8+v7 开思考 <strong>5/8 (62.5%)</strong>，0 故障、并发读 58 批（+38.1%）、单题 Token 还降了 23.6%！" },
+      { title: "离线 11 类失败归因飞轮（最打动面试官的故事）", desc: "离线只读分析 SQLite 自动把未解题分类（如：改前耗尽预算、改后耗尽预算、改完未验证、编辑摩擦过高、本地过但隐藏测试挂）。直接靠它挖出 28 题关思考的两个真瓶颈——① search 占了一半参数报错 → 落地 search 归一化；② 11/18 题钱没花几分却撞 100 万总 Token 上限 → 落地 --max-cost-usd 成本上限！" }
+    ],
+    edges: [
+      ["28 题关思考里 pi 过了 12/28，你们原始 10/28（滤测 11/28），面试怎么圆？", "千万别回避，这恰恰是最显高级工程素养的亮点！坦诚归因：pi 极简 bash+edit 对非思考模型参数摩擦小，而我们借归因器精准定位到 search 报错与总 Token 误杀两项短板并立即修复，同时 8 题消融证明开启思考后结构化工具反超至 62.5%！"],
+      ["最难的一类失败是什么？", "incorrect_fix_passed_local_checks（本地自测过了但隐藏测试挂了）：通常因为自写复现太浅、修表面没修根因、或测了系统预装旧包而非工作区源码。"],
+      ["Windows 真容器全量集成验收情况？", "52 passed, 0 failed（1 POSIX-only skipped），覆盖持久 Shell、后台回收、子代理冲突、崩溃恢复、跨进程取消和审批回写，跑完宿主机残留容器和卷严格为 0。"]
+    ],
+    qas: [
+      {
+        id: "m8-q1", q: "你们怎么评估 Coding Agent 改得好不好？怎么防止模型作弊（Reward Hacking）？",
+        ans: [
+          "<strong>三层评测：</strong> 内存契约单测 + 自建 local10（先跑 30 项原始/空/参考对照验证评分器区分度）+ 真实 SWE-bench Lite 五仓配对对照与消融。",
+          "<strong>防作弊 4 招：</strong> 隐藏测试物理不可见；不复用 Agent 容器卷（新建纯净卷物化冻结补丁）；校验候选未越界修改测试目录；pytest 强制 <code>--noconftest -c /dev/null</code> 且禁用插件自动加载。"
+        ],
+        follow: "追问：你从评测里挖出的最有价值的工程洞察是什么？→ 就是“96.6% KV 命中下总 Token 预算误杀 11/18 题”和“非思考模型一半参数错误出在 search”，直接驱动了成本预算上限和搜索归一化两个迭代！"
+      }
+    ]
+  }
+];
+
+/* ==================== APP STATE & RENDERER ==================== */
+const STORE_KEY = "ca_module_guide_v1";
+let state = (() => {
+  try { return { theme: "dark", view: "overview", step: 0, interviewOnly: false, done: {}, ...(JSON.parse(localStorage.getItem(STORE_KEY) || "{}")) }; }
+  catch { return { theme: "dark", view: "overview", step: 0, interviewOnly: false, done: {} }; }
+})();
+let drillItem = null, drillOpen = false;
+
+const save = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch {} };
+const allQAs = () => MODULES.flatMap(m => m.qas.map(q => ({ ...q, modId: m.id, modNum: m.num, modShort: m.short })));
+
+function updateShell() {
+  document.documentElement.setAttribute("data-theme", state.theme);
+  document.body.classList.toggle("interview-only", !!state.interviewOnly);
+  const mb = document.getElementById("modeToggleBtn");
+  mb.classList.toggle("active-mode", !!state.interviewOnly);
+  mb.textContent = state.interviewOnly ? "📖 切回：完整精讲模式" : "🎯 切换：面试速背模式";
+
+  const qas = allQAs();
+  const ok = qas.filter(q => state.done[q.id]).length;
+  const pct = qas.length ? Math.round((ok / qas.length) * 100) : 0;
+  document.getElementById("progPct").textContent = pct + "%";
+  document.getElementById("progBar").style.width = pct + "%";
+  document.getElementById("progText").textContent = `${ok} / ${qas.length} 道高频问答已掌握`;
+
+  const nav = document.getElementById("modNav");
+  nav.innerHTML = MODULES.map(m => {
+    const mOk = m.qas.filter(q => state.done[q.id]).length;
+    const all = mOk === m.qas.length;
+    return `
+      <button class="nav-btn ${state.view === m.id ? "active" : ""}" data-target="${m.id}">
+        <span class="nav-num">${m.num}</span>
+        <span class="nav-label">${m.short}</span>
+        <span class="nav-check ${all ? "done" : ""}">${mOk}/${m.qas.length}</span>
+      </button>
+    `;
+  }).join("");
+
+  document.querySelectorAll(".sidebar .nav-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.target === state.view);
+    btn.onclick = () => go(btn.dataset.target);
+  });
+}
+
+function go(target) {
+  state.view = target;
+  save();
+  document.getElementById("sidebar").classList.remove("open");
+  updateShell();
+  if (target === "overview") renderOverview();
+  else if (target === "drill") renderDrill();
+  else renderModule(target);
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function renderOverview() {
+  document.getElementById("crumb").textContent = "项目全景 / 7 步主流程 & 8 大模块地图";
+  const s = E2E_STEPS[state.step] || E2E_STEPS[0];
+  const root = document.getElementById("appRoot");
+
+  root.innerHTML = `
+    <section class="hero">
+      <div class="badges">
+        <span class="tag cyan">Coding Agent Harness</span>
+        <span class="tag green">KV 命中 96.58%</span>
+        <span class="tag indigo">8 题消融 62.5% · 0 故障</span>
+        <span class="tag amber">全模块机制精讲 · 无代码细节负担</span>
+      </div>
+      <h2>把整个 Coding Agent 项目一次讲透</h2>
+      <p>本质一句话：<strong>把大模型当成不可信员工，关进断网 Docker 卷里干活，用 SQLite 记死每一步状态与账本，靠固定前缀保住 96.58% KV 缓存，干完导出冻结补丁由人类审阅后原子写回（可一键回滚），并用防作弊评分器 + 轨迹归因持续迭代。</strong></p>
+      <div class="callout">
+        <div class="callout-title">💡 怎么最高效用这份手册</div>
+        先点下面 <strong>7 步全链路走查</strong> 建立全局直觉，再按左侧 <strong>01~08 模块</strong> 逐个看“解决什么问题 → 怎么处理 → 异常怎么兜底 → 面试怎么答”；考前可点右上角 <strong>「面试速背模式」</strong> 隐藏细节只刷核心思路和问答。
+      </div>
+    </section>
+
+    <div class="grid-4" style="margin-bottom:18px">
+      <div class="kpi"><div class="kpi-v">96.58%</div><div class="kpi-l">28 题 KV Cache 命中率</div><div class="kpi-s">反超 pi 1.5.2 (96.21%)</div></div>
+      <div class="kpi"><div class="kpi-v">5 / 8</div><div class="kpi-l">思考模式消融 (62.5%)</div><div class="kpi-s">较 pi 关思考 25% 翻倍+</div></div>
+      <div class="kpi"><div class="kpi-v">52 / 52</div><div class="kpi-l">真 Docker 容器集成验收</div><div class="kpi-s">跑完残留容器/卷 = 0</div></div>
+      <div class="kpi"><div class="kpi-v">10 / 10</div><div class="kpi-l">local10 首次全过</div><div class="kpi-s">20/20 测试 · 约 ¥0.038</div></div>
+    </div>
+
+    <div class="card">
+      <h3>🧭 交互走查：一次编码任务如何穿过全部模块（点击任意一步）</h3>
+      <div class="stepper-rail">
+        ${E2E_STEPS.map((st, i) => `
+          <div class="step-node ${i === state.step ? "active" : ""}" data-step="${i}">
+            <div class="step-idx">${st.idx}</div>
+            <div class="step-name">${st.name}</div>
+          </div>
+        `).join("")}
+      </div>
+      <div class="step-panel">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+          <strong style="font-size:16px;color:var(--cyan)">${s.idx} · ${s.name}</strong>
+          <span class="tag indigo">负责模块：${s.module}</span>
+        </div>
+        <p style="margin:0 0 8px;font-size:14px"><strong>具体做什么：</strong>${s.what}</p>
+        <p style="margin:0 0 8px;font-size:14px"><strong>为什么这么设计：</strong>${s.why}</p>
+        <p style="margin:0;font-size:13.5px;color:var(--amber)"><strong>⚠️ 出异常怎么兜底：</strong>${s.fallback}</p>
+        <div style="display:flex;justify-content:space-between;margin-top:12px">
+          <button class="btn" id="prevStep" ${state.step === 0 ? "disabled" : ""}>← 上一步</button>
+          <button class="btn primary" id="nextStep">${state.step < E2E_STEPS.length - 1 ? "下一步 →" : "回到第 1 步 ↺"}</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>🗂️ 8 大模块速览（点击进入详解）</h3>
+      <div class="grid-2">
+        ${MODULES.map(m => {
+          const ok = m.qas.filter(q => state.done[q.id]).length;
+          return `
+            <div class="mod-card" data-open="${m.id}">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <span class="tag cyan">模块 ${m.num}</span>
+                <span class="tag amber">${m.freq}</span>
+              </div>
+              <strong style="font-size:15.5px">${m.title}</strong>
+              <span style="font-size:13px;color:var(--muted)">${m.tagline}</span>
+              <div style="margin-top:auto;padding-top:6px;display:flex;justify-content:space-between;font-size:12px;color:var(--green);font-weight:600">
+                <span>${m.steps.length} 个核心机制</span>
+                <span>问答已掌握 ${ok}/${m.qas.length} →</span>
+              </div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+    </div>
+  `;
+
+  root.querySelectorAll("[data-step]").forEach(el => el.onclick = () => { state.step = Number(el.dataset.step); save(); renderOverview(); });
+  root.querySelector("#prevStep").onclick = () => { if (state.step > 0) { state.step--; save(); renderOverview(); } };
+  root.querySelector("#nextStep").onclick = () => { state.step = (state.step + 1) % E2E_STEPS.length; save(); renderOverview(); };
+  root.querySelectorAll("[data-open]").forEach(el => el.onclick = () => go(el.dataset.open));
+}
+
+function renderModule(id) {
+  const idx = MODULES.findIndex(m => m.id === id);
+  const m = MODULES[idx];
+  if (!m) return renderOverview();
+
+  document.getElementById("crumb").textContent = `模块 ${m.num} / ${m.short}`;
+  const root = document.getElementById("appRoot");
+
+  const extraChart = m.id === "m8" ? `
+    <div class="card detail-only">
+      <h3>📊 核心实测数据一眼看懂</h3>
+      <div class="grid-2">
+        <div class="kpi">
+          <div style="font-weight:700;margin-bottom:10px;font-size:14px">SWE-bench 8 题消融（思考模式增益）</div>
+          ${[
+            ["pi 1.5.2 (关思考)", 25, "2/8 (25%)", "#94a3b8"],
+            ["本 Harness (关思考)", 37.5, "3/8 (37.5%)", "#38bdf8"],
+            ["本 Harness v6 (开思考)", 50, "4/8 (50%)", "#818cf8"],
+            ["本 Harness U1-U8+v7 (开思考)", 62.5, "5/8 (62.5%) ★", "#34d399"]
+          ].map(([l, p, t, c]) => `
+            <div class="bar-row"><span style="font-size:12px">${l}</span><div class="bar-bg"><div class="bar-fg" style="width:${p}%;background:${c}"></div></div><span style="font-family:var(--mono);font-size:12px">${t}</span></div>
+          `).join("")}
+        </div>
+        <div class="kpi">
+          <div style="font-weight:700;margin-bottom:10px;font-size:14px">28 题五仓配对 KV Cache 命中率</div>
+          ${[
+            ["本 Harness 升级前", 95.99, "95.99%", "#94a3b8"],
+            ["pi 1.5.2 (外部对照)", 96.21, "96.21%", "#818cf8"],
+            ["本 Harness U1-U8+v7", 96.58, "96.58% ★", "#34d399"]
+          ].map(([l, p, t, c]) => `
+            <div class="bar-row"><span style="font-size:12px">${l}</span><div class="bar-bg"><div class="bar-fg" style="width:${(p - 90) * 10}%;background:${c}"></div></div><span style="font-family:var(--mono);font-size:12px">${t}</span></div>
+          `).join("")}
+          <div style="font-size:12px;color:var(--muted);margin-top:6px">注：28 题零基础设施/导出/语法故障；缓存未命中输入较旧版下降 13.6%，开思考消融较固定前缀前下降 51.8%。</div>
+        </div>
+      </div>
+    </div>
+  ` : "";
+
+  root.innerHTML = `
+    <section class="hero">
+      <div class="badges">
+        <span class="tag cyan">模块 ${m.num} / 08</span>
+        <span class="tag amber">${m.freq}</span>
+      </div>
+      <h2>${m.title}</h2>
+      <p>${m.tagline}</p>
+      <div class="callout">
+        <div class="callout-title">🎤 面试一句话总结这个模块</div>
+        ${m.elevator}
+      </div>
+    </section>
+
+    <div class="card detail-only">
+      <h3>❗ 这个模块要解决什么痛点？</h3>
+      <p style="margin:0;color:var(--soft)">${m.pain}</p>
+    </div>
+
+    <div class="card">
+      <h3>⚙️ 这个模块是怎么处理的？（核心机制拆解）</h3>
+      <div class="flow-list">
+        ${m.steps.map((st, i) => `
+          <div class="flow-item">
+            <div class="flow-badge">0${i + 1}</div>
+            <div>
+              <h4>${st.title}</h4>
+              <p>${st.desc}</p>
+            </div>
+          </div>
+        `).join("")}
+      </div>
+    </div>
+
+    ${extraChart}
+
+    <div class="card detail-only">
+      <h3>🛡️ 关键边界与异常兜底</h3>
+      <table>
+        <thead><tr><th style="width:36%">遇到什么情况 / 边界</th><th>模块怎么处理</th></tr></thead>
+        <tbody>
+          ${m.edges.map(([k, v]) => `<tr><td><strong>${k}</strong></td><td>${v}</td></tr>`).join("")}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h3>🔥 面试官针对本模块最爱怎么问</h3>
+      ${m.qas.map((qa, qi) => {
+        const isDone = !!state.done[qa.id];
+        return `
+          <div class="qa ${isDone ? "ok" : ""}">
+            <div class="qa-head" data-tog="${qa.id}">
+              <div>
+                ${isDone ? '<span class="tag green" style="margin-bottom:5px">✓ 已掌握</span>' : ""}
+                <div class="qa-q">Q${qi + 1}. ${qa.q}</div>
+              </div>
+              <span style="color:var(--muted)" data-arr="${qa.id}">▾</span>
+            </div>
+            <div class="qa-body" data-qb="${qa.id}">
+              <ul>${qa.ans.map(a => `<li>${a}</li>`).join("")}</ul>
+              ${qa.follow ? `<div class="qa-follow"><strong>⚡ 连环追问：</strong>${qa.follow}</div>` : ""}
+              <div class="qa-foot">
+                <button class="btn ${isDone ? "primary" : ""}" data-done="${qa.id}">${isDone ? "✓ 已掌握（点击取消）" : "标记为已掌握"}</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join("")}
+    </div>
+
+    <div class="foot-nav">
+      ${idx > 0 ? `<button class="btn" id="prevMod">← 上一模块：${MODULES[idx - 1].short}</button>` : `<button class="btn" id="backHome">← 返回全景</button>`}
+      ${idx < MODULES.length - 1 ? `<button class="btn primary" id="nextMod">下一模块：${MODULES[idx + 1].short} →</button>` : `<button class="btn primary" id="goDrill">去随机抽问自测 ⚡</button>`}
+    </div>
+  `;
+
+  root.querySelectorAll("[data-tog]").forEach(h => {
+    h.onclick = () => {
+      const id = h.dataset.tog;
+      const b = root.querySelector(`[data-qb="${id}"]`);
+      const a = root.querySelector(`[data-arr="${id}"]`);
+      a.textContent = b.classList.toggle("hidden") ? "▸" : "▾";
+    };
+  });
+  root.querySelectorAll("[data-done]").forEach(btn => {
+    btn.onclick = () => {
+      const qid = btn.dataset.done;
+      state.done[qid] = !state.done[qid];
+      save(); updateShell(); renderModule(m.id);
+    };
+  });
+  const pm = root.querySelector("#prevMod"); if (pm) pm.onclick = () => go(MODULES[idx - 1].id);
+  const bh = root.querySelector("#backHome"); if (bh) bh.onclick = () => go("overview");
+  const nm = root.querySelector("#nextMod"); if (nm) nm.onclick = () => go(MODULES[idx + 1].id);
+  const gd = root.querySelector("#goDrill"); if (gd) gd.onclick = () => go("drill");
+}
+
+function pickRandomQA() {
+  const pool = allQAs().filter(q => !state.done[q.id]);
+  const src = pool.length ? pool : allQAs();
+  drillItem = src[Math.floor(Math.random() * src.length)];
+  drillOpen = false;
+}
+
+function renderDrill() {
+  document.getElementById("crumb").textContent = "面试随机抽问 / 先口述再核对要点";
+  if (!drillItem) pickRandomQA();
+  const q = drillItem;
+  const root = document.getElementById("appRoot");
+  root.innerHTML = `
+    <section class="hero">
+      <div class="badges">
+        <span class="tag cyan">⚡ 实战抽问</span>
+        <span class="tag indigo">来自模块 ${q.modNum} · ${q.modShort}</span>
+        ${state.done[q.id] ? '<span class="tag green">✓ 已掌握</span>' : '<span class="tag amber">待掌握</span>'}
+      </div>
+      <h2>${q.q}</h2>
+      <p>不用背代码细节——试着用 30~60 秒把<strong>痛点 → 核心处理机制 → 兜底/实测结果</strong>顺畅讲出来。</p>
+    </section>
+
+    <div class="card">
+      ${!drillOpen ? `
+        <div style="text-align:center;padding:24px 10px">
+          <button class="btn primary" id="showAnsBtn" style="padding:10px 20px;font-size:14px">👁️ 查看高分回答要点</button>
+        </div>
+      ` : `
+        <h3>✅ 高分回答要点</h3>
+        <ul style="padding-left:18px;font-size:14.5px">${q.ans.map(a => `<li style="margin-bottom:6px">${a}</li>`).join("")}</ul>
+        ${q.follow ? `<div class="qa-follow"><strong>⚡ 面试官可能接着问：</strong>${q.follow}</div>` : ""}
+        <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:16px">
+          <button class="btn primary" id="markNextBtn">✓ 讲顺了，标已掌握 &amp; 下一题</button>
+          <button class="btn" id="skipNextBtn">换一道题 →</button>
+          <button class="btn" id="jumpModBtn">回到模块 ${q.modNum} 复习</button>
+        </div>
+      `}
+    </div>
+  `;
+  const sa = root.querySelector("#showAnsBtn");
+  if (sa) sa.onclick = () => { drillOpen = true; renderDrill(); };
+  const mn = root.querySelector("#markNextBtn");
+  if (mn) mn.onclick = () => { state.done[q.id] = true; save(); updateShell(); pickRandomQA(); renderDrill(); };
+  const sn = root.querySelector("#skipNextBtn");
+  if (sn) sn.onclick = () => { pickRandomQA(); renderDrill(); };
+  const jm = root.querySelector("#jumpModBtn");
+  if (jm) jm.onclick = () => go(q.modId);
+}
+
+/* Search filter */
+document.getElementById("searchBox").addEventListener("input", e => {
+  const kw = e.target.value.trim().toLowerCase();
+  if (!kw) return go(state.view);
+  document.getElementById("crumb").textContent = `搜索：“${e.target.value.trim()}”`;
+  const hits = [];
+  for (const m of MODULES) {
+    const text = (m.title + m.tagline + m.pain + m.elevator + m.steps.map(s => s.title + s.desc).join("") + m.qas.map(q => q.q + q.ans.join("")).join("")).toLowerCase();
+    if (text.includes(kw)) hits.push(m);
+  }
+  const root = document.getElementById("appRoot");
+  root.innerHTML = `
+    <div class="card">
+      <h3>🔎 搜索结果（命中 ${hits.length} 个模块）</h3>
+      ${hits.length ? `<div class="grid-2">${hits.map(m => `
+        <div class="mod-card" data-open="${m.id}">
+          <span class="tag cyan">模块 ${m.num}</span>
+          <strong>${m.title}</strong>
+          <span style="font-size:13px;color:var(--muted)">${m.tagline}</span>
+        </div>`).join("")}</div>` : `<p style="color:var(--muted)">没有匹配内容，试试搜索：KV、沙箱、回滚、Subagent、MCP、审批、SWE-bench。</p>`}
+    </div>
+  `;
+  root.querySelectorAll("[data-open]").forEach(el => el.onclick = () => { document.getElementById("searchBox").value = ""; go(el.dataset.open); });
+});
+
+/* Controls */
+document.getElementById("menuBtn").onclick = () => document.getElementById("sidebar").classList.toggle("open");
+document.getElementById("themeBtn").onclick = () => { state.theme = state.theme === "dark" ? "light" : "dark"; save(); updateShell(); };
+document.getElementById("modeToggleBtn").onclick = () => { state.interviewOnly = !state.interviewOnly; save(); updateShell(); };
+document.getElementById("quickDrillBtn").onclick = () => { pickRandomQA(); go("drill"); };
+document.getElementById("resetBtn").onclick = () => {
+  if (confirm("重置所有面试题掌握记录？")) { state.done = {}; save(); updateShell(); go(state.view); }
+};
+
+updateShell();
+go(state.view || "overview");
+</script>
+</body>
+</html>
