@@ -187,7 +187,7 @@ class FileReadRequired(ValueError):
     """The call omitted a version and the model has no matching read in its history."""
 
 
-PARALLEL_READ_TOOLS = frozenset({"list_files", "read_file", "search", "repo_map"})
+PARALLEL_READ_TOOLS = frozenset({"list_files", "read_file", "search", "repo_map", "workspace_diff"})
 
 
 @dataclass

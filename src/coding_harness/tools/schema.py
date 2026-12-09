@@ -117,13 +117,32 @@ class Diagnostics(Contract):
     paths: list[FilePath] = Field(min_length=1, max_length=32)
 
 
+class WorkspaceDiff(Contract):
+    paths: list[DirectoryPath] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=32,
+        description="Optional project-relative files or directories to filter the diff.",
+    )
+    max_bytes: int = Field(
+        default=16384,
+        ge=256,
+        le=32768,
+        description="Maximum UTF-8 bytes of unified diff text to return.",
+    )
+
+
 ROLE_SCHEMAS: dict[str, type[Contract]] = {
     "delegate_task": DelegateTask,
     "apply_subagent_patch": ApplyCandidate,
 }
 
 
-STATIC_TOOLS: dict[str, type[Contract]] = {"repo_map": RepoMap, "diagnostics": Diagnostics}
+STATIC_TOOLS: dict[str, type[Contract]] = {
+    "repo_map": RepoMap,
+    "diagnostics": Diagnostics,
+    "workspace_diff": WorkspaceDiff,
+}
 
 
 class Search(Contract):
@@ -318,6 +337,16 @@ def _normalize_search_arguments(arguments: dict[str, JsonValue]) -> dict[str, Js
     return cleaned
 
 
+def _normalize_workspace_diff_arguments(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    cleaned = dict(arguments)
+    if cleaned.get("paths") == []:
+        cleaned.pop("paths", None)
+    max_bytes = cleaned.get("max_bytes")
+    if type(max_bytes) is int and max_bytes > 32768:
+        cleaned["max_bytes"] = 32768
+    return cleaned
+
+
 def normalize(
     tool_name: str,
     arguments: dict[str, JsonValue],
@@ -343,7 +372,13 @@ def normalize(
         raise LookupError("Unknown tool")
     if tool_name == "run_command" and "verification" in arguments:
         schema = DesktopCheckCommand
-    validated_input = _normalize_search_arguments(arguments) if tool_name == "search" else arguments
+    validated_input = (
+        _normalize_search_arguments(arguments)
+        if tool_name == "search"
+        else _normalize_workspace_diff_arguments(arguments)
+        if tool_name == "workspace_diff"
+        else arguments
+    )
     params = schema.model_validate(validated_input)
     normalized = params.model_dump(
         mode="json",
@@ -517,6 +552,10 @@ def definitions(
         )
         descriptions["diagnostics"] = (
             "Check specified source files with installed sandbox analyzers."
+        )
+        descriptions["workspace_diff"] = (
+            "Show modified, added, and deleted workspace files plus a bounded unified diff "
+            "against the initial task snapshot."
         )
     if persistent_shell:
         descriptions["run_command"] += (

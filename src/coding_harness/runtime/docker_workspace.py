@@ -62,6 +62,7 @@ class DockerWorkspace:
     def __init__(self, runner: DockerRunner, state_root: Path, store: StateStore) -> None:
         self.runner, self.store = runner, store
         self.root = state_root / "runs" / runner.run_id
+        self.runner.baseline_snapshot_dir = self.root / "snapshot"
         self.volume_name = f"harness-{runner.run_id}"
         self.ready = False
         self.cancel_requested = False

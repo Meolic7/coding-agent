@@ -5,7 +5,7 @@ from pydantic import Field
 from coding_harness.contracts.types import Contract
 
 Role = Literal["researcher", "implementer", "reviewer"]
-_READ = frozenset({"list_files", "read_file", "search", "repo_map"})
+_READ = frozenset({"list_files", "read_file", "search", "repo_map", "workspace_diff"})
 ROLE_TOOLS: dict[str, frozenset[str]] = {
     "researcher": _READ,
     "implementer": _READ | {"edit_file", "run_command"},

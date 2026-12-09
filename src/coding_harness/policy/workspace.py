@@ -2,7 +2,7 @@ from collections.abc import Callable
 
 from coding_harness.contracts.types import Decision, PolicyContext, ProposedAction
 
-_READ = {"list_files", "read_file", "search", "repo_map", "diagnostics"}
+_READ = {"list_files", "read_file", "search", "repo_map", "diagnostics", "workspace_diff"}
 _WRITE = {"edit_file", "run_command", "background_process", "delegate_task", "apply_subagent_patch"}
 
 

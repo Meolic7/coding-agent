@@ -18,7 +18,9 @@ from typing import Any
 
 from coding_harness.state.sqlite import SQLiteStore
 
-READ_TOOLS = frozenset({"list_files", "read_file", "search", "repo_map", "diagnostics"})
+READ_TOOLS = frozenset(
+    {"list_files", "read_file", "search", "repo_map", "diagnostics", "workspace_diff"}
+)
 EDIT_TOOLS = frozenset({"edit_file", "apply_subagent_patch"})
 INFRA_ERRORS = frozenset(
     {

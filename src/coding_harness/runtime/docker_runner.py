@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from pathlib import Path
 from typing import Protocol
 
 from coding_harness.config import SandboxConfig
@@ -30,13 +31,19 @@ from coding_harness.runtime.text_search_worker import (
     text_search_command,
     uses_extended_text_search,
 )
+from coding_harness.runtime.workspace_diff_worker import (
+    diff_frame,
+    diff_input_payload,
+    unavailable_diff_result,
+    workspace_diff_command,
+)
 from coding_harness.tools.file_pages import MAX_FILE_BYTES
 from coding_harness.tools.hooks import SyntaxDiagnostic
 from coding_harness.tools.schema import DesktopCheckCommand, relative_path
 from coding_harness.tools.search_context import merge_search_context
 
 _WORKER = ["python", "-I", "-m", "coding_harness.runtime.sandbox_worker"]
-_READ_ONLY_TOOLS = frozenset({"list_files", "read_file", "search", "repo_map"})
+_READ_ONLY_TOOLS = frozenset({"list_files", "read_file", "search", "repo_map", "workspace_diff"})
 _EDIT_SYNTAX_COMPILE = """
 import hashlib, json, os, re, sys
 from pathlib import Path
@@ -81,6 +88,8 @@ _EDIT_SYNTAX_COMMAND = [
 def _worker_command(request: ExecutionRequest) -> list[str]:
     if request.action.tool_name in {"repo_map", "diagnostics"}:
         return static_command()
+    if request.action.tool_name == "workspace_diff":
+        return workspace_diff_command()
     if request.action.tool_name == "edit_file":
         return edit_command()
     if request.action.tool_name == "read_file":
@@ -134,6 +143,7 @@ class DockerRunner:
         self.cancel_requested = False
         self.uncertain_launches = False
         self.cancelled_attempts: set[str] = set()
+        self.baseline_snapshot_dir: Path | None = None
 
     @property
     def managed_processes(self) -> bool:
@@ -442,6 +452,12 @@ class DockerRunner:
         self.cancel_checkpoint()
         command = request.action.tool_name == "run_command"
         reading = request.action.tool_name == "read_file"
+        diffing = request.action.tool_name == "workspace_diff"
+        if diffing and (
+            self.baseline_snapshot_dir is None
+            or not (self.baseline_snapshot_dir / "manifest.json").exists()
+        ):
+            return unavailable_diff_result(request.tool_call_id)
         timeout = (
             min(
                 DesktopCheckCommand.model_validate(request.action.arguments).timeout_seconds,
@@ -483,14 +499,25 @@ class DockerRunner:
                 )
             else:
                 arguments.extend([identity.execution_id, *_worker_command(request)])
+        worker_input: bytes | None
+        if command and not managed:
+            worker_input = None
+        elif diffing:
+            assert self.baseline_snapshot_dir is not None
+            worker_input = await asyncio.to_thread(
+                diff_input_payload, request, self.baseline_snapshot_dir
+            )
+        else:
+            worker_input = request.model_dump_json().encode("utf-8")
+        output_limit = (
+            6 * 1024 * 1024 if diffing else MAX_FILE_BYTES + 1024 if reading else 1024 * 1024
+        )
         task = asyncio.create_task(
             self.client.call(
                 arguments,
-                input_bytes=None
-                if command and not managed
-                else request.model_dump_json().encode("utf-8"),
+                input_bytes=worker_input,
                 timeout_seconds=timeout + 15,
-                limit=MAX_FILE_BYTES + 1024 if reading else 1024 * 1024,
+                limit=output_limit,
             )
         )
         self.active[request.attempt_id] = task
@@ -590,6 +617,18 @@ class DockerRunner:
                 page = page_frame(request, output.stdout, self.artifacts)
                 output = DockerOutput(
                     output.returncode, page.model_dump_json().encode(), b"", False
+                )
+            except ValueError:
+                output = DockerOutput(output.returncode, b"", b"", True)
+        if diffing and output.stdout.startswith(b"DIFF/1 "):
+            try:
+                if output.truncated or code != 0 or self.baseline_snapshot_dir is None:
+                    raise ValueError("Incomplete workspace diff")
+                framed = await asyncio.to_thread(
+                    diff_frame, request, output.stdout, self.baseline_snapshot_dir
+                )
+                output = DockerOutput(
+                    output.returncode, framed.model_dump_json().encode(), b"", False
                 )
             except ValueError:
                 output = DockerOutput(output.returncode, b"", b"", True)

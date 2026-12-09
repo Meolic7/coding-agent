@@ -23,8 +23,16 @@ from coding_harness.tools.hooks import (
 from coding_harness.tools.python_symbols import symbol_search
 from coding_harness.tools.replacements import ReplacementError, diff_preview, replace_text
 from coding_harness.tools.repo_map import repo_outline
-from coding_harness.tools.schema import EditFile, ListFiles, ReadFile, RepoMap, SymbolSearch
+from coding_harness.tools.schema import (
+    EditFile,
+    ListFiles,
+    ReadFile,
+    RepoMap,
+    SymbolSearch,
+    WorkspaceDiff,
+)
 from coding_harness.tools.search_context import matches_search_glob, merge_search_context
+from coding_harness.tools.workspace_diff import build_workspace_diff
 
 
 class InMemoryRunner:
@@ -35,6 +43,7 @@ class InMemoryRunner:
         files: Mapping[str, str],
         command_results: Mapping[tuple[str, ...], tuple[int, str, str]],
     ) -> None:
+        self.baseline = dict(files)
         self.files = dict(files)
         self.command_results = dict(command_results)
         self.jobs: dict[str, tuple[int, bytes]] = {}
@@ -82,6 +91,17 @@ class InMemoryRunner:
             data["outline"] = outline
         elif name == "diagnostics":
             data.update(status="unavailable", detected=[], checked=[], issues=[])
+        elif name == "workspace_diff":
+            diff_params = WorkspaceDiff.model_validate(args)
+            diff_data, truncated = build_workspace_diff(
+                {p: content_hash(v) for p, v in self.baseline.items()},
+                {p: content_hash(v) for p, v in self.files.items()},
+                lambda p: self.baseline[p].encode("utf-8") if p in self.baseline else None,
+                lambda p: self.files[p].encode("utf-8") if p in self.files else None,
+                paths=diff_params.paths,
+                max_bytes=diff_params.max_bytes,
+            )
+            data.update(diff_data)
         elif name == "read_file":
             read = ReadFile.model_validate(args)
             if read.read_ref:
