@@ -1,5 +1,7 @@
 # Coding Agent 面试讲义
 
+第一次接触 Coding Agent，可以先双击打开 [HTML 入门课《跟着一次修复读懂 Coding Agent》](index.html)，跟着计算器示例走完从输入任务到写回文件的七步。
+
 适合准备 Agent 平台、LLM 应用和后端工程岗位的同学。按代码版本 `5e80d76` 编写，重点覆盖 `5294d94` 之后的改动。第一次读，跟着第 1 节跑一遍，再试着闭卷回答每节末尾的问题。已有的交互课可以用于抽题复习。[交互课](../tutorial/index.html) · [机制导览](../tutorial/project-guide.html)
 
 ## 1. 从一次能当场演示的任务开始

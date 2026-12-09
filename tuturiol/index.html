@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>跟着一次修复读懂 Coding Agent</title>
+<style>
+:root{--paper:#f8f7f1;--surface:#fffef9;--ink:#192e2a;--muted:#50645b;--line:#c9d4c8;--green:#155846;--pale:#e6eee0;--dark:#163e35;--sans:"Segoe UI","Microsoft YaHei UI","PingFang SC",system-ui,sans-serif;--mono:Consolas,"Courier New",monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.75 var(--sans)}a{color:var(--green);text-underline-offset:.22em}a:hover{text-decoration:underline}a:focus-visible,summary:focus-visible,h3:focus-visible{outline:3px solid #a55214;outline-offset:4px}h1,h2,h3,p{margin:0}h1,h2,h3{line-height:1.28;text-wrap:balance}header,.wrap{width:min(1100px,calc(100% - 64px));margin:auto}.skip{position:absolute;left:12px;top:-90px;background:white;padding:12px;z-index:3}.skip:focus{top:8px}header{display:flex;justify-content:space-between;align-items:center;gap:16px;min-height:76px;border-bottom:1px solid var(--line)}.brand{font:700 18px/1.3 var(--mono);letter-spacing:-.04em}.brand i{display:inline-block;background:var(--green);color:white;padding:6px 8px;border-radius:5px;font-style:normal;margin-right:10px}header nav{display:flex;gap:18px}header nav a,.paging a{display:inline-flex;align-items:center;min-height:44px;text-decoration:none;font-size:15px}.intro{display:grid;grid-template-columns:1.3fr 1fr;gap:50px;align-items:center;padding:58px 0 44px}.intro h1{font-size:clamp(34px,4.5vw,58px);letter-spacing:-.055em}.intro p{max-width:37em;color:var(--muted);margin-top:18px}.example{border-radius:15px;background:var(--dark);color:#fff;padding:25px 30px;box-shadow:4px 5px 0 #d8e2ca}.example small{color:#cce0cf;font-weight:600}.example strong{display:block;font:600 clamp(20px,2.8vw,32px)/1.65 var(--mono);margin:8px 0}.example span{color:#f4cc9a}.actors{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;border-block:1px solid var(--line);padding:20px 0}.actors b{color:var(--green)}.actors p{font-size:15px;color:var(--muted);margin-top:4px}.unit{padding-top:45px;scroll-margin-top:16px}.unit>p{color:var(--muted);margin:8px 0 20px}.unit h2{font-size:clamp(26px,3vw,36px);letter-spacing:-.045em}.workspace{display:grid;grid-template-columns:minmax(150px,.29fr) minmax(0,1fr);gap:22px;align-items:start}.steps{display:grid;gap:4px}.steps a{display:flex;gap:12px;align-items:center;padding:8px 12px;min-height:44px;border-radius:7px;text-decoration:none;color:var(--muted)}.steps a span{font:14px var(--mono)}.steps a[aria-current=step]{background:var(--green);color:white;font-weight:700}.steps a:hover{box-shadow:inset 0 0 0 1px var(--line)}.lesson{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:clamp(18px,4vw,38px);margin-bottom:12px;scroll-margin-top:12px}.lesson-head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:14px}.lesson h3{font-size:clamp(24px,3.3vw,34px);margin:16px 0 12px}.specimen{margin:18px 0;background:var(--pale);border-radius:8px;padding:14px 18px}.specimen div{font-size:14px;color:var(--green);font-weight:bold}pre,code{font-family:var(--mono),"Microsoft YaHei UI",monospace}pre{font-size:15px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0}.receipt{border-left:3px solid #acbd94;padding-left:14px}.receipt b{font:600 14px var(--mono);overflow-wrap:anywhere}.receipt p,.supp p{color:var(--muted)}details{border-top:1px solid var(--line);padding:4px 0;margin-top:18px}summary{cursor:pointer;padding:10px 0;min-height:44px;font-weight:650;color:var(--green)}details p{margin:2px 0 10px}details a{font-size:15px}.paging{display:flex;justify-content:space-between;align-items:center;gap:10px;border-top:1px solid var(--line);margin-top:18px;padding-top:16px}.paging>span{color:var(--muted);font-size:14px}.next{background:var(--green);color:white;border-radius:8px;padding:8px 16px}.practice-list{counter-reset:item;display:grid;gap:10px}.practice-list details,.supp{background:var(--surface);border:1px solid var(--line);padding:8px 18px;border-radius:10px;margin:0}.practice-list summary::before{counter-increment:item;content:counter(item) ". ";font-family:var(--mono)}.supp{margin-top:14px}.supp pre{padding:12px;border-radius:5px;background:var(--pale);margin:10px 0}.supp h3{font-size:18px;margin:16px 0 6px}.links{padding-block:30px 44px;color:var(--muted);font-size:15px}.links a{margin-right:14px;display:inline-block;padding-block:8px}.lesson[hidden]{display:none}section{min-width:0}
+@media(max-width:730px){header,.wrap{width:calc(100% - 32px)}header{min-height:62px}header nav{gap:8px}header nav a{font-size:14px}.brand{font-size:15px}.brand i{margin-right:5px}.intro{grid-template-columns:1fr;gap:18px;padding:32px 0 24px}.example{padding:16px 20px}.example strong{display:inline-block;margin-right:12px}.example small{display:block}.actors{grid-template-columns:1fr;gap:12px}.actors p{display:inline;margin-left:8px}.workspace{grid-template-columns:1fr;gap:10px}.steps{grid-template-columns:repeat(auto-fit,minmax(105px,1fr))}.steps a{gap:6px;font-size:14px}.unit{padding-top:30px}}
+@media print{header nav,.steps,.paging,.skip{display:none}.lesson[hidden]{display:block!important}.workspace,.intro{display:block}.lesson{break-inside:avoid}.wrap,header{width:100%}}
+</style></head>
+<body><a class="skip" href="#flow">跳到任务流程</a><header><div class="brand"><i aria-hidden="true">&gt;_</i>Coding Agent</div><nav aria-label="讲义目录"><a href="#flow">任务流程</a><a href="#practice">自测</a><a href="#deeper">面试</a></nav></header>
+<main class="wrap"><section class="intro"><div><h1>跟着一次修复<br>读懂 Coding Agent</h1><p>你说「帮我修好加法」，到 Windows 项目里的代码真的改变，中间发生了什么？跟着同一个函数走七步，看清每一次交接。</p></div><div class="example"><small>这次要修的计算器</small><strong>add(2, 3) <span>→ −1</span></strong>预期结果是 5。代码里哪一行出了问题？</div></section>
+<div class="actors"><div><b>你 · 定目标</b><p>描述问题，决定什么算修好。</p></div><div><b>模型 · 选动作</b><p>根据已知信息，提出下一步操作。</p></div><div><b>Harness · 管执行</b><p>控制器检查权限，调工具，把结果交还模型。</p></div></div>
+<section class="unit" id="flow"><h2>一次任务的七步</h2><p>按「下一步」顺序阅读，也可以从目录跳转。第 4 至 6 步会随着工具结果反复发生。</p><div class="workspace"><nav class="steps" aria-label="七步流程"><a href="#step-1"><span>01</span>接收任务</a><a href="#step-2"><span>02</span>准备工作区</a><a href="#step-3"><span>03</span>组装请求</a><a href="#step-4"><span>04</span>读取代码</a><a href="#step-5"><span>05</span>修改副本</a><a href="#step-6"><span>06</span>验证与反馈</a><a href="#step-7"><span>07</span>审阅与写回</a></nav><div><article id="step-1" class="lesson" aria-labelledby="lesson-title-1">
+<div class="lesson-head"><span>第 1 步 / 共 7 步</span><span>用户 → 控制器</span></div>
+<h3 id="lesson-title-1" tabindex="-1">先把「修好」说清楚</h3><p>你选中项目，输入「计算器算错了，请修好加法」。为了知道什么时候算修好，把期望也写出来：给它 2 和 3，应该得到 5。系统为这次执行分配一个 run_id，后续的消息、操作和结果都能用这个编号串起来。</p>
+<div class="specimen"><div>这次的验收例子</div><pre>输入　add(2, 3)
+现在　−1
+期望　 5</pre></div>
+<div class="receipt"><b>run.created</b><p>这次任务已经登记。</p></div>
+<details><summary>为什么要记住编号？</summary><p>一个会话可以接着聊许多次。会话用来串对话，run_id 用来找到其中一次执行。查失败原因时，先对准那一次运行。</p><a href="../src/coding_harness/core/application.py">查看这一步的实现或文档 ↗</a></details>
+<div class="paging"><span>流程起点</span><a class="next" href="#step-2">下一步：准备工作区 →</a></div>
+</article>
+<article id="step-2" class="lesson" aria-labelledby="lesson-title-2">
+<div class="lesson-head"><span>第 2 步 / 共 7 步</span><span>控制器 → Docker</span></div>
+<h3 id="lesson-title-2" tabindex="-1">给这次任务一份工作副本</h3><p>真实桌面任务会把所选项目的文件导入独立的 Docker 工作区。Docker 在这里提供一个受限制的 Linux 执行环境。模型随后看到的路径、命令和文件修改都围绕这份副本。离线计算器演示用内存中的小文件代替这一步。</p>
+<div class="specimen"><div>真实任务的文件去向</div><pre>Windows 原项目
+    ↓ 导入项目文件
+Docker 任务卷 /workspace</pre></div>
+<div class="receipt"><b>工作区已准备</b><p>现在有了可以读取和修改的项目文件。</p></div>
+<details><summary>为什么先复制一份？</summary><p>这样你可以先看改动，再决定是否写回。执行过程中即使改错，也能检查副本里的结果。开始时记录的文件状态，之后还能用来识别冲突。</p><a href="../src/coding_harness/runtime/docker_workspace.py">查看这一步的实现或文档 ↗</a></details>
+<div class="paging"><span><a href="#step-1">← 上一步</a></span><a class="next" href="#step-3">下一步：组装请求 →</a></div>
+</article>
+<article id="step-3" class="lesson" aria-labelledby="lesson-title-3">
+<div class="lesson-head"><span>第 3 步 / 共 7 步</span><span>控制器 → 模型</span></div>
+<h3 id="lesson-title-3" tabindex="-1">让模型知道目标和可用工具</h3><p>控制器把本轮需要的材料组装成请求。这些材料统称「上下文」：系统给出的工作规则、你的任务、已有对话、此前的工具结果，以及本轮可调用的工具。模型想了解某个文件，需要先请求读取。</p>
+<div class="specimen"><div>第一次请求里有什么</div><pre>目标　把加法修好
+工具　可以读文件、编辑、运行命令……
+历史　此时还没有文件内容</pre></div>
+<div class="receipt"><b>model.started</b><p>控制器开始了一轮模型请求。</p></div>
+<details><summary>这一步会不会花钱？</summary><p>真实模型请求会消耗 token，也就是模型处理文本的计量单位。控制器先看额度能否覆盖本轮，再按供应商返回的用量记账。离线演示使用预设模型。</p><a href="../src/coding_harness/core/loop.py">查看这一步的实现或文档 ↗</a></details>
+<div class="paging"><span><a href="#step-2">← 上一步</a></span><a class="next" href="#step-4">下一步：读取代码 →</a></div>
+</article>
+<article id="step-4" class="lesson" aria-labelledby="lesson-title-4">
+<div class="lesson-head"><span>第 4 步 / 共 7 步</span><span>模型 → 工具 → 模型</span></div>
+<h3 id="lesson-title-4" tabindex="-1">模型怎样发现这一行写错了？</h3><p>模型第一轮提出 read_file，并把 calculator.py 作为参数。控制器检查参数和权限，读取文件，将内容作为工具结果记下来。下一轮模型读到 return a - b，这才有证据解释为什么 2 加 3 得到 −1。</p>
+<div class="specimen"><div>文件 calculator.py</div><pre>def add(a, b):
+    return a - b</pre></div>
+<div class="receipt"><b>tool.proposed → policy.decided → tool.completed</b><p>轨迹能区分模型提出了什么、控制器怎样裁决、工具是否完成。</p></div>
+<details><summary>真实项目里文件名怎么来？</summary><p>这个演示把文件名写进了预设动作。遇到陌生项目时，模型可以先列目录或调用 search 查找函数定义，再读取命中的代码和调用点。</p><a href="../src/coding_harness/tools/executor.py">查看这一步的实现或文档 ↗</a></details>
+<div class="paging"><span><a href="#step-3">← 上一步</a></span><a class="next" href="#step-5">下一步：修改副本 →</a></div>
+</article>
+<article id="step-5" class="lesson" aria-labelledby="lesson-title-5">
+<div class="lesson-head"><span>第 5 步 / 共 7 步</span><span>模型 → 编辑工具</span></div>
+<h3 id="lesson-title-5" tabindex="-1">把减号改成加号</h3><p>看到代码后，模型在第二轮提出 edit_file，指定文件、期望的旧版本和新内容。执行器核对后才写入工作区。下面的差异叫 diff：减号开头是要移走的旧行，加号开头是要放入的新行。</p>
+<div class="specimen"><div>这次编辑的差异</div><pre>-    return a - b
++    return a + b</pre></div>
+<div class="receipt"><b>edit_file</b><p>一次编辑成功只表明文件已改，还需要检验行为。</p></div>
+<details><summary>如果文件刚被别的工具改了呢？</summary><p>文件哈希可以理解为内容的指纹。当前指纹和这次编辑所依据的版本不同，就应重新读取并核对。这样能避免用旧内容覆盖刚发生的改动。</p><a href="../src/coding_harness/tools/replacements.py">查看这一步的实现或文档 ↗</a></details>
+<div class="paging"><span><a href="#step-4">← 上一步</a></span><a class="next" href="#step-6">下一步：验证与反馈 →</a></div>
+</article>
+<article id="step-6" class="lesson" aria-labelledby="lesson-title-6">
+<div class="lesson-head"><span>第 6 步 / 共 7 步</span><span>工具 → 控制器 → 模型</span></div>
+<h3 id="lesson-title-6" tabindex="-1">改完以后，谁来检查答案？</h3><p>第三轮模型提出 run_command，运行 pytest -q。pytest 是 Python 的测试工具，-q 让输出简短。在真实任务中，执行器把退出码和输出交还模型。测试失败时，模型可以根据报错继续查代码、再编辑、再验证，直到完成或触及限制。</p>
+<div class="specimen"><div>离线 demo 的预设回包</div><pre>命令　pytest -q
+退出码　0
+输出　SIMULATED preset: 1 passed</pre></div>
+<div class="receipt"><b>run_command</b><p>第四轮模型读到测试结果后，给出最终说明。</p></div>
+<details><summary>退出码 0 能证明什么？</summary><p>说明这条命令报告了成功。还要看它运行了哪些测试、有没有覆盖用户的要求。离线 demo 的成功结果是预设的；现场说明真实修复时，应展示实际运行的测试和断言。</p><a href="../src/coding_harness/bootstrap.py">查看这一步的实现或文档 ↗</a></details>
+<div class="paging"><span><a href="#step-5">← 上一步</a></span><a class="next" href="#step-7">下一步：审阅与写回 →</a></div>
+</article>
+<article id="step-7" class="lesson" aria-labelledby="lesson-title-7">
+<div class="lesson-head"><span>第 7 步 / 共 7 步</span><span>控制器 → 用户 → 原项目</span></div>
+<h3 id="lesson-title-7" tabindex="-1">把验证过的改动交给你</h3><p>真实项目结束时，系统比较工作区和开始时的文件，导出补丁。桌面手动审批模式下，你可以在「变更补丁」里核对路径和差异，确认后点击「应用到原项目」。写回时还要核对原项目状态，避免覆盖运行期间发生的改动。</p>
+<div class="specimen"><div>交付时看三份证据</div><pre>任务状态　这一轮是否结束？
+实际补丁　哪个文件发生了什么变化？
+验证结果　哪些要求已有测试支持？</pre></div>
+<div class="receipt"><b>run.completed</b><p>演示到这里结束。独立评测还可以用另一套测试给补丁评分。</p></div>
+<details><summary>显示已完成，为什么原文件还没变？</summary><p>任务运行、补丁生成和写回原项目是不同的动作。先看有没有实际 diff，再看写回状态。离线演示止于运行完成，真实桌面任务才有这份原项目供你写回。</p><a href="../docs/APPLY.md">查看这一步的实现或文档 ↗</a></details>
+<div class="paging"><span><a href="#step-6">← 上一步</a></span><a class="next" href="#practice">试着自己判断 →</a></div>
+</article></div></div></section>
+<section class="unit" id="practice"><h2>合上流程，自己判断</h2><p>先说出你的答案，再展开核对。</p><div class="practice-list">
+<details><summary>模型已经提出 edit_file，你桌面的文件此时改了吗？</summary><p>这只能说明模型提出了编辑请求。接下来还要看策略是否放行、工具是否成功。真实桌面任务先改工作副本，手动审批时要等你确认写回，原文件才会改变。</p></details>
+<details><summary>工具回报测试失败，模型怎样知道接下来该做什么？</summary><p>控制器把退出码和错误输出放进历史。下一轮模型结合刚才的改动重新推理，例如看到另一个调用点还用了旧参数，就去读那个文件。再次编辑后要重新验证。</p></details>
+<details><summary>轨迹里有 4 次模型请求，为什么只有 3 次工具调用？</summary><p>计算器 demo 的前三轮分别读文件、改文件、跑预设测试。第四轮用已有的结果回答用户，可以直接结束。一次模型回复可以包含零个、一个或多个工具调用。</p></details>
+</div></section>
+<section class="unit" id="deeper"><h2>懂了主流程，再准备面试</h2><p>把每个设计放回七步流程，试着讲清它解决了哪一个具体问题。</p>
+<details class="supp"><summary>第 3 步 · 聊久了，模型还能记得什么？</summary><p>一次请求装得下的文本有限。项目把完整会话和本轮要发送的内容分别管理。需要压缩时，可以归纳较早的工具结果并保留最近的完整操作。固定摘要前缀后，新一轮先追加消息，给供应商复用缓存的机会。真实命中多少要看供应商的用量回执。</p><p>跨任务要记住的偏好可以由用户确认保存为项目或全局规则。例如「给这个项目写中文测试说明」可以在新任务开始时加载。</p><a href="../src/coding_harness/context/views.py">查看上下文视图</a> · <a href="../docs/MEMORY.md">查看记忆范围</a></details>
+<details class="supp"><summary>第 3 步 · 模型预算到底怎么算？</summary><p>Token 是模型处理文本的单位。假设本轮还剩 0.01 美元，预计输入 20,000 token。用仓库测试价，普通输入每百万 0.14 美元，输出每百万 0.56 美元。先预留输入的 0.0028 美元，余下的钱最多容纳 12,857 个输出 token，还要受模型和任务 token 上限约束。</p><p>如果最终有 19,200 个输入命中缓存，缓存读价为每百万 0.0028 美元，实际输出 500 个，按测试价结算为 0.00044576 美元。预留保护下一次调用，结算记录实际收到的用量。</p><a href="../tests/contract/test_cost_budget.py">查看费用算例</a></details>
+<details class="supp"><summary>第 4、5 步 · 从一个文件到一个大项目怎么办？</summary><p>先用 search 找定义或引用，打开命中的局部代码。同名函数要结合文件和调用者判断。相互独立的读取可以并行；要等找到路径后才能读取的操作则有先后顺序。v7 提示词会根据已启用的静态工具附上使用建议。</p><p>需要分头调查时可以委派助手。researcher 只读，reviewer 能在只读工作区运行检查，implementer 在独立克隆卷改代码。它交回候选补丁，主代理核对后才合入任务副本，各方共享预算。</p><a href="../src/coding_harness/tools/schema.py">搜索参数</a> · <a href="../docs/SUBAGENTS.md">子代理角色</a></details>
+<details class="supp"><summary>第 6 步 · 控制器突然退出，可以重跑上一条命令吗？</summary><p>假设命令刚向文件追加一行，控制器却在记录成功前退出。直接重跑可能让同一行出现两次。系统要核对持久化的执行记录、容器身份和已有结果；证据不足时进入恢复流程。这就是为什么每次工具执行都要留下轨迹。</p><a href="../docs/RECOVERY.md">查看恢复机制</a></details>
+<details class="supp"><summary>第 7 步 · 用什么证据说明项目有效？</summary><p>SWE-bench 是一组真实仓库的修复任务。评分器把候选补丁放进规定环境，运行独立测试。仓库历史记录中，28 题关闭思考的同条件对比，旧版和升级版原始补丁都通过 10 题，pi 通过 12 题。升级版缓存未命中输入从 768,085 降到 663,498，约减少 13.6%。这说明这批任务的缓存利用有改善，通过数持平。</p><p>面试时先说样本、预算和评分口径，再描述结果。仅靠轨迹里的「最后一条命令成功」无法衡量补丁质量，列目录也会成功。</p><a href="../README.md">查看历史评测表</a> · <a href="../scripts/analyze_trajectories.py">查看轨迹归因</a></details>
+<details class="supp"><summary>动手 · 在 Windows 上复现计算器的三次工具调用</summary><p>在准备好仓库 Python 环境后，从仓库根目录打开 PowerShell，执行下面四行。演示使用预设模型、内存文件和预设测试结果，运行记录会写入新建的临时目录。</p><pre>$state = Join-Path ([IO.Path]::GetTempPath()) ("agent-lesson-" + [guid]::NewGuid().ToString("N"))
+$demo = .\harness.cmd --state-dir "$state" demo --scenario success --json | ConvertFrom-Json
+.\harness.cmd --state-dir "$state" trace $demo.run.run_id --format jsonl
+.\.venv\Scripts\python.exe scripts/analyze_trajectories.py --state-dir "$state" --run-id $demo.run.run_id</pre><p>在轨迹末尾找 run.completed。分析表里会看到 4 次请求、3 次工具调用、1 次成功编辑，归因是 completed_ungraded，表示任务结束且没有独立评分。</p></details>
+</section><footer class="links"><a href="#step-1">重看流程 ↑</a><a href="README.md">原版面试讲义</a><a href="../tutorial/index.html">更多面试练习</a></footer></main>
+<script>
+(() => {
+  const pages = Array.from(document.querySelectorAll('.lesson'));
+  const links = Array.from(document.querySelectorAll('.steps a'));
+  function selectStep(focusHeading) {
+    const target = pages.find(p => '#' + p.id === location.hash);
+    if (!target && focusHeading) return;
+    const selected = target || pages[0];
+    for (const page of pages) page.hidden = page !== selected;
+    for (const link of links) {
+      if (link.hash === '#' + selected.id) link.setAttribute('aria-current','step');
+      else link.removeAttribute('aria-current');
+    }
+    if (target && focusHeading) {
+      selected.querySelector('h3').focus({preventScroll:true});
+      selected.scrollIntoView({block:'start'});
+    }
+  }
+  selectStep(false);
+  window.addEventListener('hashchange', () => selectStep(true));
+})();
+</script></body></html>
