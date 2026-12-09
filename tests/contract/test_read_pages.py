@@ -31,9 +31,9 @@ def read(store, raw=b"", **arguments):
 def test_pages_reconstruct_exact_version_across_reopen_and_reject_wrong_source(tmp_path):
     run = "run_" + "a" * 32
     store = LocalArtifacts(tmp_path, run)
-    raw = ("中\r\n" * 90 + "图😀" * 4700 + '\n"\\' * 150 + "\nend").encode()
+    raw = ("中\r\n" * 210 + "图😀" * 4700 + '\n"\\' * 150 + "\nend").encode()
     first = read(store, raw)
-    assert first.data["content"] == "中\r\n" * 80
+    assert first.data["content"] == "中\r\n" * 200
     ref = first.data["read_ref"]
     assert read(store, raw).data["read_ref"] == ref
     frozen = first.model_dump_json()
@@ -74,7 +74,7 @@ def test_small_and_escaped_files_keep_valid_page_boundaries(tmp_path):
 
 
 async def test_sent_tool_message_survives_edit_delete_and_followup(system, monkeypatch):
-    text = "\n".join(f"line {i}" for i in range(99))
+    text = "\n".join(f"line {i}" for i in range(220))
     ref = "artifact_" + "d" * 32
     monkeypatch.setattr("coding_harness.testing.new_id", lambda kind: ref)
     steps = [
@@ -87,7 +87,7 @@ async def test_sent_tool_message_survives_edit_delete_and_followup(system, monke
                 "expected_hash": hashlib.sha256(text.encode()).hexdigest(),
             },
         ),
-        ("read_file", {"path": "a", "read_ref": ref, "start_line": 81}),
+        ("read_file", {"path": "a", "read_ref": ref, "start_line": 201}),
     ]
     turns = [
         [
@@ -106,4 +106,4 @@ async def test_sent_tool_message_survives_edit_delete_and_followup(system, monke
     ]
     assert len(set(history)) == 1
     result = model.requests[-1].messages[-1].tool_result
-    assert result.data["content"] == "\n".join(text.splitlines()[80:])
+    assert result.data["content"] == "\n".join(text.splitlines()[200:])

@@ -10,6 +10,8 @@ from coding_harness.contracts.types import ToolResult
 from coding_harness.tools.schema import ReadFile
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
+DEFAULT_PAGE_LINES = 200
+DEFAULT_PAGE_BYTES = 16384
 
 
 def file_page(
@@ -26,12 +28,16 @@ def file_page(
         raise ValueError("UNSUPPORTED_ENCODING") from exc
     start = params.start_line - 1
     offset = params.start_column - 1
-    window = lines[start : start + (params.max_lines or 80)]
+    window = lines[start : start + (params.max_lines or DEFAULT_PAGE_LINES)]
     if offset and (not window or offset >= len(window[0])):
         raise ValueError("READ_COLUMN_OUT_OF_RANGE")
     if window:
         window[0] = window[0][offset:]
-    limit = params.max_bytes if params.max_lines is not None else min(6144, params.max_bytes)
+    limit = (
+        params.max_bytes
+        if params.max_lines is not None
+        else min(DEFAULT_PAGE_BYTES, params.max_bytes)
+    )
     content = "".join(window).encode()[:limit].decode("utf-8", errors="ignore")
     # Include JSON escaping in the preview bound, so no later truncation can invalidate a cursor.
     while len(json.dumps(content, ensure_ascii=False).encode()) > 26000:

@@ -462,8 +462,8 @@ def definitions(
             "glob (e.g. '*.py' or '!tests/**'), and context_lines to see neighboring code."
         ),
         "read_file": (
-            "Read near a search hit with start_line and max_lines. Default page: up to 80 lines "
-            "and 6 KiB. For more, reuse read_ref and the returned next_line/next_column "
+            "Read near a search hit with start_line and max_lines. Default page: up to 200 lines "
+            "and 16 KiB. For more, reuse read_ref and the returned next_line/next_column "
             "as start_line/start_column. Omit read_ref for the current version."
         ),
         "run_command": (
