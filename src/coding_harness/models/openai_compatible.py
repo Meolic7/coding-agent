@@ -93,7 +93,9 @@ FILE_CREATION_GUIDANCE = (
 V7_EXECUTION_GUIDANCE = (
     " Batch independent read-only tool calls (list_files, search, read_file) in the same turn "
     "when exploring. After edit_file, inspect the returned diff_preview and any hook diagnostics "
-    "before re-reading unchanged code."
+    "before re-reading unchanged code. Before finishing, run the relevant existing module tests "
+    "(not only an ad-hoc script), remove any temporary debug files you created, and avoid adding "
+    "duplicate test modules that could conflict with external test suites."
 )
 
 # Canonical order for static opt-in harness tools only (excludes dynamic MCP tools so the
@@ -107,6 +109,11 @@ V7_TOOL_GUIDANCE: tuple[tuple[str, str], ...] = (
     (
         "diagnostics",
         "Run diagnostics on modified source files when available before broader test suites.",
+    ),
+    (
+        "workspace_diff",
+        "Before finishing, call workspace_diff to verify that only intended source/test changes "
+        "remain and no temporary debug files or stray edits are left behind.",
     ),
     (
         "update_plan",

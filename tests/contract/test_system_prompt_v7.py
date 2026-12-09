@@ -35,7 +35,15 @@ def test_v7_system_prompt_guides_only_enabled_static_tools():
     base_prompt = system_prompt(_settings(version=7).config, base_tools)
     assert "Batch independent read-only tool calls" in base_prompt
     assert "diff_preview" in base_prompt
-    for opt_in in ("repo_map", "diagnostics", "update_plan", "delegate_task", "background_process"):
+    assert "existing module tests" in base_prompt
+    for opt_in in (
+        "repo_map",
+        "diagnostics",
+        "workspace_diff",
+        "update_plan",
+        "delegate_task",
+        "background_process",
+    ):
         assert opt_in not in base_prompt
 
     full_tools = definitions(
@@ -48,6 +56,7 @@ def test_v7_system_prompt_guides_only_enabled_static_tools():
     for opt_in in (
         "repo_map",
         "diagnostics",
+        "workspace_diff",
         "update_plan",
         "delegate_task",
         "apply_subagent_patch",
