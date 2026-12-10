@@ -24,37 +24,52 @@ flowchart LR
 
 | 能力域 | 实现设计 | 关键保障 / 参考文档 |
 | --- | --- | --- |
-| **并发工具调度与可观测性** | 同轮连续只读工具（`list_files` / `read_file` / `search` / `repo_map` / `diagnostics`）按 `max_parallel_reads` 真并发执行，遇写工具自动插入屏障并严格按模型调用顺序提交 SQLite；导出本地脱敏 OTLP/JSON 并发批次 Span | [ARCHITECTURE](docs/ARCHITECTURE.md#本地追踪导出) |
+| **并发工具调度与可观测性** | 同轮连续只读工具（`list_files` / `read_file` / `search` / `repo_map` / `diagnostics` / `workspace_diff`）按 `max_parallel_reads` 真并发执行，遇写工具自动插入屏障并严格按模型调用顺序提交 SQLite；导出本地脱敏 OTLP/JSON 并发批次 Span | [ARCHITECTURE](docs/ARCHITECTURE.md#本地追踪导出) |
 | **受控编辑容错与即时反馈** | `edit_file` 支持三层严格唯一匹配（逐字节精确 → 行尾空白归一化 → 公共缩进平移），拒绝模糊猜测；成功即返回 ≤2 KiB 紧凑 `diff_preview`，并自动触发编辑后语法检查 | `tools/replacements.py`、`tools/hooks.py` |
 | **显式 Plan Mode 与进度锚定** | 支持 `policy.profile = "plan_only"`（`harness run --plan`）只读调研规划；控制面 `update_plan` 将结构化步骤持久化为 `plan.updated` 事件，可用 `harness plan RUN_ID` 只读查询 | `tools/plan.py` |
 | **完整 3 阶段 Hook 生命周期** | 覆盖 `PreToolUseHook`（前置确定性拦截）、`PostToolUseHook`（编辑后 Python 语法 / 可选 Ruff 诊断）、`StopHook`（交卷前未解决语法阻断与有界重试） | `tools/hooks.py` |
 | **轻量 MCP Client 与延迟加载** | 仅从可信用户 TOML 加载 `stdio`（隔离容器）或 `streamable_http` MCP 服务，统一 `mcp__<server>__<tool>` 命名空间并纳入 `ask_writes` / `plan_only` 管控；外部工具超过阈值自动切换 `search_tools` 按需激活 | [MCP](docs/MCP.md) |
 | **长超时 / 持久 Shell / 后台任务** | `run_command` 超时可配至 300s；可选任务容器内持久化 Bash 会话（延续 `cwd`/环境变量）；支持有界 `background_process`（`start`/`poll`/`stop`）且任务结束/超时强制回收 | [TASK_PROCESSES](docs/TASK_PROCESSES.md) |
-| **多语言 Repo Map 与沙箱静态诊断** | 兼容既有 protocol-v1 镜像的内联 `repo_map`（AST/多语言大纲 + 依赖排序 + token 上限）与 `diagnostics`（沙箱内运行 `ruff`/`pyright`/`mypy`/`tsc`）；`search` 支持 `regex`/`glob`/`ignore_case` 与 Python 符号定义/引用追踪 | [STATIC_TOOLS](docs/STATIC_TOOLS.md) |
-| **多供应商 Prompt Caching 与上下文治理** | 同时支持 OpenAI 兼容流（含 DeepSeek 思考模式）与原生 Anthropic Messages API（`cache_control` 断点）；`evidence_summary` 与 `structured_summary` 均采用固定前缀 + 滞回水位压缩与压缩边界 Observation Masking；v7 System Prompt 按启用静态工具稳定拼装策略指引 | [ANTHROPIC](docs/ANTHROPIC.md) · [CONTEXT](docs/CONTEXT.md) |
+| **多语言 Repo Map、静态诊断与无 `.git` Diff 自检** | 兼容既有 protocol-v1 镜像的内联 `repo_map`、`diagnostics`（`ruff`/`pyright`/`mypy`/`tsc`）与只读 `workspace_diff`（将容器工作区与控制面冻结基线对比，不暴露 `.git` 即可核对改动和残留文件）；`read_file` 默认 200 行 / 16 KiB；`search` 支持 `regex`/`glob`/`ignore_case`、Python 符号定义/引用追踪及参数宽容规范化 | [STATIC_TOOLS](docs/STATIC_TOOLS.md) |
+| **多供应商 Prompt Caching、平衡压缩与金额预算** | 同时支持 OpenAI 兼容流（含 DeepSeek 思考模式）与原生 Anthropic Messages API（`cache_control` 断点）；`tool_result_format = "balanced"` 保留 `read_file` 完整默认页、对成功/失败命令输出做 `1 KiB 头 + 3 KiB 尾` 截断并经 `compact_tool_text` 剥离冗余元数据；支持精确十进制 `--max-cost-usd` 金额封顶与 v7 稳定前缀指引 | [ANTHROPIC](docs/ANTHROPIC.md) · [CONTEXT](docs/CONTEXT.md) |
 | **隔离卷角色化 Subagent 编排** | `delegate_task` 支持 `researcher`（只读）、`reviewer`（只读命令）、`implementer`（独立克隆 Docker 任务卷写入并导出冻结补丁），共享父运行预算账本并由主代理显式 `apply_subagent_patch` 哈希冲突核验后合并 | [SUBAGENTS](docs/SUBAGENTS.md) |
-| **安全边界、恢复与受控回写** | 一次性指纹绑定审批、崩溃协调（`resume` / `abandon` / `restart-checkpoint`）、跨进程取消确认、冻结补丁逐字节冲突检测与可逆回滚 | [SECURITY](docs/SECURITY.md) · [RECOVERY](docs/RECOVERY.md) · [APPLY](docs/APPLY.md) |
+| **安全边界、恢复与受控回写** | 一次性指纹绑定审批、崩溃协调（`resume` / `abandon` / `restart-checkpoint`）、并发 Docker 瞬时抖动单次只读重试、跨进程取消确认、冻结补丁逐字节冲突检测与可逆回滚 | [SECURITY](docs/SECURITY.md) · [RECOVERY](docs/RECOVERY.md) · [APPLY](docs/APPLY.md) |
 
 ## 实测与验收基线
 
-- **Windows Docker Desktop 全量集成验收（`52 passed, 1 POSIX-only skipped, 0 failed`）**：覆盖全部 21 个 `tests/docker/` 文件（含真实容器执行、持久 Shell 与后台进程回收、既有镜像内联 `repo_map`/`diagnostics`、独立克隆卷 Subagent 冲突拦截与取消清理、崩溃恢复、跨进程取消、审批续接及 `local10` 30 容器独立评分验证），验证结束后宿主机残留容器与卷均为 0。
-- **SWE-bench Lite 28 题严格同条件配对评测（覆盖 Flask / pytest / SymPy / Pylint / Sphinx 五仓，`deepseek-flash` 关闭思考，100 万总 token / 45 轮 / 900s，官方 SWE-bench 5.0.2 独立评分）**：
+- **Windows Docker Desktop 全量集成验收（`52 passed, 1 POSIX-only skipped, 0 failed`）**：覆盖全部 21 个 `tests/docker/` 文件（含真实容器执行、持久 Shell 与后台进程回收、既有镜像内联 `repo_map`/`diagnostics`/`workspace_diff`、独立克隆卷 Subagent 冲突拦截与取消清理、崩溃恢复、跨进程取消、审批续接及 `local10` 30 容器独立评分验证），验证结束后宿主机残留容器与卷均为 0。
 
-| 评测对象（28 题均关闭思考） | 官方通过（Raw / 滤测） | 有效非空补丁 | 总 Token | 缓存未命中输入 | KV Cache 命中率 |
-| --- | :---: | :---: | ---: | ---: | :---: |
-| `pi 1.5.2`（外部对照） | **12 / 28（42.9%）** | 25 / 28 | 12,420,381 | 465,402 | 96.21% |
-| 本 Harness 升级前（`39983e9`/`8585081`/`dbf172e`） | 10 / 28（35.7%） | 27 / 28 | 19,378,712 | 768,085 | 95.99% |
-| **本 Harness 升级后（U1–U8 + v7，`lite-28-vs-pi`）** | **10 / 28（35.7%） / 11 / 28（39.3%）** | **27 / 28** | 19,603,700 | **663,498（较旧版 -13.6%）** | **96.58%（三方最高）** |
+### 1. SWE-bench Lite 50 题严格同条件配对评测（vs `pi 1.5.2`）
 
-  - **关键归因洞察**：升级后 28 题零基础设施/导出/语法故障，KV Cache 命中率反超 `pi`（96.58% vs 96.21%），`repo_map`（15/28）、`diagnostics`（13/28）与 127 个并发只读批次真实生效，并独立解出 `pi` 未解出的 `sympy-15678`、`sphinx-10325`、`sympy-23262`（过滤测试冲突后另含 `sphinx-8595`）。
-  - **为何关闭思考时 `pi` 总 token 更省**：`pi` 仅暴露极简 `bash + edit`，而非思考模型在 7 个强类型审计工具上产生了 26 次 `INVALID_TOOL_ARGUMENTS`（其中 `search` 占 13 次），且 100 万**总 token** 上限（含 96.6% 廉价缓存命中）使 11/18 未解题停在 `budget_exhausted_after_edit`。
+覆盖 Flask（3）/ Pylint（6）/ pytest（12）/ Sphinx（14）/ SymPy（15）共 **50 道未见题目**，双边统一使用 `deepseek-flash`（关闭思考）、相同冻结源码快照与共享容器环境、相同硬预算（100 万总 token / 45 轮 / 900s），全部由官方 SWE-bench 5.0.2 独立容器判分：
 
-- **SWE-bench Lite 8 题思考模式消融（`lite-pi-26` 子集，展示结构化工具在推理模型下的增益）**：
+| 评测对象（50 题均关闭思考） | 官方通过（Raw） | 官方通过（滤测 Filtered） | 非空补丁 | 总 Token | 缓存未命中输入 | KV Cache 命中率 | 总费用 |
+| --- | :---: | :---: | :---: | ---: | ---: | :---: | ---: |
+| **本 Harness（`6f596b2` `balanced`）** | **21 / 50（42.0%）** | **22 / 50（44.0%）** | **46 / 50** | 36,673,014 | 1,229,930 | **96.62%** | **$1.70**（均 $0.034/题） |
+| `pi 1.5.2`（外部对照） | 19 / 50（38.0%） | 20 / 50（40.0%） | 45 / 50 | 22,159,321 | 907,052 | 95.85% | — |
+
+- **分仓库全面 ≥ `pi 1.5.2`**：Flask **1/3**（`pi` 0/3 raw / 1/3 flt）、Pylint **3/6**（`pi` 3/6）、pytest **7/12**（`pi` 7/12）、Sphinx **5/14 raw / 6/14 flt**（`pi` 5/14）、SymPy **5/15**（`pi` 4/15）。
+- **胜负矩阵（Raw）**：双方均通过 14 题 · **仅本 Harness 通过 7 题** · 仅 `pi` 通过 5 题 · 均未通过 24 题；全量 50 题（2,314 次工具调用）`search` 参数错误仅 **1 次**（历史 28 题曾达 13 次）。
+- **客观工程权衡**：本 Harness 在 50 题通过率（`+4.0 pp`）、KV 缓存命中率（`96.62% vs 95.85%`）与补丁洁净度上领先，但因暴露 8 个结构化工具 schema 及更充分的验证轮次（均 37.2 轮 vs 32.3 轮），总 token 开销高于 `pi`（36.7M vs 22.2M）。
+
+### 2. 轨迹诊断驱动的受控消融演进（28 题全量 + 10 题单变量消融）
+
+基于前 28 题轨迹归因发现的三大瓶颈——（1）`search` 参数校验过严与 `read_file` 默认页过小（32 行/2 KiB 迫使模型绕路 `sed`）、（2）无 `.git` 导致缺少交卷前 diff 自检、（3）`full` 模式下超长命令日志撑爆 1M token 预算——按步实施定向改造并在同条件复测：
+
+| 演进阶段（同条件：关闭思考 / 1M / 45 轮 / 900s） | 28 题总榜（Raw / Flt） | `lite-new-23` 10 题消融（Raw / Flt） | 10 题 Cache Miss | 10 题 KV Hit | 核心改动 |
+| --- | :---: | :---: | ---: | :---: | --- |
+| `pi 1.5.2`（外部参考） | 12 / 28（42.9%） | 6 / 10 | 190,379 | 96.43% | 外部对照基线 |
+| Old Harness（升级前） | 10 / 28（35.7%） | 2 / 10 | — | — | 初始 5 工具基线 |
+| Harness `u28`（U1–U8 + `compact`） | 10 / 28 / 11 / 28 | 3 / 10 / 3 / 10 | 244,483 | 96.95% | 并发读、3 阶段 Hook、`repo_map`/`diagnostics`、v7 提示词 |
+| Harness `full`（`e65f3fe`） | — | 4 / 10 / 4 / 10 | 337,920 | 95.91% | `read_file` 扩至 200 行/16 KiB + `workspace_diff` + v7 收紧（`run_command` -21.3%） |
+| **Harness `balanced`（`6f596b2`）** | **15 / 28（53.6%） / 16 / 28（57.1%）** | **6 / 10 / 6 / 10** | **257,819（-23.7%）** | **96.79%** | 保留 200 行读页 + `compact_tool_text` 精简 + 4 KiB 尾偏命令截断；28 题总费用 **$0.95** |
+
+### 3. 思考模式消融（8 题 `lite-pi-26` 子集）与 local10 开发集
 
 | 评测对象（8 题子集） | 解决数 | 有效非空补丁 | 准备/导出/命令超时/语法故障 | KV Cache 命中率 | 关键变化 |
 | --- | :---: | :---: | :---: | :---: | --- |
 | `pi 1.5.2`（关闭思考） | 2 / 8（25.0%） | 7 / 8 | 0 | 96.04% | 外部同题基线 |
-| 本 Harness 升级后（关闭思考，`lite-28-vs-pi` 子集） | 3 / 8（37.5%） | 8 / 8 | 0 | 96.38% | 严格同模式超出 `pi` +1 题 |
+| 本 Harness `balanced`（关闭思考，`6f596b2`） | 3 / 8（37.5%） | 8 / 8 | 0 | 96.75% | 严格同模式超出 `pi` +1 题 |
 | 本 Harness（`87cd170` v6 开思考，`lite-upgrade-30`） | 4 / 8（50.0%） | 7 / 8 | 1 次命令超时 | 95.29% | 并发读 42 批；缓存未命中较固定前缀前下降 **51.8%** |
 | **本 Harness（`d0a4c61` U1–U8 + v7 开思考，`lite-upgrade-31`）** | **5 / 8（62.5%）** | **8 / 8** | **0** | **96.09%** | 并发读 **58 批（+38.1%）**；`repo_map` 4/8、`diagnostics` 7/8 命中；净新增解出 `pylint-7228`（-23.6% token） |
 
