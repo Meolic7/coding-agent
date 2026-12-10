@@ -167,3 +167,57 @@ def test_wire_search_context_and_command_diagnostics():
     assert wire["exit_code"] == 124 and wire["status"] == "failed"
     assert wire["stdout_preview"] == "partial" and wire["stderr_preview"] == "timed out"
     assert wire["data"] == failure.data and wire["error"] == failure.error.model_dump()
+
+
+def test_balanced_mode_keeps_read_page_and_bounds_listings_and_failed_commands(snapshots):
+    from coding_harness.config import OpenAIModelConfig
+
+    cfg = OpenAIModelConfig(
+        provider="openai_compatible",
+        supports_tools=True,
+        output_token_field="max_tokens",
+        context_window_tokens=32768,
+        max_output_tokens=2048,
+        tool_result_format="balanced",
+    )
+    assert cfg.model_dump()["tool_result_format"] == "balanced"
+
+    balanced = CompactResults(snapshots, mode="balanced")
+
+    # 1. Default read_file keeps the full 200-line / 16 KiB default page untouched.
+    raw = "".join(f"line_{i:03d} = {i}\n" for i in range(150)).encode()
+    read_res = file_page(
+        ReadFile(path="code.py"), raw, "call_r", snapshots.save_read, simulated=False
+    )
+    assert balanced.present(call("read_file", path="code.py"), read_res) is read_res
+
+    # 2. Default list_files caps at 40 paths with a continuation reference.
+    paths = [f"mod_{i:03d}.py" for i in range(65)]
+    list_res = ToolResult(tool_call_id="call_l", status="succeeded", data={"paths": paths})
+    list_view = balanced.present(call("list_files"), list_res)
+    assert list_view.truncated and list_view.data["paths"] == paths[:40]
+    assert list_view.data["listed_paths"] == 65
+    ref = list_view.data["read_remaining"]
+    assert ref["start_line"] == 41
+    assert snapshots.load_read(ref["path"], ref["read_ref"]).decode().splitlines() == paths
+
+    # 3. Failed run_command output > 4 KiB uses tail-biased head/tail compaction (1 KiB + 3 KiB).
+    header = "HEADER_START " + ("H" * 1200) + "\n"
+    middle = "M" * 6000 + "\n"
+    tail_tb = "Traceback (most recent call last):\n" + ("T" * 2400) + "\nAssertionError: boom"
+    big_out = header + middle + tail_tb
+    failed_cmd = ToolResult(
+        tool_call_id="call_c",
+        status="failed",
+        exit_code=1,
+        stdout_preview=big_out,
+        stderr_preview="short err",
+    )
+    cmd_view = balanced.present(call("run_command"), failed_cmd)
+    assert cmd_view.status == "failed" and cmd_view.exit_code == 1 and cmd_view.truncated
+    assert cmd_view.stdout_preview.startswith("HEADER_START ")
+    assert "AssertionError: boom" in cmd_view.stdout_preview
+    assert len(cmd_view.stdout_preview.encode("utf-8")) < 4200
+    assert cmd_view.stderr_preview == "short err"
+    out_ref = cmd_view.data["read_stdout_preview"]
+    assert snapshots.load_read(out_ref["path"], out_ref["read_ref"]).decode() == big_out

@@ -35,7 +35,7 @@ class OpenAIModelConfig(Contract):
     )
     max_output_tokens: int = Field(ge=1, le=384000)
     output_token_field: Literal["max_tokens", "max_completion_tokens"]
-    tool_result_format: Literal["full", "compact"] = Field(
+    tool_result_format: Literal["full", "compact", "balanced"] = Field(
         default="full", exclude_if=lambda value: value == "full"
     )
     supports_tools: Literal[True]

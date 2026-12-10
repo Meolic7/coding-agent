@@ -659,8 +659,8 @@ def _assemble_docker(
         dependency_approval=dependencies,
         investigations=investigations,
         planning=config.planning_enabled,
-        compact_results=CompactResults(artifacts)
-        if config.model and config.model.tool_result_format == "compact"
+        compact_results=CompactResults(artifacts, mode=config.model.tool_result_format)
+        if config.model and config.model.tool_result_format != "full"
         else None,
         post_tool_hooks=(PythonSyntaxHook(runner), RuffDiagnosticHook(runner))
         if config.hooks and config.hooks.ruff_diagnostics
