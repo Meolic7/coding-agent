@@ -91,6 +91,10 @@ window.TUTORIAL_CHAPTERS.push({
     {
       title: "Python 跨文件符号搜索（definition / references）",
       body: "<code>tools/python_symbols.py</code> 与 <code>runtime/symbol_search_worker.py</code> 支持在沙箱内解析 Python AST 符号定义与导入别名追踪（如 <code>from a.b import foo as bar</code>，搜 <code>a.b.foo</code> 的引用能精准追踪到 <code>bar()</code> 调用处），减少文本 grep 的海量噪音。"
+    },
+    {
+      title: "无 .git 下的只读 workspace_diff 自检 + 200 行读页 + v7 提示词收紧（f22880b / 91bf78e / e65f3fe）",
+      body: "<strong>痛点：</strong> 出于安全与防评测作弊，容器快照排除了 <code>.git</code>，模型交卷前无法跑 <code>git status / git diff</code>，导致偶发残留临时调试脚本或误建重名测试文件撞毁官方测试套件；同时旧 <code>read_file</code> 默认仅 80 行/6 KiB（<code>compact</code> 更砍到 32 行），逼模型用 <code>sed -n</code> 绕路。<br><strong>双面协同架构：</strong><br>1. <strong><code>read_file</code> 默认页扩至 200 行 / 16 KiB（<code>tools/file_pages.py</code>）：</strong> 一次读取就能看清完整函数/类上下文，10 题实测直接让 <code>run_command</code> 绕路调用减少 <strong>-21.3%</strong>。<br>2. <strong><code>workspace_diff</code> 控制面基线对比（<code>tools/workspace_diff.py</code> + <code>runtime/workspace_diff_worker.py</code>）：</strong> 零镜像重打、不暴露 <code>.git</code>！控制面把冻结基线的 <code>{path: [size, sha256]}</code> 喂给容器内联 Worker（用 <code>O_DIRECTORY | O_NOFOLLOW</code> 安全遍历 <code>/workspace</code> 并过滤 <code>__pycache__/.pyc</code>），容器只回传变更/新增文件的有界内容（<code>DIFF/1</code> 帧，上限 3 MiB），控制面再用本地基线 blob 算出精确 <code>modified_files / added_files / deleted_files</code> 与截断保护的 unified diff！归入只读工具，支持 <code>plan_only / ask_writes</code> 直接放行并加入并行只读批次。<br>3. <strong>v7 静态 Prompt 收紧（<code>e65f3fe</code>）：</strong> 引导交卷前调 <code>workspace_diff</code> 核对改动、删除临时调试脚本、运行对应模块现有回归测试而非仅跑 ad-hoc 脚本；实测 <code>lite-pi-budget-10-balanced</code> 中主动调用 <code>workspace_diff</code> 的 5 题 <strong>5/5 全部通过</strong>，且 <code>raw == filtered</code>。"
     }
   ],
   codeWalkthroughs: [
@@ -155,7 +159,30 @@ def _normalize_search_arguments(arguments: dict[str, JsonValue]) -> dict[str, Js
     return cleaned`,
       notes: [
         "<strong>注意 <code>type(limit) is int</code> 而不是 <code>isinstance(limit, int)</code>！</strong> Python 中 <code>bool</code> 是 <code>int</code> 的子类（<code>isinstance(True, int) == True</code>），用 <code>type(x) is int</code> 可防止把布尔值错当成整数归一化！整个代码库多处都坚守了这个严格类型习惯。",
-        "<strong>面试讲故事极佳素材：</strong> 展示你是如何“跑基准 → 写归因脚本发现 search 占 50% 参数错误 → 精准归一化修复 → 保留强类型防注入边界”的完整数据闭环！"
+        "<strong>面试讲故事极佳素材：</strong> 展示你是如何“跑基准 → 写归因脚本发现 search 占 50% 参数错误 → 精准归一化修复 → 在后续 50 题 2,314 次调用中将 search 参数错误压到仅 1 次”的完整数据闭环！"
+      ]
+    },
+    {
+      file: "src/coding_harness/runtime/workspace_diff_worker.py & tools/workspace_diff.py",
+      lines: "workspace_diff_worker.py L140-L240",
+      title: "无 .git 双面协同 workspace_diff（容器扫哈希 + 控制面算 Unified Diff）",
+      code: `# 1. 宿主机控制面：把冻结基线快照的 {path: [size, sha256]} 喂给容器 stdin（不暴露 .git）
+def diff_input_payload(request: ExecutionRequest, snapshot_dir: Path) -> bytes:
+    snapshot = load_snapshot(snapshot_dir)
+    baseline = {e.path: [e.size, e.content_hash] for e in snapshot.files}
+    return json.dumps({"request": request.model_dump(mode="json"), "baseline": baseline}).encode()
+
+# 2. 容器内联 Worker：dir_fd + O_NOFOLLOW 安全遍历 /workspace，跳过 __pycache__/.pyc
+#    仅对 (size, sha256) 与 baseline 不同的文件 base64 回传（上限 3 MiB），输出 "DIFF/1 {...}"
+
+# 3. 宿主机控制面：读本地基线 blob，计算有界 unified diff（默认 16 KiB，上限 32 KiB）
+data, truncated = build_workspace_diff(
+    baseline_hashes, current_hashes, read_baseline, read_current,
+    paths=params.paths, max_bytes=params.max_bytes,
+)`,
+      notes: [
+        "<strong>为什么不在容器里保留 .git 来跑 <code>git diff</code>？</strong> 因为 .git 既可能泄露凭据/钩子，也会在 SWE-bench 评测中泄露历史 commit；把基线快照留在控制面，由容器只回传变更文件字节，既守住防泄漏底线又零镜像重打成本！",
+        "<strong>为什么 <code>workspace_diff</code> 可以直接放进 <code>PARALLEL_READ_TOOLS</code>？</strong> 全程零写入（仅只读遍历 `/workspace` 与只读基线 blob），因此 <code>plan_only / ask_writes</code> 均直接 <code>ALLOW</code> 且可与 <code>read_file / search</code> 同轮真并发！"
       ]
     }
   ],
@@ -218,8 +245,21 @@ def _normalize_search_arguments(arguments: dict[str, JsonValue]) -> dict[str, Js
       ],
       evidence: "tools/repo_map.py (L42-L159)",
       followups: [
-        "<strong>面试官追问：为什么不用完整 PageRank 而用入度 <code>inbound</code>？</strong><br>答：在静态 AST/正则导入图里，一跳入度 + 路径浅度已经能极好地突出核心公共模块，计算复杂度 $O(V+E)$、毫秒级完成且完全确定性，无需迭代收敛开销。"
+        "<strong>面试官追问：为什么不用完整 PageRank 而用入度 <code>inbound</code>？</strong><br>答：在静态 AST/正则导入图里，一跳入度 + 路径浅度已经能极好地突出核心公共模块，计算复杂度 O(V+E)、毫秒级完成且完全确定性，无需迭代收敛开销。"
       ]
+    },
+    {
+      id: "ch04-q5",
+      level: "架构设计",
+      question: "你们为了安全和防作弊把容器里的 <code>.git</code> 排除了，那 Agent 交卷前怎么检查自己改了哪些文件、有没有漏删临时调试脚本？",
+      answer: [
+        "我们专门设计了<strong>不依赖 <code>.git</code> 的只读工具 <code>workspace_diff</code>（commit <code>91bf78e</code>）</strong>：",
+        "1. <strong>控制面持有不可变基线：</strong> 导入快照时控制面已保存 <code>manifest.json</code> 和内容寻址 <code>blobs/</code>；调用 <code>workspace_diff</code> 时把 <code>{path: [size, sha256]}</code> 喂给容器内联 Worker。",
+        "2. <strong>容器侧轻量增量回传：</strong> Worker 用 <code>O_DIRECTORY | O_NOFOLLOW</code> 遍历 <code>/workspace</code>（跳过 <code>__pycache__/.pyc</code> 与软链），只对哈希变化或新增的文件传回字节（上限 3 MiB），由控制面拼接 <code>modified_files / added_files / deleted_files</code> 和 ≤16 KiB 的 unified diff。",
+        "3. <strong>与 v7 Prompt 闭环：</strong> 引导模型交卷前调用 <code>workspace_diff</code> 清理临时文件、确认仅保留预期改动；在 28 题平衡版实测中 16/28 题主动调用（12/16 Raw 通过），10 题消融中调用的 5 题 <strong>5/5 全部通过</strong> 且 0 临时文件污染！"
+      ],
+      evidence: "tools/workspace_diff.py · runtime/workspace_diff_worker.py · git commits 91bf78e & e65f3fe",
+      followups: []
     }
   ],
   quiz: [

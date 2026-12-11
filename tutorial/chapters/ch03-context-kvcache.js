@@ -1,14 +1,14 @@
 window.TUTORIAL_CHAPTERS.push({
   id: "ch03",
   num: "03",
-  title: "上下文治理、96.58% KV Cache 命中率与 Prefix Pinning",
+  title: "上下文治理、96.62% KV Cache 命中率与 balanced 压缩",
   shortTitle: "上下文压缩与 KV Cache",
   freq: "★★★★★ 最高频",
   difficulty: "杀手锏亮点",
   summary:
-    "深入剖析如何在长程多轮编码任务中把 KV Cache 命中率做到 96.58%（反超 pi 1.5.2）：固定前缀（Pinned Prefix）、65% 滞回水位、压缩边界 Observation Masking、双路径压缩与反提示词注入隔离。",
+    "深入剖析如何在长程多轮编码任务中把 50 题 SWE-bench 的 KV Cache 命中率做到 96.62%（反超 pi 1.5.2 的 95.85%）：固定前缀（Pinned Prefix）、65% 滞回水位、压缩边界 Observation Masking、以及 tool_result_format=\"balanced\" 尾偏压缩与协议瘦身。",
   pitch:
-    "一句话定调：普通 Agent 一做历史摘要或滑动窗口就会每轮破坏前缀，让 KV Cache 命中率暴跌；我们设计了“Pinned-Prefix + 65% 滞回水位 + 压缩边界 Masking + 静态有序 v7 Prompt”，在 28 题 SWE-bench Lite 中把 KV Cache 命中率推到 96.58%（高于 pi 1.5.2 的 96.21%），较固定前缀改造前缓存未命中 Token 直接下降 51.8%。",
+    "一句话定调：普通 Agent 一做历史摘要或滑动窗口就会每轮破坏前缀，让 KV Cache 命中率暴跌；我们设计了“Pinned-Prefix + 65% 滞回水位 + 压缩边界 Masking + balanced 尾偏结果压缩 + 静态有序 v7 Prompt”，在 50 题 SWE-bench Lite 中把 KV Cache 命中率稳定在 96.62%（高于 pi 1.5.2 的 95.85%），单变量引入 balanced 压缩后 10 题缓存未命中直降 23.7%、解决率从 4/10 跃升至 6/10！",
   diagram: {
     title: "BoundedHistoryContext 视图构建决策流水线（点击节点查看源码机制）",
     nodes: [
@@ -91,6 +91,10 @@ window.TUTORIAL_CHAPTERS.push({
     {
       title: "Turn-Aware 动态输入上限（_turn_limit）",
       body: "当任务快触达总 Token 预算（如 1M）时，<code>views.py:101-132</code> 的 <code>_turn_limit</code> 会动态收紧输入上限：<code>min(self.limit, remaining - output_room)</code>，主动提前触发压缩腾出输出余量，而不是眼睁睁看着下一轮直接 <code>MODEL_TOKEN_BUDGET</code> 死掉。"
+    },
+    {
+      title: "精细化结果压缩：为什么需要 tool_result_format = \"balanced\"（commit 6f596b2）？",
+      body: "在 SWE-bench 消融中我们发现了极有价值的二律背反：<br>• <strong>旧 <code>compact</code> 模式的问题：</strong> 把默认 <code>read_file</code> 硬砍成 32 行/2 KiB，逼模型反复翻页或切 <code>bash</code> 用 <code>sed</code> 绕路；且只压缩成功命令、跳过失败命令，导致 17 KiB 的 pytest 报错原样灌进历史。<br>• <strong>纯 <code>full</code> 模式的问题：</strong> 放宽读页后 <code>run_command</code> 降了 21.3%、10 题通过率从 3/10 升到 4/10，但把 <code>compact_results</code> 置空导致连带关闭了 <code>compact_tool_text</code>（每轮工具结果重新带上 <code>tool_call_id / artifact_refs / simulated:false</code> 及空默认值），且 16 KiB 命令输出 + 10 KiB 目录列表让单轮 Token 暴涨到 <code>pi</code> 的 1.5 倍！<br>• <strong><code>balanced</code> 模式的精准解法（<code>tools/compact.py</code> + <code>tools/result_text.py</code>）：</strong> ① 保留 <code>read_file</code> 完整 200 行/16 KiB 默认页不砍；② 重新激活 <code>compact_tool_text</code> 剥离冗余协议字段并把 <code>search</code> 压成 <code>\"path:line: text\"</code>（SQLite 仍保留完整 <code>ToolResult</code>）；③ 默认 <code>list_files</code> 限 40 条附 <code>read_remaining</code> 指针；④ 对<strong>成功与失败</strong>的 <code>run_command</code> 统一做 <strong>4 KiB 尾偏截断（1 KiB 头 + 3 KiB 尾）</strong>——因为 Python traceback 和 pytest 汇总永远在尾部，并落盘 <code>read_stdout_preview</code> 供按需续读！单变量消融立刻让 10 题 Cache Miss <strong>-23.7%</strong>、通过率从 <strong>4/10 → 6/10</strong>（追平 <code>pi 1.5.2</code>）！"
     }
   ],
   codeWalkthroughs: [
@@ -151,6 +155,32 @@ if self.config.strategy == "structured_summary" or self.config.estimate_mode == 
       notes: [
         "<strong>无损可回读：</strong> 原始大输出落盘为本地只读 Artifact 并返回 <code>read_ref</code>，模型若后续真需要查细节，可用 <code>read_file(read_ref=...)</code> 分页读回，而不是永久丢信息。",
         "<strong>只处理 <code>rounds[:-recent]</code> 且 &gt;4 KiB：</strong> 保护最近 <code>keep_recent_rounds</code> 轮完整细节，同时避免对短结果做无意义的指针替换。"
+      ]
+    },
+    {
+      file: "src/coding_harness/tools/compact.py & result_text.py",
+      lines: "compact.py L16-L62 · result_text.py L34-L52",
+      title: "balanced 尾偏命令截断 + compact_tool_text 协议瘦身（commit 6f596b2）",
+      code: `_BALANCED_LIST_LIMIT = 40
+_BALANCED_CMD_MAX_BYTES = 4096
+_BALANCED_CMD_HEAD_BYTES = 1024   # 保留 pytest 收集头 / 命令行上下文
+_BALANCED_CMD_TAIL_BYTES = 3072   # 尾偏：完整保留底部 Traceback 与 AssertionError！
+
+def _present_balanced(self, call: ToolCall, result: ToolResult) -> ToolResult:
+    # 1. 不裁剪 read_file，完整保留 200 行 / 16 KiB 默认读页！
+    if (result.status == "succeeded" and not result.error
+        and call.tool_name == "list_files" and "limit" not in call.arguments):
+        return self._listing(result, limit=_BALANCED_LIST_LIMIT)
+    if call.tool_name == "run_command":
+        # 2. 无论成功还是失败，均按 1 KiB 头 + 3 KiB 尾压缩，完整输出落盘 read_stdout_preview
+        return self._command(result, max_bytes=4096, head_bytes=1024, tail_bytes=3072)
+    return result
+
+# sqlite.py 在 observation 非空时自动调用 compact_tool_text 剥离发给模型的冗余字段：
+fields = result.model_dump(exclude_defaults=True, exclude={"tool_call_id", "artifact_refs"})`,
+      notes: [
+        "<strong>为什么采用“尾偏（1 KiB 头 + 3 KiB 尾）”而不是对半截断？</strong> 测试框架（pytest/unittest/pylint）的真正诊断信息（AssertionError、Traceback 最内层帧、short test summary）都在输出尾部，而前 1 KiB 刚好保留收集环境头。",
+        "<strong>为什么剥离 <code>tool_call_id</code> 和 <code>artifact_refs</code> 不影响审计？</strong> <code>tool_call_id</code> 已在 OpenAI 消息头里传过一次，<code>artifact_refs</code> 是宿主机内部引用模型不可直接用；SQLite 账本依然保存 100% 完整的 <code>ToolResult</code>。"
       ]
     }
   ],
@@ -216,6 +246,19 @@ if self.config.strategy == "structured_summary" or self.config.estimate_mode == 
       followups: [
         "<strong>面试官追问：首轮或者刚切换工具信封还没锚点怎么办？</strong><br>答：平滑降级到 <code>token_heuristic</code>，并在轨迹事件里显式标注 <code>estimate_source</code> 方便观测排查。"
       ]
+    },
+    {
+      id: "ch03-q5",
+      level: "消融亮点",
+      question: "工具返回结果太长（比如 17 KiB pytest 报错）和截断太狠（比如把读代码砍到 32 行）之间怎么平衡？你做过实测验证吗？",
+      answer: [
+        "我们专门做了<strong>三档 <code>tool_result_format</code>（<code>compact</code> vs <code>full</code> vs <code>balanced</code>）单变量消融实验</strong>（<code>lite-new-23</code> 10 题同预算）：",
+        "1. <strong><code>compact</code>（3/10）：</strong> 把默认 <code>read_file</code> 砍成 32 行/2 KiB，迫使模型反复翻页或跑 <code>bash</code> 绕路，且跳过失败命令的压缩。",
+        "2. <strong><code>full</code>（4/10）：</strong> 放宽读页到 200 行/16 KiB 后 <code>run_command</code> 下降 21.3%，但意外关掉了 <code>compact_tool_text</code> 协议瘦身，17 KiB 报错与 10 KiB 目录列表把 4/10 题打爆 1M 预算（Cache Miss 飙到 338k）。",
+        "3. <strong><code>balanced</code>（6/10，追平 <code>pi 1.5.2</code>）：</strong> 保留 <code>read_file</code> 200 行/16 KiB 完整读页，对成功/失败命令统一做 <strong>1 KiB 头 + 3 KiB 尾</strong>的尾偏截断（附 <code>read_stdout_preview</code> 分页引用），默认 <code>list_files</code> 限 40 条，并重新启用 <code>compact_tool_text</code> 剥离冗余元数据；Cache Miss 骤降 <strong>-23.7%</strong>，KV 命中升至 <strong>96.79%</strong>，原本 32 轮爆预算 0 编辑的 <code>pylint-7080</code> 直接翻盘通过！"
+      ],
+      evidence: "tools/compact.py · tools/result_text.py · git commit 6f596b2",
+      followups: []
     }
   ],
   quiz: [
@@ -240,6 +283,17 @@ if self.config.strategy == "structured_summary" or self.config.estimate_mode == 
       ],
       answer: 1,
       explain: "见 context/views.py:262-267：65% 滞回水位让 Pinned Prefix 可以在很长一段轮次里只做 append，大幅减少缓存失效次数。"
+    },
+    {
+      q: "在 tool_result_format=\"balanced\" 模式下，对于超长的失败 run_command 输出（如 17 KiB pytest 报错），系统如何处理？",
+      options: [
+        "因为失败命令很重要，所以不做任何截断全部原样塞进上下文",
+        "只保留前 1 KiB 丢弃尾部",
+        "采用 1 KiB 头 + 3 KiB 尾的尾偏截断保留底部 Traceback/汇总，同时将完整输出落盘为 read_stdout_preview 供按需分页读回",
+        "直接删掉 stdout 只返回退出码"
+      ],
+      answer: 2,
+      explain: "见 tools/compact.py (commit 6f596b2)：无论命令成功还是失败，balanced 模式均按 1 KiB 头 + 3 KiB 尾保留最关键的尾部报错堆栈，同时保留 read_ref 无损翻页能力。"
     }
   ]
 });

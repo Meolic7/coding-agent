@@ -91,6 +91,10 @@ window.TUTORIAL_CHAPTERS.push({
     {
       title: "跨平台路径安全规范化（Windows + POSIX 双重防护）",
       body: "<code>tools/schema.py:33-58</code> 的 <code>relative_path()</code> 不仅拦截 <code>..</code> 和前导 <code>/</code>，还显式拦截控制字符（<code>ord &lt; 32</code>）、反斜杠、冒号、尾部点/空格、以及 Windows 设备保留名（<code>CON/PRN/AUX/NUL/COM1-9/LPT1-9</code>）和 <code>.git / .harness</code>，保证在 Linux 容器生成的补丁回写到 Windows 宿主机时不会触发路径畸形或设备文件漏洞！"
+    },
+    {
+      title: "高并发 Docker 抖动治理与幂等重试红线（commit edf0c33）",
+      body: "在多 Worker 并发跑 SWE-bench 时，我们捕获到一例宿主机 Docker Desktop 瞬时 RPC 抖动导致控制面 <code>inspect / measure</code> 超时触发假阳性 <code>RECOVERY_REQUIRED</code>。<br><strong>精准根治三板斧：</strong><br>1. <strong>消除控制命令递归探测：</strong> <code>workspace_control=True</code>（内部 <code>measure</code>）跳过嵌套 <code>_measure</code> 与命令后 <code>audit / /proc</code> 探针，大幅减少并发时的 <code>docker exec</code> 争用；<br>2. <strong>放宽控制面超时：</strong> 从 5s 提至 15s；<br>3. <strong>严守幂等重试边界：</strong> 仅对<strong>纯只读操作</strong>（<code>_inspect</code> 与命令执行前 <code>before</code> 阶段的 <code>workspace.check()</code>）在瞬时 <code>TimeoutError</code> 且未请求取消时做 <strong>1 次重试</strong>；<strong>绝不在 <code>after</code> 阶段、写工具或 <code>cancel_requested=True</code> 时重试</strong>（绝不掩盖副作用不确定性，也绝不破坏取消语义！）。修复后在随后 70+ 场真容器长跑中实现 <strong>0 并发抖动故障</strong>。"
     }
   ],
   codeWalkthroughs: [

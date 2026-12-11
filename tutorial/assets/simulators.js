@@ -589,20 +589,33 @@ window.TUTORIAL_SIMULATORS = {
 
   /* Ch8: SWE-bench Benchmark Dashboard & Trajectory Failure Attribution Tree */
   "sim-ch08": function mountCh08(container) {
-    let tab = "ablation8";
+    let tab = "paired50";
     const tState = { grade: "unresolved", status: "COMPLETED", editOk: 2, editFail: 0, postVerify: 1, lastVerifyOk: true };
     const datasets = {
-      ablation8: [
-        { label: "pi 1.5.2 (关思考)", pct: 25.0, text: "2/8 (25.0%)", kv: "96.04%", color: "#94a3b8" },
-        { label: "本 Harness U1-U8 (关思考)", pct: 37.5, text: "3/8 (37.5%)", kv: "96.38%", color: "#38bdf8" },
-        { label: "本 Harness v6 (开思考)", pct: 50.0, text: "4/8 (50.0%)", kv: "95.29%", color: "#818cf8" },
-        { label: "本 Harness U1-U8+v7 (开思考)", pct: 62.5, text: "5/8 (62.5%)", kv: "96.09%", color: "#34d399" }
+      paired50: [
+        { label: "pi 1.5.2 (Raw · 50题)", pct: 38.0, text: "19/50 (38.0%)", kv: "95.85%", color: "#94a3b8" },
+        { label: "pi 1.5.2 (滤测 · 50题)", pct: 40.0, text: "20/50 (40.0%)", kv: "95.85%", color: "#818cf8" },
+        { label: "本 Harness balanced (Raw)", pct: 42.0, text: "21/50 (42.0%)", kv: "96.62% ★", color: "#38bdf8" },
+        { label: "本 Harness balanced (滤测)", pct: 44.0, text: "22/50 (44.0%)", kv: "96.62% ★ · $1.70", color: "#34d399" }
+      ],
+      ablation10: [
+        { label: "Old Harness (旧基线)", pct: 20.0, text: "2/10 (20.0%)", kv: "—", color: "#94a3b8" },
+        { label: "U1-U8 compact (32行读页)", pct: 30.0, text: "3/10 (30.0%)", kv: "96.95% · cmd=253", color: "#818cf8" },
+        { label: "full (200行 + workspace_diff)", pct: 40.0, text: "4/10 (40.0%)", kv: "95.91% · miss=338k", color: "#38bdf8" },
+        { label: "balanced (尾偏4KiB+瘦身)", pct: 60.0, text: "6/10 (60.0%) == pi", kv: "96.79% ★ · miss=-23.7%", color: "#34d399" }
       ],
       paired28: [
-        { label: "本 Harness 升级前", pct: 35.7, text: "10/28 (35.7%)", kv: "95.99%", color: "#94a3b8" },
-        { label: "本 Harness U1-U8+v7 (Raw)", pct: 35.7, text: "10/28 (35.7%)", kv: "96.58% ★", color: "#38bdf8" },
-        { label: "本 Harness U1-U8+v7 (滤测)", pct: 39.3, text: "11/28 (39.3%)", kv: "96.58% ★", color: "#34d399" },
-        { label: "pi 1.5.2 (外部对照)", pct: 42.9, text: "12/28 (42.9%)", kv: "96.21%", color: "#818cf8" }
+        { label: "Old Harness (升级前)", pct: 35.7, text: "10/28 (35.7%)", kv: "95.99%", color: "#94a3b8" },
+        { label: "U1-U8 compact (滤测)", pct: 39.3, text: "11/28 (39.3%)", kv: "96.58%", color: "#818cf8" },
+        { label: "pi 1.5.2 (外部对照)", pct: 42.9, text: "12/28 (42.9%)", kv: "96.21%", color: "#fbbf24" },
+        { label: "Harness balanced (Raw)", pct: 53.6, text: "15/28 (53.6%)", kv: "96.56% · $0.95", color: "#38bdf8" },
+        { label: "Harness balanced (滤测)", pct: 57.1, text: "16/28 (57.1%)", kv: "96.56% ★ (+14.3pp)", color: "#34d399" }
+      ],
+      ablation8: [
+        { label: "pi 1.5.2 (关思考)", pct: 25.0, text: "2/8 (25.0%)", kv: "96.04%", color: "#94a3b8" },
+        { label: "本 Harness balanced (关思考)", pct: 37.5, text: "3/8 (37.5%)", kv: "96.75% ★", color: "#38bdf8" },
+        { label: "本 Harness v6 (开思考)", pct: 50.0, text: "4/8 (50.0%)", kv: "95.29%", color: "#818cf8" },
+        { label: "本 Harness U1-U8+v7 (开思考)", pct: 62.5, text: "5/8 (62.5%)", kv: "96.09%", color: "#34d399" }
       ]
     };
 
@@ -610,8 +623,10 @@ window.TUTORIAL_SIMULATORS = {
       <div class="sim-box">
         <h3>📊 动手实验：SWE-bench 实测对比看板 &amp; 轨迹归因决策树（<code>analyze_trajectories.py</code>）</h3>
         <div class="sim-controls" id="c8Tabs">
-          <button class="status-btn active-mastered" data-tab="ablation8">8 题思考模式消融 (lite-upgrade-31)</button>
-          <button class="status-btn" data-tab="paired28">28 题五仓配对 vs pi 1.5.2 (关思考)</button>
+          <button class="status-btn active-mastered" data-tab="paired50">50 题全量配对 vs pi 1.5.2</button>
+          <button class="status-btn" data-tab="ablation10">10 题四步单变量消融</button>
+          <button class="status-btn" data-tab="paired28">28 题纵向演进</button>
+          <button class="status-btn" data-tab="ablation8">8 题思考模式消融</button>
         </div>
         <div id="c8Chart" class="sim-output" style="margin-bottom:14px"></div>
 

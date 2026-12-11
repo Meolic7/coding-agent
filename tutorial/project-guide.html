@@ -371,8 +371,8 @@ const E2E_STEPS = [
   },
   {
     idx: "STEP 3", name: "上下文构建", module: "ContextManager",
-    what: "从 SQLite 读取完整历史（永不覆盖原消息），按“完整工具批次”分组；用上次真实 provider 用量锚定估算当前 Token；未超限直接复用固定前缀（Pinned Prefix），超限才压回 65% 水位并做边界大输出指针化。",
-    why: "把多轮任务的 KV Cache 命中率拉到 96.58%，既省 90% 输入成本又大幅降低首字延迟。",
+    what: "从 SQLite 读取完整历史（永不覆盖原消息），按“完整工具批次”分组；用上次真实 provider 用量锚定估算当前 Token；未超限直接复用固定前缀（Pinned Prefix），超限才压回 65% 水位并做边界大输出指针化；工具观察层采用 balanced 尾偏压缩。",
+    why: "把 50 题多轮任务的 KV Cache 命中率稳定在 96.62%（反超 pi 1.5.2），既省 90% 输入成本又大幅降低首字延迟。",
     fallback: "连“所有用户消息 + 最新一轮”最小视图都塞不下时，直接触发上下文预算停止，绝不悄悄丢弃用户约束。"
   },
   {
@@ -485,17 +485,17 @@ const MODULES = [
   },
   {
     id: "m3", num: "03", short: "上下文与 KV Cache",
-    title: "上下文治理、96.58% KV Cache 命中率与压缩算法",
+    title: "上下文治理、96.62% KV Cache 命中率与 balanced 压缩",
     tagline: "管“对话越来越长怎么不爆窗、不丢关键信息、还能保住 96%+ 缓存命中率”",
     freq: "最高频杀手锏",
-    pain: "Coding Agent 跑 20~40 轮动辄十几万 Token。一旦触发普通的“滑动窗口”或“每轮重新摘要”，消息前缀轮轮变，导致服务端 KV Cache 几乎 0 命中，延迟和成本直接翻 5~10 倍！",
-    elevator: "我们坚持“原始历史只追加不覆盖 + 原子工具分组不拆散”，用 Pinned-Prefix（固定压缩前缀）+ 65% 滞回水位 + 压缩边界大输出卸载三板斧，把 28 题 SWE-bench 的 KV Cache 命中率推到 96.58%（反超 pi 1.5.2），缓存未命中 Token 直降 51.8%。",
+    pain: "Coding Agent 跑 20~40 轮动辄十几万 Token。一旦触发普通滑窗或每轮摘要，前缀轮轮变导致 KV Cache 失效；同时纯 full 输出会让 17 KiB pytest 报错撑爆预算，纯 compact 又会把读文件砍成 32 行逼模型切 bash。",
+    elevator: "我们坚持“原始历史只追加不覆盖 + 原子工具分组不拆散”，用 Pinned-Prefix（固定压缩前缀）+ 65% 滞回水位 + 压缩边界大输出卸载 + balanced 尾偏结果压缩四板斧，把 50 题 SWE-bench 的 KV Cache 命中率稳定在 96.62%（反超 pi 1.5.2 的 95.85%），10 题单变量消融 Cache Miss 直降 23.7%！",
     steps: [
       { title: "不引入重型 Tokenizer 的精准估算", desc: "记录每轮发出去的消息清单和服务端真实返回的输入 Token；下一轮只要前缀对得上，就拿上次真实 Token 当锚点，只粗估尾巴新加的少量消息。既免维护多套 Tokenizer，误差又极小。" },
       { title: "压缩触发：一口气压到 65% 并钉死前缀（Pinned Prefix）", desc: "没超输入上限时绝不压缩；一旦超限，保留全部用户指令 + 最近完整轮次，把保留窗口一口气压到上限的 ~65%（而不是 99%），然后把这段压缩后的前缀缓存钉死。接下来十几轮只需不断往尾部追加新消息，前缀 1 字节不变，KV Cache 持续满血命中！" },
       { title: "压缩边界 Observation Masking", desc: "只在被迫重建前缀的那一次压缩瞬间，顺手把老轮次里超过 4 KiB 的大工具输出存成只读文件，消息里只留紧凑文件指针（模型需要时还能按指针分页读回）。平时绝不修改历史中间的旧消息，避免破坏缓存。" },
-      { title: "双路径摘要 + 防提示词注入隔离", desc: "支持两种压缩：① 确定性证据摘要（0 模型费用，精准提取路径、文件哈希和报错尾行，100% 可复现）；② 结构化模型摘要（调用同预算模型总结，强制校验每条结论必须引用真实存在的消息 ID 防幻觉）。两种摘要都以 assistant 角色注入，带明确“不可信历史摘要”警示头，所有原始 user 消息永久受保护。" },
-      { title: "v7 稳定 System Prompt & 显式项目记忆", desc: "系统提示按固定顺序拼接启用的静态工具指引（故意不包含动态加载的 MCP 工具，防中途改前缀破缓存）；跨运行项目记忆默认关闭，需显式启用且评测时保持关闭防串题。" }
+      { title: "balanced 尾偏结果压缩与协议瘦身（6f596b2）", desc: "在 compact（32 行读页太碎、跳过失败命令）和 full（关闭 compact_tool_text 导致 17 KiB 报错+元数据暴涨）之间取最优：保留 read_file 200 行/16 KiB 默认读页不砍；默认 list_files 限 40 条附翻页指针；对<strong>成功和失败</strong>的 run_command 统一做 <strong>1 KiB 头 + 3 KiB 尾</strong>截断（完整保住底部 pytest Traceback 并落盘 read_stdout_preview）；并由 compact_tool_text 剥离 tool_call_id/artifact_refs/simulated 等冗余字段。" },
+      { title: "双路径摘要 + v7 稳定 System Prompt", desc: "支持确定性证据摘要（0 费用）与带消息 ID 溯源校验的结构化模型摘要，均以 assistant 角色注入带不可信警示头；v7 提示词按固定顺序拼接静态工具指引（排除动态 MCP 防破缓存），跨运行记忆评测默认关闭。" }
     ],
     edges: [
       ["裁剪会不会拆散 tool_call 和 tool_result？", "绝不会！选择前先把全历史聚合成“assistant + 对应全部 tool_result”原子组，任何裁剪与保护均以整组为单位。"],
@@ -536,12 +536,13 @@ const MODULES = [
       { title: "edit_file：三层严格唯一匹配 + 乐观锁", desc: "要求先读后改（绑定文件哈希，防止凭过时记忆覆写；如果之前读过，网关会自动帮模型填好哈希）。替换按三层递进：L1 逐字节精确 → L2 忽略行尾空白 → L3 多行整体缩进平移（单行和 Tab 缩进禁止平移）。无论哪一层，只要全文匹配到 2 处及以上立刻报错拒改！成功后立刻返回 2KiB 紧凑 Diff，省去模型再读一遍确认。" },
       { title: "完整 3 阶段 Hook 生命周期", desc: "• PreToolUse：策略通过后、执行前确定性拦截或警告。<br>• PostToolUse：改完 Python 文件立刻在容器内无执行编译检查语法（可选叠加 Ruff 诊断），错误行号直接塞进本次返回结果，省去 1~2 轮盲跑。<br>• StopHook：模型宣布完成准备交卷时，回扫历史若还有未修复的语法错误文件，在预算内自动打回让它修完再交（最多打回 2 次）。" },
       { title: "多语言 Repo Map 与符号搜索", desc: "RepoMap 用 Python AST（及其他语言的 tree-sitter / 正则回退）提取全仓类与函数签名，按文件被 import 引用的次数（入度）降序排列，按 Token 上限截断——模型一眼就能看到仓库核心骨架。Search 支持普通文本/正则/glob 过滤，以及 Python 跨文件定义和导入别名引用追踪。" },
-      { title: "从评测失败反推的 Search 参数归一化", desc: "28 题评测归因发现：关闭思考的模型一半参数错误都出在 search（把 query 写成 pattern、传空 path、在定义搜索里写 def foo()）。于是网关在校验前对这几类零歧义写法做静默归一化，立刻消掉大量无效报错。" }
+      { title: "无 .git 下的 workspace_diff 自检 + 200 行读页（f22880b / 91bf78e / e65f3fe）", desc: "① <code>read_file</code> 默认页从 80 行/6 KiB 扩至 <strong>200 行 / 16 KiB</strong>，10 题实测 <code>run_command</code> 绕路直降 21.3%。<br>② 新增只读 <code>workspace_diff</code>：容器内联 Worker 对比控制面传入的基线 <code>(size, sha256)</code> 仅回传变更文件字节（不暴露 <code>.git</code>、无需重打镜像），控制面用本地冻结快照算出 <code>modified/added/deleted</code> 与 ≤16 KiB unified diff，归入只读并发批次。<br>③ v7 Prompt 明确引导交卷前调用 <code>workspace_diff</code> 核对改动、清理临时调试脚本并跑模块现有回归测试。" },
+      { title: "从评测失败反推的 Search 参数归一化", desc: "28 题评测归因发现：关闭思考的模型一半参数错误都出在 search（把 query 写成 pattern、传空 path、在定义搜索里写 def foo()）。于是网关在校验前对这几类零歧义写法做静默归一化，随后 50 题 2,314 次调用中 search 参数错误仅剩 <strong>1 次</strong>。" }
     ],
     edges: [
       ["模型没读过文件就直接 edit_file", "直接拦截返回 EDIT_REQUIRES_READ，逼模型先 read_file 拿到真实上下文与版本哈希。"],
       ["StopHook 打回后模型还是修不好怎么办？", "硬限最多打回 2 次且校验剩余 Token/美元预算，防无限死循环；钩子本身带 5 秒超时保护。"],
-      ["工具输出几十 KB 撑爆上下文怎么办？", "分页读取默认 80 行 / 6KiB；大输出落盘返回 artifact 引用指针，模型可按需分页续读。"]
+      ["工具输出几十 KB 撑爆上下文怎么办？", "read_file 默认 200 行 / 16 KiB；balanced 模式对命令输出按 1 KiB 头 + 3 KiB 尾截断并落盘 artifact 引用，模型可按需无损分页续读。"]
     ],
     qas: [
       {
@@ -575,6 +576,7 @@ const MODULES = [
       { title: "复用任务容器 + 持久 Bash + 后台进程", desc: "为免每条命令都重建容器且支持连续命令共享目录和环境变量，任务容器常驻运行；同时支持有界后台任务（如起 dev server 后 poll 输出再 stop），任务结束强制回收。" },
       { title: "内核级防伪造：持久 Shell 双向认证（高分亮点）", desc: "容器内 PID 1 开了一个本地 Socket 管持久 Bash。为防止恶意测试代码偷偷连这个 Socket 伪造命令，PID 1 利用 Linux 内核的 SO_PEERCRED 查对端真实 PID，并核对它的父进程 PPID 必须等于 0——在 Linux PID Namespace 里，只有宿主机通过 docker exec 注入的可信控制进程父进程在容器外（PPID=0），容器里恶意代码派生的进程 PPID 必然 >=1！每次命令结束还会清剿全部游离孤儿进程。" },
       { title: "路径与配置零信任", desc: "严格禁止访问绝对路径、..、.git、.harness 和 Windows 保留设备名；控制面绝不自动读取目标仓库里的配置文件或插件，杜绝仓库配置投毒。" },
+      { title: "高并发 Docker 抖动只读重试红线（edf0c33）", desc: "针对多并发跑 SWE-bench 时 Docker 守护进程瞬时 RPC 抖动：① 内部控制命令（workspace_control=True）跳过递归 _measure 与多余 /proc 探针，超时提至 15s；② <strong>仅对纯只读操作</strong>（_inspect 与命令前 before 检查）在未取消时做 1 次重试，<strong>绝不重试 after 检查或写命令</strong>，后续 70+ 场真容器长跑 0 并发抖动故障。" },
       { title: "一次性全指纹绑定审批（ask_writes / plan_only）", desc: "支持只读规划模式（plan_only）和写入暂停审批（ask_writes）。审批记录强绑定操作、规范化参数哈希、策略版本和 TTL 有效期；approve 只落库决定不执行，真正 continue 消费时由控制面自己查库重验三方哈希并一次性标记已消费，绝不信模型声称的审批 ID。" }
     ],
     edges: [
@@ -687,32 +689,32 @@ const MODULES = [
     ]
   },
   {
-    id: "m8", num: "08", short: "防作弊评测与实测闭环",
-    title: "防作弊独立评测、SWE-bench 对照消融与轨迹归因飞轮",
-    tagline: "管“怎么用硬数据证明 Agent 真变强了、防模型作弊、以及怎么靠归因驱动迭代”",
+    id: "m8", num: "08", short: "防作弊评测与 50 题实测",
+    title: "防作弊独立评测、SWE-bench 50 题配对与四步受控消融",
+    tagline: "管“怎么用 50 题硬数据证明 Agent 反超 pi、防模型作弊、以及靠归因驱动迭代”",
     freq: "面试压轴王牌",
     pain: "只看几个 Demo 或听模型自己说“测试通过了”完全不可信——模型可能改坏测试、塞 conftest.py 作弊，或者升级一堆功能其实根本没提升还更贵。",
-    elevator: "我们建了零模型独立防作弊 DockerGrader、跑通了 local10（10/10）与 SWE-bench Lite 28 题配对对照（KV 命中 96.58% 反超 pi 1.5.2）及 8 题消融（解决率 25%→62.5%，0 故障），并用离线 11 类失败归因脚本形成“评测 → 定位短板 → 精准修工程 → 复测”的数据飞轮。",
+    elevator: "我们建了零模型独立防作弊 DockerGrader、跑通了 local10（10/10）与 SWE-bench Lite 50 题跨五仓同预算双边对照（21/50 Raw = 42.0% / 22/50 Flt = 44.0%，反超 pi 1.5.2 +4.0 pp，KV 命中 96.62%，总花费 $1.70），并通过 10 题四步单变量消融（2/10→6/10）与 8 题开思考消融（62.5%）形成完整数据闭环。",
     steps: [
       { title: "四重反作弊评分器（DockerGrader）", desc: "① Agent 跑完一律标 NOT_GRADED，绝不把自测当成绩；② 隐藏评分测试在 Agent 运行期完全不可见；③ 评分时建全新纯净容器卷，仅导入冻结补丁并校验没越界改测试文件；④ 跑 pytest 时禁用插件自动加载、禁用 conftest.py、忽略仓库内 pytest.ini/pyproject.toml，彻底封杀奖励作弊！" },
       { title: "先验评分器，再评 Agent（local10 30 项对照）", desc: "自建 10 题开发集先跑 30 项基线验证：10 份原始代码全败、10 份空补丁全败、10 份参考修复全过，先证明题库和评分器没有假阳性；随后 DeepSeek Flash 首次作答 10/10（20/20 测试全过，总花费约 ¥0.0381）。" },
-      { title: "SWE-bench Lite 28 题严格同条件对照（关思考）", desc: "覆盖 Flask/pytest/SymPy/Pylint/Sphinx 五仓，同预算对比外部标杆 pi 1.5.2：我们 KV 命中率 96.58% 三方最高（较旧版未命中 -13.6%）、有效补丁 27/28（高于 pi 的 25/28）、0 基础设施/语法故障，独立解出 3~4 道 pi 没解出的题。" },
-      { title: "SWE-bench 8 题消融（开思考爆发）", desc: "同一子集阶梯对比：pi 关思考 2/8 (25%) → 我们关思考 3/8 (37.5%) → 我们旧版开思考 4/8 (50%，未命中降 51.8%) → 我们新版 U1-U8+v7 开思考 <strong>5/8 (62.5%)</strong>，0 故障、并发读 58 批（+38.1%）、单题 Token 还降了 23.6%！" },
-      { title: "离线 11 类失败归因飞轮（最打动面试官的故事）", desc: "离线只读分析 SQLite 自动把未解题分类（如：改前耗尽预算、改后耗尽预算、改完未验证、编辑摩擦过高、本地过但隐藏测试挂）。直接靠它挖出 28 题关思考的两个真瓶颈——① search 占了一半参数报错 → 落地 search 归一化；② 11/18 题钱没花几分却撞 100 万总 Token 上限 → 落地 --max-cost-usd 成本上限！" }
+      { title: "SWE-bench Lite 50 题严格同条件双边对照（反超 pi 1.5.2）", desc: "覆盖 Flask(3)/Pylint(6)/pytest(12)/Sphinx(14)/SymPy(15) 共 50 题，同预算（1M/45轮/900s，关思考）对比 pi 1.5.2：本 Harness balanced 达成 <strong>21/50 Raw (42.0%) / 22/50 Flt (44.0%)</strong>，净胜 pi（19/50 · 20/50）<strong>+4.0 pp</strong>；五个仓库全部追平或领先，KV 命中 <strong>96.62%</strong> 高于 pi（95.85%），总成本仅 <strong>$1.70</strong>（均 $0.034/题）。" },
+      { title: "四步受控消融（28 题演进 + 10 题单变量消融）", desc: "从旧基线出发逐步验证每项改造收益：Old (2/10 · 28题 10/28) → U1-U8 compact (3/10 · 28题 11/28 flt) → full + 200行读页 + workspace_diff (4/10，run_command -21.3%) → <strong>balanced 尾偏压缩 (6/10 追平 pi，Cache Miss -23.7% · 28 题飙至 15/28 Raw / 16/28 Flt = 57.1%)</strong>！" },
+      { title: "8 题思考模式消融 + 离线 11 类失败归因飞轮", desc: "开启思考后结构化工具爆发，lite-pi-26 子集达 <strong>5/8 (62.5%)</strong>（0 故障、并发读 58 批）；离线只读分析器自动将未解题归类为 11 类根因，正是它先后挖出 search 参数错误、总 Token 误杀、小读页绕路和 17 KiB 日志爆预算四个真瓶颈！" }
     ],
     edges: [
-      ["28 题关思考里 pi 过了 12/28，你们原始 10/28（滤测 11/28），面试怎么圆？", "千万别回避，这恰恰是最显高级工程素养的亮点！坦诚归因：pi 极简 bash+edit 对非思考模型参数摩擦小，而我们借归因器精准定位到 search 报错与总 Token 误杀两项短板并立即修复，同时 8 题消融证明开启思考后结构化工具反超至 62.5%！"],
+      ["50 题里你们通过率反超了 pi，但总 Token 消耗比 pi 高（36.7M vs 22.2M），面试怎么答？", "主动亮出 trade-off 是高分加分项：我们暴露 8 个强类型审计工具（vs pi 4 个）且验证更充分（均 37.2 vs 32.3 轮），但 96.62% 高 KV 命中让单题仅花 $0.034，换取了 +4.0 pp 通过率、更高补丁洁净度和强安全边界！"],
       ["最难的一类失败是什么？", "incorrect_fix_passed_local_checks（本地自测过了但隐藏测试挂了）：通常因为自写复现太浅、修表面没修根因、或测了系统预装旧包而非工作区源码。"],
-      ["Windows 真容器全量集成验收情况？", "52 passed, 0 failed（1 POSIX-only skipped），覆盖持久 Shell、后台回收、子代理冲突、崩溃恢复、跨进程取消和审批回写，跑完宿主机残留容器和卷严格为 0。"]
+      ["Windows 真容器全量集成验收情况？", "52 passed, 0 failed（1 POSIX-only skipped），覆盖持久 Shell、workspace_diff、后台回收、子代理冲突、崩溃恢复、跨进程取消和审批回写，跑完宿主机残留容器和卷严格为 0。"]
     ],
     qas: [
       {
         id: "m8-q1", q: "你们怎么评估 Coding Agent 改得好不好？怎么防止模型作弊（Reward Hacking）？",
         ans: [
-          "<strong>三层评测：</strong> 内存契约单测 + 自建 local10（先跑 30 项原始/空/参考对照验证评分器区分度）+ 真实 SWE-bench Lite 五仓配对对照与消融。",
+          "<strong>三层评测：</strong> 内存契约单测 + 自建 local10（先跑 30 项原始/空/参考对照验证评分器区分度）+ 真实 SWE-bench Lite 50 题跨五仓配对对照与四步受控消融。",
           "<strong>防作弊 4 招：</strong> 隐藏测试物理不可见；不复用 Agent 容器卷（新建纯净卷物化冻结补丁）；校验候选未越界修改测试目录；pytest 强制 <code>--noconftest -c /dev/null</code> 且禁用插件自动加载。"
         ],
-        follow: "追问：你从评测里挖出的最有价值的工程洞察是什么？→ 就是“96.6% KV 命中下总 Token 预算误杀 11/18 题”和“非思考模型一半参数错误出在 search”，直接驱动了成本预算上限和搜索归一化两个迭代！"
+        follow: "追问：你从评测里挖出的最有价值的工程洞察是什么？→ 四步闭环：从 28 题归因挖出 search 参数摩擦、总 Token 误杀、32 行小读页绕路和 17 KiB 日志撑爆预算，通过 200 行读页 + workspace_diff + balanced 尾偏压缩把 10 题消融从 2/10 推到 6/10、50 题总榜以 42%/44% 反超 pi 1.5.2！"
       }
     ]
   }
@@ -782,12 +784,12 @@ function renderOverview() {
     <section class="hero">
       <div class="badges">
         <span class="tag cyan">Coding Agent Harness</span>
-        <span class="tag green">KV 命中 96.58%</span>
-        <span class="tag indigo">8 题消融 62.5% · 0 故障</span>
+        <span class="tag green">50 题 SWE-bench 42% / 44% 反超 pi</span>
+        <span class="tag indigo">KV 命中 96.62% · 总花费 $1.70</span>
         <span class="tag amber">全模块机制精讲 · 无代码细节负担</span>
       </div>
       <h2>把整个 Coding Agent 项目一次讲透</h2>
-      <p>本质一句话：<strong>把大模型当成不可信员工，关进断网 Docker 卷里干活，用 SQLite 记死每一步状态与账本，靠固定前缀保住 96.58% KV 缓存，干完导出冻结补丁由人类审阅后原子写回（可一键回滚），并用防作弊评分器 + 轨迹归因持续迭代。</strong></p>
+      <p>本质一句话：<strong>把大模型当成不可信员工，关进断网 Docker 卷里干活，用 SQLite 记死每一步状态与账本，靠固定前缀 + balanced 尾偏压缩保住 96.62% KV 缓存，干完先用无 .git workspace_diff 自检再导出冻结补丁由人类审阅原子写回（可一键回滚），并用 50 题双边配对评测 + 轨迹归因持续迭代反超 pi 1.5.2。</strong></p>
       <div class="callout">
         <div class="callout-title">💡 怎么最高效用这份手册</div>
         先点下面 <strong>7 步全链路走查</strong> 建立全局直觉，再按左侧 <strong>01~08 模块</strong> 逐个看“解决什么问题 → 怎么处理 → 异常怎么兜底 → 面试怎么答”；考前可点右上角 <strong>「面试速背模式」</strong> 隐藏细节只刷核心思路和问答。
@@ -795,10 +797,10 @@ function renderOverview() {
     </section>
 
     <div class="grid-4" style="margin-bottom:18px">
-      <div class="kpi"><div class="kpi-v">96.58%</div><div class="kpi-l">28 题 KV Cache 命中率</div><div class="kpi-s">反超 pi 1.5.2 (96.21%)</div></div>
-      <div class="kpi"><div class="kpi-v">5 / 8</div><div class="kpi-l">思考模式消融 (62.5%)</div><div class="kpi-s">较 pi 关思考 25% 翻倍+</div></div>
-      <div class="kpi"><div class="kpi-v">52 / 52</div><div class="kpi-l">真 Docker 容器集成验收</div><div class="kpi-s">跑完残留容器/卷 = 0</div></div>
-      <div class="kpi"><div class="kpi-v">10 / 10</div><div class="kpi-l">local10 首次全过</div><div class="kpi-s">20/20 测试 · 约 ¥0.038</div></div>
+      <div class="kpi"><div class="kpi-v">21 / 50</div><div class="kpi-l">SWE-bench 50 题 (42% / 44% flt)</div><div class="kpi-s">反超 pi 1.5.2 (+4.0 pp) · $1.70</div></div>
+      <div class="kpi"><div class="kpi-v">96.62%</div><div class="kpi-l">50 题平均 KV Cache 命中率</div><div class="kpi-s">高于 pi 1.5.2 (95.85%)</div></div>
+      <div class="kpi"><div class="kpi-v">2→6 / 10</div><div class="kpi-l">10 题四步单变量消融跃升</div><div class="kpi-s">balanced 压缩 Miss -23.7%</div></div>
+      <div class="kpi"><div class="kpi-v">52 / 52</div><div class="kpi-l">真 Docker 验收 · 8题消融 62.5%</div><div class="kpi-s">local10 10/10 · 残留容器 = 0</div></div>
     </div>
 
     <div class="card">

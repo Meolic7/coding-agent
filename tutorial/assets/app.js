@@ -125,8 +125,8 @@
       <section class="hero">
         <div class="hero-meta">
           <span class="tag cyan">Coding Agent Harness</span>
-          <span class="tag green">96.58% KV Cache 命中率</span>
-          <span class="tag indigo">SWE-bench Lite 消融 62.5%</span>
+          <span class="tag green">50 题 SWE-bench 42% / 44% 反超 pi</span>
+          <span class="tag indigo">KV Cache 96.62% · 总成本 $1.70</span>
           <span class="tag amber">SQLite Schema 7 + Docker 零信任沙箱</span>
         </div>
         <h1>Coding Agent 项目深度教学 &amp; 面试通关手册</h1>
@@ -135,34 +135,34 @@
           <div class="pitch-label">🎤 面试 90 秒黄金项目自我介绍（可直接背诵 · STAR 结构）</div>
           <p style="margin:0;font-size:14px">
             「我从零工程化构建了一套面向可控性与可复现评测的 <strong>Python Coding Agent Harness</strong>（CLI + Windows 桌面端），重点攻克了生产级 Coding Agent 的四个核心痛点：<br>
-            <strong>1）执行面安全与事务韧性：</strong>控制面与 Docker 沙箱强解耦，目标代码绝不在宿主机运行，所有读写/持久 Shell/后台进程均在 <code>--network=none / --read-only / UID 10001</code> 命名卷内运行，用内核 <code>SO_PEERCRED + PPID==0</code> 防止容器内伪造控制指令，以 SQLite Schema 7 作为唯一事实源支持崩溃协调与 WAL 级宿主机原子回写/回滚；<br>
-            <strong>2）长程上下文与 KV Cache 优化：</strong>针对多轮压缩容易破缓存的痛点，实现了 <strong>Pinned-Prefix + 65% 滞回水位 + 压缩边界 Observation Masking</strong>，把缓存未命中输入直降 <strong>51.8%</strong>，28 题 SWE-bench Lite 实测 KV Cache 命中率达到 <strong>96.58%</strong>（反超开源标杆 <code>pi 1.5.2</code>）；<br>
-            <strong>3）工具工程与隔离卷多智能体：</strong>落地连续只读真并发 + 写屏障、三层严格唯一编辑匹配、Pre/Post/Stop 三阶段 Hook（编辑后秒级编译检查与交卷语法拦截）、以及克隆卷 <code>implementer</code> Subagent 三方哈希冲突合并；<br>
-            <strong>4）严谨评测与数据驱动迭代：</strong>搭建了禁用 <code>conftest.py</code> 防作弊的独立 DockerGrader 与离线轨迹归因器，local10 首次 <strong>10/10</strong>，SWE-bench 8 题消融把解决率从 25% 拉升至 <strong>62.5%（5/8，0 故障）</strong>，并通过失败归因反推出 <code>search</code> 参数归一化与 <code>--max-cost-usd</code> 美元成本钳制。」
+            <strong>1）执行面安全与事务韧性：</strong>控制面与 Docker 沙箱强解耦，目标代码绝不在宿主机运行，所有读写/持久 Shell/后台进程均在 <code>--network=none / --read-only / UID 10001</code> 命名卷内运行，用内核 <code>SO_PEERCRED + PPID==0</code> 防伪造控制指令，以 SQLite Schema 7 作为唯一事实源支持崩溃协调、并发抖动只读重试与 WAL 级宿主机原子回写/回滚；<br>
+            <strong>2）现代 Harness 能力与 KV Cache 治理：</strong>落地连续只读真并发、显式 Plan Mode、三阶段 Hook、MCP 延迟加载与隔离卷角色化 Subagent；配合 <strong>Pinned-Prefix + 65% 滞回水位 + 压缩边界 Masking + <code>balanced</code> 尾偏压缩</strong>，50 题 SWE-bench Lite 实测 KV Cache 命中率稳定在 <strong>96.62%</strong>（反超 <code>pi 1.5.2</code> 的 95.85%）；<br>
+            <strong>3）轨迹归因驱动的四步受控消融：</strong>编写离线轨迹归因器定位小页读文件、无 <code>.git</code> 缺自检与 17 KiB 日志撑爆预算三大根因，依次落地 200 行读页、控制面基线 <code>workspace_diff</code> 自检与 <code>balanced</code> 4 KiB 尾偏命令截断；10 题消融从 <strong>2/10 升至 6/10</strong>（Cache Miss -23.7%），28 题从 35.7% 跃升至 <strong>53.6% Raw / 57.1% Flt</strong>；<br>
+            <strong>4）SWE-bench Lite 50 题双边实测：</strong>在跨五仓 50 道未见题目上与 <code>pi 1.5.2</code> 同预算对照并经官方 SWE-bench 5.0.2 评分，达成 <strong>42.0% Raw / 44.0% Flt（21/50、22/50）</strong>，净胜 <code>pi</code> +4.0 pp 且五仓全面追平或领先，总成本仅 <strong>$1.70</strong>；8 题开思考消融达 <strong>62.5%（5/8）</strong>。」
           </p>
         </div>
       </section>
 
       <div class="grid-4" style="margin-bottom:20px">
         <div class="kpi-card">
-          <div class="kpi-val">96.58%</div>
-          <div class="kpi-label">28 题 KV Cache 命中率</div>
-          <div class="kpi-sub">三方最高 · 反超 pi 1.5.2</div>
+          <div class="kpi-val">21 / 50</div>
+          <div class="kpi-label">SWE-bench 50 题 (42% / 44% flt)</div>
+          <div class="kpi-sub">反超 pi 1.5.2 (+4.0 pp) · $1.70</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val">96.62%</div>
+          <div class="kpi-label">50 题平均 KV Cache 命中率</div>
+          <div class="kpi-sub">高于 pi 1.5.2 (95.85%)</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val">2→6 / 10</div>
+          <div class="kpi-label">10 题四步受控消融跃升</div>
+          <div class="kpi-sub">balanced 模式 Miss -23.7%</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-val">5 / 8</div>
-          <div class="kpi-label">开思考消融解决率 (62.5%)</div>
-          <div class="kpi-sub">0 基础设施/语法故障</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-val">52 / 52</div>
-          <div class="kpi-label">Docker 真容器集成验收</div>
-          <div class="kpi-sub">结束后残留容器/卷 = 0</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-val">10 / 10</div>
-          <div class="kpi-label">local10 首次全对 (20/20)</div>
-          <div class="kpi-sub">仅花费约 ¥0.0381</div>
+          <div class="kpi-label">开思考消融 (62.5%) · 52/52 集成</div>
+          <div class="kpi-sub">local10 10/10 · 残留容器 = 0</div>
         </div>
       </div>
 
@@ -643,29 +643,31 @@
         <table class="data-table">
           <thead><tr><th>指标项</th><th>实测数据</th><th>面试怎么用这句话加分</th></tr></thead>
           <tbody>
-            <tr><td>SWE-bench 28 题 KV Cache 命中率</td><td><strong>96.58%</strong>（三方最高）</td><td>反超 <code>pi 1.5.2</code> (96.21%)，证明 Pinned-Prefix + 65% 水位有效</td></tr>
-            <tr><td>Pinned-Prefix 缓存未命中降幅</td><td><strong>-51.8%</strong>（开思考）/ <strong>-13.6%</strong>（28题）</td><td>量化上下文固定前缀改造的直接收益</td></tr>
+            <tr><td>SWE-bench 50 题配对总成绩</td><td><strong>21/50 (42.0%) Raw · 22/50 (44.0%) Flt</strong></td><td>同预算反超 <code>pi 1.5.2</code> (19/50 · 20/50) <strong>+4.0 pp</strong>，五仓全部追平或领先，总费用仅 <strong>$1.70</strong></td></tr>
+            <tr><td>SWE-bench 50 题 KV Cache 命中率</td><td><strong>96.62%</strong>（反超 pi 的 95.85%）</td><td>证明 Pinned-Prefix + 65% 水位 + <code>balanced</code> 压缩有效</td></tr>
+            <tr><td>28 题纵向演进 &amp; 10 题单变量消融</td><td><strong>10/28 → 15/28 (53.6%)</strong> · <strong>2/10 → 6/10</strong></td><td><code>read_file</code> 200行 + <code>workspace_diff</code> + <code>balanced</code>（Miss -23.7%）闭环实证</td></tr>
             <tr><td>8 题思考模式消融解决率</td><td><strong>5/8 (62.5%)</strong>，0 故障</td><td>对比 <code>pi</code> 2/8 (25%) 与关思考 3/8，证明结构化工具在推理模型下的高增益</td></tr>
-            <tr><td>并发只读批次提升（v7 消融）</td><td><strong>58 批（+38.1%）</strong></td><td>v7 Prompt 引导批处理 + 写屏障真实生效</td></tr>
-            <tr><td>28 题参数错误归因</td><td><strong>26 次</strong>，<code>search</code> 占 <strong>13 次</strong></td><td>引出你如何用归因脚本发现痛点并落地 <code>_normalize_search_arguments</code></td></tr>
-            <tr><td>Windows Docker 集成验收</td><td><strong>52 passed, 0 failed</strong>，残留=0</td><td>证明真容器执行、持久 Shell、子代理克隆卷清理与恢复全部实测通过</td></tr>
+            <tr><td><code>search</code> 参数归一化前后对比</td><td>28 题 <strong>13 次</strong> → 50 题 <strong>仅 1 次</strong></td><td>引出轨迹归因发现痛点并落地 <code>_normalize_search_arguments</code> 的数据闭环</td></tr>
+            <tr><td>Windows Docker 集成验收</td><td><strong>52 passed, 0 failed</strong>，残留=0</td><td>真容器执行、持久 Shell、<code>workspace_diff</code>、子代理克隆卷清理与抖动重试全部验证通过</td></tr>
             <tr><td>local10 首次作答成绩</td><td><strong>10/10 (20/20 测试)</strong>，约 <strong>¥0.0381</strong></td><td>配合 30 项原始/参考/空候选对照证明评分器无假阳性</td></tr>
-            <tr><td>系统核心阈值常量</td><td>压缩 <strong>65%</strong> / Mask <strong>&gt;4KiB</strong> / StopHook <strong>≤2次</strong></td><td>展示你对代码每一行边界常量的把控</td></tr>
+            <tr><td>系统核心阈值常量</td><td>读页 <strong>200行/16KiB</strong> · 命令 <strong>1+3KiB</strong> · 压缩 <strong>65%</strong> · StopHook <strong>≤2次</strong></td><td>展示你对代码每一行边界常量的把控</td></tr>
           </tbody>
         </table>
       </div>
 
       <div class="card">
-        <h2>⚠️ 面试最容易被挖坑的 6 个反直觉工程细节</h2>
+        <h2>⚠️ 面试最容易被挖坑的 8 个反直觉工程细节</h2>
         <table class="data-table">
           <thead><tr><th>面试官陷阱问题</th><th>满分反转回答（本仓库真实实现）</th></tr></thead>
           <tbody>
             <tr><td>“为什么不直接每轮把老工具输出替换成摘要？”</td><td>每轮改中间历史会破坏字节前缀，导致 KV Cache 全量失效！必须只在压缩边界做 Observation Masking 并重新 Pin 前缀。</td></tr>
+            <tr><td>“为什么 <code>balanced</code> 截断命令输出用 1 KiB 头 + 3 KiB 尾而不是对半？”</td><td>pytest/unittest 真正的 AssertionError、最内层 Traceback 和汇总永远在尾部，尾偏截断既省 4 倍 Token 又保住诊断信息，且落盘 <code>read_stdout_preview</code> 支持按需回读。</td></tr>
+            <tr><td>“排除 <code>.git</code> 后模型怎么知道自己改了哪些文件？”</td><td>新增只读 <code>workspace_diff</code>：容器内联 Worker 对比控制面传入的基线 <code>(size, sha256)</code> 仅回传变更文件字节，控制面用本地冻结快照算 unified diff，零 <code>.git</code> 暴露且零镜像重打。</td></tr>
             <tr><td>“为什么 edit_file 不直接用模糊匹配（比如 80% 相似度）？”</td><td>模糊猜测极易改错相似代码段；我们用 L1 精确 → L2 去行尾空白 → L3 多行（&gt;=2行、无Tab）统一缩进平移，且每层强制全局唯一，命中 ≥2 处立刻 <code>EDIT_TEXT_AMBIGUOUS</code>。</td></tr>
-            <tr><td>“工具执行超时了是不是直接标 BUDGET_EXCEEDED？”</td><td>错！工具执行中途超时必须标 <code>RECOVERY_REQUIRED</code>（<code>EXECUTION_UNCERTAIN</code>），因为容器可能仍在写入工作区，绝不能此时导出补丁或自动重放。</td></tr>
+            <tr><td>“并发 Docker 抖动超时了能直接自动重试吗？”</td><td><strong>只能重试纯只读操作！</strong> 我们只在未取消时对 <code>_inspect</code> 和命令前 <code>before</code> 校验做 1 次重试；<code>after</code> 阶段与写命令超时绝不重试，必须标 <code>RECOVERY_REQUIRED</code> 防止副作用重放。</td></tr>
             <tr><td>“持久 Bash 容器里怎么防恶意代码连上控制 Socket？”</td><td>PID 1 用 <code>SO_PEERCRED</code> 取内核 PID，用 <code>.rsplit(')',1)</code> 解析 <code>/proc/{pid}/stat</code> 核对 <code>PPID == 0</code>（仅宿主机 <code>docker exec</code> 满足），客户端反验服务端 <code>PID == 1</code>。</td></tr>
             <tr><td>“Anthropic 的 input_tokens 直接拿来算总输入对吗？”</td><td>错！Anthropic 的 <code>input_tokens</code> 不含缓存读写，必须加总 <code>input_tokens + cache_read + cache_creation</code> 才与 OpenAI <code>prompt_tokens</code> 对齐。</td></tr>
-            <tr><td>“为什么总 Token 预算（100 万）在 KV 命中 96.6% 时反而不合理？”</td><td>因为缓存命中极便宜（便宜 ~10x），28 题中 11/18 未解题钱没花几分钱却被总 Token 砍停，所以必须引入 <code>Decimal prec=60</code> 的 <code>--max-cost-usd</code> 成本钳制。</td></tr>
+            <tr><td>“50 题你们比 pi 多花了 Token，是不是说明架构太重？”</td><td>主动拆解 trade-off：8 个强类型工具 + 充分验证（均 37.2 vs 32.3 轮）带来更高 Token，但 96.62% KV 命中让单题仅 $0.034，换取了 +4.0 pp 解决率、更高补丁洁净度与强安全边界。</td></tr>
           </tbody>
         </table>
       </div>
