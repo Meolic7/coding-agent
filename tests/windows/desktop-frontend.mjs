@@ -217,6 +217,9 @@ try {
   assert.equal(await evaluate("document.querySelector('[name=read_timeout_seconds]').value"), '90');
   assert.match(await evaluate("document.querySelector('#fields').textContent"), /总时限为 180 秒/);
   await click('#harness-options summary');
+  await click('#harness-fields button');
+  assert.match(await evaluate("document.querySelector('[name=h_extra_toml]').value"), /url = "https:\/\/learn\.microsoft\.com\/api\/mcp"/);
+  assert.ok(await evaluate("document.querySelector('#harness-fields button').hidden"), 'example cannot replace existing TOML');
   assert.equal(await evaluate("document.querySelector('[name=h_result_format]').value"),'balanced');
   await evaluate("document.querySelector('[name=h_plan_mode]').value='readonly'; document.querySelector('[name=h_max_parallel_reads]').value='3'; document.querySelector('[name=read_timeout_seconds]').value='75'; document.querySelector('#settings-form .send').click()");
   await eventually(() => evaluate("recordedActions.some(a=>a.name==='settings' && a.payload.read_timeout_seconds===75 && a.payload.connect_timeout_seconds===30 && a.payload.harness.plan_mode===\'readonly\' && a.payload.harness.max_parallel_reads===3)"), 'saved timeout values');

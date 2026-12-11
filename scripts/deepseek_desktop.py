@@ -112,7 +112,8 @@ def launch_task(project, task, budget, announce, *, model_options=None):
 
     harness = DesktopHarness.model_validate(request.pop("harness", {}))
     model_id = connection.model_id if connection else request.get("model", MODELS["Flash"])
-    profile = harness.profile(ROOT / "model.deepseek.toml", connection, model_id)
+    profile, endpoints = harness.prepare_launch(ROOT / "model.deepseek.toml", connection, model_id)
+    env.update(endpoints)
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "model.json"
         path.write_text(profile.model_dump_json(), encoding="utf-8")

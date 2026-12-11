@@ -5,11 +5,12 @@ from contextlib import closing
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, ValidationError
 
 from coding_harness.config import Config
-from coding_harness.contracts.types import Contract, UsdAmount
+from coding_harness.contracts.types import Contract, UsdAmount, content_hash
 from coding_harness.runtime.desktop_models import CustomModel
 from coding_harness.runtime.run_setup import SetupRejected, load_setup
 from coding_harness.state.sqlite import SQLiteStore
@@ -35,6 +36,52 @@ class DesktopModel(CustomModel):
         return type(config).model_validate(config.model_dump() | {"provider": "anthropic"})
 
 
+def _inline_endpoints(extras: dict) -> dict[str, str]:
+    """Translate desktop URL literals in the freshly parsed TOML to child-only bindings."""
+    bindings = {}
+    servers = extras.get("mcp_servers", {})
+    if not isinstance(servers, dict):
+        return bindings  # Config supplies the schema error.
+    for name, server in servers.items():
+        if not isinstance(server, dict) or "url" not in server:
+            continue
+        if server.get("transport") != "streamable_http" or "url_env" in server:
+            raise ValueError("url 仅用于 streamable_http 服务；url 和 url_env 只能填一项。")
+        url = server.pop("url")
+        try:
+            if (
+                not isinstance(url, str)
+                or not url
+                or not url.isprintable()
+                or any(ch.isspace() or ch == "\\" for ch in url)
+            ):
+                raise ValueError
+            parts = urlsplit(url)
+            local_http = parts.scheme == "http" and parts.hostname in {
+                "127.0.0.1",
+                "::1",
+                "localhost",
+            }
+            if (
+                not parts.hostname
+                or not (parts.scheme == "https" or local_http)
+                or parts.username is not None
+                or parts.password is not None
+                or "#" in url
+                or parts.port == 0
+            ):
+                raise ValueError
+        except ValueError:
+            raise ValueError(
+                "MCP URL 须为 HTTPS 或本机回环 HTTP 地址，不能含登录信息或片段。"
+            ) from None
+        # Include the destination in the persisted config identity without storing it in the run.
+        ref = "HARNESS_DESKTOP_MCP_URL_" + content_hash(name + "\0" + url).upper()
+        server["url_env"] = ref
+        bindings[ref] = url
+    return bindings
+
+
 class DesktopHarness(Contract):
     prompt_version: Literal[6, 7] = 7
     result_format: Literal["balanced", "full", "compact"] = "balanced"
@@ -56,6 +103,10 @@ class DesktopHarness(Contract):
     extra_toml: str = Field(default="", max_length=32768)
 
     def profile(self, base, connection, model_id):
+        config, _ = self.prepare_launch(base, connection, model_id)
+        return config
+
+    def prepare_launch(self, base, connection, model_id):
         with base.open("rb") as stream:
             profile = tomllib.load(stream)
         if connection:
@@ -67,6 +118,7 @@ class DesktopHarness(Contract):
         extras = tomllib.loads(self.extra_toml)
         if extras.keys() - {"pricing", "mcp_servers", "mcp_eager_tool_limit"}:
             raise ValueError("高级 TOML 仅支持 pricing、mcp_servers 和 mcp_eager_tool_limit。")
+        endpoints = _inline_endpoints(extras)
         profile.update(extras)
         profile["model"].update(
             system_prompt_version=self.prompt_version,
@@ -111,7 +163,7 @@ class DesktopHarness(Contract):
                 raise ValueError("MCP 服务请使用独立的环境变量，不能复用模型的 API Key。")
         if config.pricing and config.pricing.model != model_id:
             raise ValueError("pricing.model 必须与所选模型 ID 一致。")
-        return config
+        return config, endpoints
 
 
 def run_report(state, rid):

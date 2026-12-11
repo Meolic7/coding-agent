@@ -2,6 +2,7 @@
 
 import importlib
 import json
+import os
 from contextlib import closing
 from pathlib import Path
 
@@ -94,6 +95,58 @@ def test_stale_window_does_not_drop_plan_or_new_tool_settings(desktop):
         )["ok"]
         assert second.action("settings", dict(second.settings, model="V4 Pro", harness=stale))["ok"]
         assert second.state()["harness"]["plan_mode"] == "readonly"
+
+
+def test_inline_mcp_url_is_persisted_and_scoped_to_launched_task(desktop, monkeypatch):
+    ui, app = desktop
+    monkeypatch.setenv("SystemRoot", app.project)
+    monkeypatch.setenv("OLD_MCP_URL", "http://localhost:8000/mcp")
+    public = "https://learn.microsoft.com/api/mcp"
+    extra = f"""[mcp_servers.learn]
+transport="streamable_http"
+url="{public}"
+read_only=true
+[mcp_servers.legacy]
+transport="streamable_http"
+url_env="OLD_MCP_URL"
+"""
+    assert app.action("settings", dict(app.settings, harness={"extra_toml": extra}))["ok"]
+    with closing(ui.DesktopController()) as reopened:
+        assert reopened.state()["harness"]["extra_toml"] == extra
+        reopened.project = app.project
+
+        def capture(shell, request, env, announce):
+            path = Path(request["desktop_config"])
+            servers = load_config(path, path).mcp_servers
+            ref = servers["learn"].url_env
+            assert env[ref] == public and servers["learn"].read_only
+            assert ref not in os.environ and public not in path.read_text()
+            assert servers["legacy"].url_env == "OLD_MCP_URL"
+            assert env["OLD_MCP_URL"] == "http://localhost:8000/mcp"
+            return None, "fixture completed"
+
+        monkeypatch.setattr(ui, "_launch_request", capture)
+        assert reopened.action("send", {"text": "Search the docs"})["ok"]
+        reopened._job.result(timeout=10)
+
+
+@pytest.mark.parametrize(
+    "transport,endpoint",
+    [
+        ("streamable_http", 'url="https://example.com/mcp"\nurl_env="LEGACY"'),
+        ("streamable_http", 'url="http://example.com/mcp"'),
+        ("streamable_http", 'url="https://user:pass@example.com/mcp"'),
+        ("streamable_http", 'url="https://example.com:99999/mcp"'),
+        ("streamable_http", "url=42"),
+        ("stdio", 'url="https://example.com/mcp"\ncommand=["python"]'),
+    ],
+)
+def test_invalid_inline_endpoint_fails_before_saving(desktop, transport, endpoint):
+    _, app = desktop
+    extra = f'[mcp_servers.learn]\ntransport="{transport}"\n{endpoint}'
+    reply = app.action("settings", dict(app.settings, harness={"extra_toml": extra}))
+    assert not reply["ok"] and "pass@example" not in reply["error"]
+    assert app.state()["harness"]["extra_toml"] == ""
 
 
 def test_price_and_mcp_are_loaded_through_core_config(desktop):

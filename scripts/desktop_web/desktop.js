@@ -649,9 +649,13 @@ function harnessFields(values) {
       input.value=values[key] ?? '';
       if (type === 'number') {input.min='1';input.max=String(options);input.step='1';input.required=true;}
     }
-    if (type === 'textarea') {input.rows=6; input.spellcheck=false; input.maxLength=32768;}
+    if (type === 'textarea') {
+      input.rows=6; input.spellcheck=false; input.maxLength=32768;
+      input.placeholder='[mcp_servers.learn]\ntransport = "streamable_http"\nurl = "https://learn.microsoft.com/api/mcp"\nread_only = true';
+    }
     row.append(input); nodes.append(row);
     if (help) nodes.append(el('p','run-meta',help));
+    return input;
   }
   field('prompt_version','系统提示词','select',[['7','v7'],['6','v6']]);
   field('result_format','工具回包','select',[['balanced','均衡'],['compact','精简'],['full','完整']]);
@@ -670,7 +674,15 @@ function harnessFields(values) {
   field('command_timeout_seconds','单条命令超时（秒）','number',300);
   field('max_active_seconds','任务活动时限（秒）','number',86400);
   field('max_cost_usd','任务金额上限（美元）','text',null,'留空表示不设金额上限；启用时须配置当前模型的有效价格。');
-  field('extra_toml','高级配置（TOML，可留空）','textarea',null,'支持 [pricing]、[mcp_servers.名称] 和 mcp_eager_tool_limit。配置仅限自己信任的 MCP 服务，认证信息填写环境变量名称。');
+  const extra=field('extra_toml','高级配置（TOML，可留空）','textarea',null,'HTTP 服务可直接填 url；旧的 url_env 仍可用。支持 [pricing] 和 mcp_eager_tool_limit。需要认证时，bearer_token_env 填密钥的环境变量名。');
+  const example=button('填入 Microsoft Learn 示例','quiet',()=>{
+    if (extra.value.trim()) return;
+    extra.value=extra.placeholder;
+    extra.dispatchEvent(new Event('input'));
+    extra.focus();
+  });
+  const toggleExample=()=>{example.hidden=Boolean(extra.value.trim());};
+  toggleExample(); extra.addEventListener('input',toggleExample); nodes.append(example);
   $('#harness-fields').replaceChildren(nodes);
 }
 function settings(focusMode = false) {
