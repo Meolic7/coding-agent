@@ -2,6 +2,7 @@ import importlib
 import json
 import sys
 from contextlib import closing
+from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -56,7 +57,7 @@ def test_save_switch_and_isolate_credentials(desktop, monkeypatch):
             assert model.base_url == "https://one.example/v1"
             assert model.api_key.get_secret_value() == "fixture-custom"
             assert model.model == "vendor/demo" and profile.deepseek_thinking is None
-            assert profile.system_prompt_version == 6
+            assert profile.system_prompt_version == 7 and profile.tool_result_format == "balanced"
             assert (
                 profile.output_token_field == "max_completion_tokens" and not profile.stream_usage
             )
@@ -166,20 +167,33 @@ def test_desktop_chat_completions_loopback(desktop, tmp_path, monkeypatch):
             received.append(body)
             stop = "stop"
             delta = {"content": "done"}
-            if "tools" in body and not any(m["role"] == "tool" for m in body["messages"]):
+            planning = any(t["function"]["name"] == "update_plan" for t in body.get("tools", []))
+            tool_messages = sum(m["role"] == "tool" for m in body["messages"])
+            if "tools" in body and tool_messages <= int(planning):
                 stop = "tool_calls"
                 args = {"operation": "create", "path": "hello.txt", "content": "hello\n"}
+                name = "edit_file"
+                if planning and tool_messages == 0:
+                    name = "update_plan"
+                    args = {"steps": [{"title": "Inspect entry point", "status": "in_progress"}]}
                 delta = {
                     "tool_calls": [
                         {
                             "index": 0,
-                            "id": "fixture_call",
+                            "id": f"fixture_call_{tool_messages}",
                             "type": "function",
-                            "function": {"name": "edit_file", "arguments": json.dumps(args)},
+                            "function": {"name": name, "arguments": json.dumps(args)},
                         }
                     ]
                 }
             frame = {"choices": [{"index": 0, "delta": delta, "finish_reason": stop}]}
+            if planning:
+                frame["usage"] = {
+                    "prompt_tokens": 125,
+                    "completion_tokens": 4,
+                    "total_tokens": 129,
+                    "prompt_tokens_details": {"cached_tokens": 25},
+                }
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -213,7 +227,67 @@ def test_desktop_chat_completions_loopback(desktop, tmp_path, monkeypatch):
             assert rid and not error, error
             patch = ui.verified_patch(rid)
             assert patch.available and "hello.txt" in patch.diff and "+hello" in patch.diff
+            tool_names = {item["function"]["name"] for item in received[-1]["tools"]}
+            assert {"repo_map", "diagnostics", "workspace_diff"} <= tool_names
+            assert not (project / "hello.txt").exists()
             assert len(received) == 3 and received[-1]["messages"][-1]["role"] == "tool"
+            app.rid = rid
+            report = app.action("run_report", {"id": rid})["report"]
+            assert report["metrics"]["edit_succeeded"] == 1
+            assert report["effective"] == {
+                "version": 7,
+                "format": "balanced",
+                "policy": "workspace",
+            }
+            assert report["costUsd"] is None and not report["cacheReceipts"]
+            assert app.action("run_trace_json", {"id": rid})["trace"]["resourceSpans"]
+            plan_rid, _ = ui.launch_task(
+                str(project),
+                "Inspect the project without editing",
+                100000,
+                lambda _: None,
+                model_options={
+                    "connection": connection,
+                    "harness": {
+                        "plan_mode": "readonly",
+                        "max_cost_usd": "0.50",
+                        "extra_toml": """[pricing]
+model = "vendor/demo"
+input_per_million = "1"
+cached_input_per_million = "0.1"
+output_per_million = "2"
+source = "offline fixture"
+valid_from = "2000-01-01"
+valid_until = "2099-01-01"
+""",
+                    },
+                },
+            )
+            assert plan_rid and plan_rid != rid
+            app.rid = plan_rid
+            result = app.action("run_report", {"id": plan_rid})["report"]
+            assert (
+                result["effective"]["policy"] == "plan_only"
+                and result["metrics"]["edit_succeeded"] == 0
+            )
+            n = result["requests"]
+            assert n > 0 and result["priced"] == result["cacheReceipts"] == n
+            assert result["cacheHit"] == 25 * n and result["cacheMiss"] == 100 * n
+            assert (
+                Decimal(result["costUsd"]) == Decimal("0.0001105") * n
+                and result["limitUsd"] == "0.50"
+            )
+            assert result["plan"]["steps"] == [
+                {"title": "Inspect entry point", "status": "in_progress"}
+            ]
+            assert result["metrics"]["tool_error_codes"].get("PLAN_MODE_READONLY") == 1, result[
+                "metrics"
+            ]
+            # Same fake model attempted the very same edit; no candidate or host file is produced.
+            assert (
+                not ui.verified_patch(plan_rid).changes.changes
+                and not (project / "hello.txt").exists()
+            )
         finally:
             server.shutdown()
             thread.join()

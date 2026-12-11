@@ -48,6 +48,14 @@ select,input { color:var(--ink); background:var(--paper); border:1px solid var(-
 #turn { min-width:0; flex:1; font-size:13px }
 #settings { width:min(450px,90vw); max-height:86dvh; overflow:auto }
 #fields { margin:16px 0 }
+#harness-options { text-align:start; margin:14px 0; }
+#harness-options summary { cursor:pointer; font-weight:600; padding:6px 0; }
+#harness-fields label { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); align-items:center; gap:10px; margin:8px 0; font-size:14px }
+#harness-fields input:not([type=checkbox]), #harness-fields select, #harness-fields textarea { width:100%; min-width:0; padding:6px }
+#harness-fields input[type=checkbox] { justify-self:start }
+#harness-fields label:last-of-type { grid-template-columns:1fr }
+#harness-fields textarea { font-family:monospace; resize:vertical }
+.run-analysis pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:45vh; overflow:auto }
 #fields label { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; text-align:start; align-items:center; font-size:14px; margin-bottom:8px }
 #fields input,#fields select { width:100%; min-width:0; padding:6px }
 #fields [hidden] { display:none }

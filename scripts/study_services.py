@@ -11,6 +11,8 @@ from xml.etree import ElementTree as ET
 
 import httpx
 
+from coding_harness.contracts.types import StopReason, TextDelta, TurnCompleted
+from coding_harness.models.anthropic import EVENTS, MessagesStream
 from coding_harness.models.sse import sse_data
 from coding_harness.runtime.desktop_models import CustomModel, unprotect_key
 
@@ -106,17 +108,38 @@ async def _completion(model, messages, limit, update):
         endpoint = "https://api.deepseek.com/chat/completions"
         key = api_key()
         body = {"model": model, "max_tokens": limit, "thinking": {"type": "disabled"}}
+    native = isinstance(model, CustomModel) and settings.config.provider == "anthropic"
+    headers = {"Authorization": "Bearer " + key} if key else {}
+    if native:
+        headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+        body["system"] = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+        messages = [m for m in messages if m["role"] != "system"]
     async with (
         httpx.AsyncClient(timeout=90, follow_redirects=False) as client,
         client.stream(
             "POST",
             endpoint,
-            headers={"Authorization": "Bearer " + key} if key else {},
+            headers=headers,
             json=dict(body, messages=messages, stream=True),
         ) as response,
     ):
         response.raise_for_status()
         parts = []
+        if native:
+            stream = MessagesStream()
+            async for frame in sse_data(
+                response.aiter_bytes(), max_mib=8, max_frames=32768, allowed_event_types=EVENTS
+            ):
+                for event in stream.chunk(json.loads(frame)):
+                    if isinstance(event, TextDelta):
+                        parts.append(event.text)
+                        if update:
+                            update(event.text)
+                    elif isinstance(event, TurnCompleted):
+                        if event.stop_reason == StopReason.END and "".join(parts).strip():
+                            return "".join(parts)
+                        raise ValueError("模型回复不完整，请缩小问题范围后重试。")
+            raise ValueError("模型连接已中断，可以重新提问。")
         reason = None
         async for frame in sse_data(response.aiter_bytes(), max_mib=8, max_frames=32768):
             if frame == "[DONE]":

@@ -11,7 +11,7 @@ import sys
 import tempfile
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing
+from contextlib import closing
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from threading import RLock
@@ -83,6 +83,9 @@ ERRORS = {
     "PROVIDER_CONFIGURED_LIMIT_EXCEEDED": "本轮用量超过本地上限，可在「模型设置」查看输入上限。",
     "MODEL_STOP_LENGTH": "单轮输出已达上限，可在「模型设置」提高输出上限或降低思考强度。",
     "PROVIDER_WIRE_LIMIT": "流式响应超过传输上限，可尝试缩短单次回复。",
+    "MODEL_COST_BUDGET": "已达本次任务的金额上限。",
+    "MODEL_PRICE_REQUIRED": "金额预算需要配置模型价格。",
+    "MODEL_PRICE_NOT_CURRENT": "请核对价格配置的有效日期。",
     "MODEL_TOKEN_BUDGET": "任务剩余 token 不足以发送下一次请求。",
     "MODEL_TURN_BUDGET": "已达到本次任务的模型调用轮数上限。",
     "TOOL_CALL_BUDGET": "已达到本次任务的工具调用次数上限。",
@@ -105,18 +108,16 @@ def launch_task(project, task, budget, announce, *, model_options=None):
         "HARNESS_DESKTOP_RULES": "1",
         "PSModulePath": str(powershell.parent / "Modules"),
     }
-    with ExitStack() as resources:
+    from desktop_harness import DesktopHarness
+
+    harness = DesktopHarness.model_validate(request.pop("harness", {}))
+    model_id = connection.model_id if connection else request.get("model", MODELS["Flash"])
+    profile = harness.profile(ROOT / "model.deepseek.toml", connection, model_id)
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "model.json"
+        path.write_text(profile.model_dump_json(), encoding="utf-8")
+        request["compatible_config" if connection else "desktop_config"] = str(path)
         if connection:
-            with (ROOT / "model.deepseek.toml").open("rb") as stream:
-                profile = tomllib.load(stream)
-            model_profile = connection.config().model_dump()
-            model_profile["request_timeout_seconds"] = profile["model"]["request_timeout_seconds"]
-            profile["model"] = model_profile
-            profile.pop("pricing", None)
-            folder = Path(resources.enter_context(tempfile.TemporaryDirectory()))
-            path = folder / "model.json"
-            path.write_text(json.dumps(profile), encoding="utf-8")
-            request["compatible_config"] = str(path)
             env.pop("DEEPSEEK_API_KEY", None)
             env.pop("HARNESS_MODEL_API_KEY", None)
             env.update(connection.environment())
@@ -340,7 +341,8 @@ def run_desktop_task(project, task, budget, announce, mode, model_options=None):
                     except Exception as exc:
                         notice += f"已保留任务卷，可在变更补丁中重新导出。{exc}"
                 return rid, error, notice
-    if mode == AUTO and rid:
+    readonly = (model_options or {}).get("harness", {}).get("plan_mode") == "readonly"
+    if mode == AUTO and rid and not readonly:
         try:
             if created != [rid]:
                 raise ValueError("无法核对新任务的运行编号")
@@ -446,6 +448,9 @@ class DesktopController:
             connect_timeout_seconds=model.get("connect_timeout_seconds", 30),
             read_timeout_seconds=model.get("read_timeout_seconds", 90),
         )
+        from desktop_harness import DesktopHarness, DesktopModel
+
+        self.harness = DesktopHarness()
         self.limits_path = STATE / "desktop-token-limits.json"
         self.profiles = {}
         self.connections = []
@@ -453,7 +458,7 @@ class DesktopController:
         try:
             saved = json.loads(self.limits_path.read_text(encoding="utf-8"))
             self.connections = [SavedConnection(**row) for row in saved.get("connections", [])]
-            profiles = {p["name"]: CustomModel(**p) for p in saved.get("profiles", [])}
+            profiles = {p["name"]: DesktopModel(**p) for p in saved.get("profiles", [])}
             selection = saved.get("model", "Flash")
             if selection not in (*MODELS, *profiles):
                 raise ValueError("找不到保存的模型配置")
@@ -461,6 +466,7 @@ class DesktopController:
             self.settings.update(
                 self._limits(self.settings | saved, selected.window if selected else None)
             )
+            self.harness = DesktopHarness.model_validate(saved.get("harness", {}))
             self.settings["model"] = selection
             self.profiles = profiles
             self.choices["model"] = [*MODELS, *profiles]
@@ -537,7 +543,9 @@ class DesktopController:
         self.limits_path.parent.mkdir(parents=True, exist_ok=True)
         with FileLock(self.limits_path.with_suffix(".lock"), timeout=3):
             saved = self._read_model_settings()
-            profiles = {p["name"]: CustomModel(**p) for p in saved.get("profiles", [])}
+            from desktop_harness import DesktopModel
+
+            profiles = {p["name"]: DesktopModel(**p) for p in saved.get("profiles", [])}
             connections = [SavedConnection(**row) for row in saved.get("connections", [])]
             choices = self._connection_choices(profiles, connections)
             source = self._connection_source(data, choices)
@@ -563,6 +571,9 @@ class DesktopController:
         return dict(ok=True, connection=connection.public())
 
     def _settings(self, data):
+        from desktop_harness import DesktopHarness, DesktopModel
+
+        harness = DesktopHarness.model_validate(data.get("harness", self.harness.model_dump()))
         labels = {key: data[key] for key in self.choices}
         profiles = self.profiles.copy()
         selected = labels["model"]
@@ -595,7 +606,7 @@ class DesktopController:
         with FileLock(self.limits_path.with_suffix(".lock"), timeout=3):
             saved = self._read_model_settings()
             connections = [SavedConnection(**row) for row in saved.get("connections", [])]
-            on_disk = {p["name"]: CustomModel(**p) for p in saved.get("profiles", [])}
+            on_disk = {p["name"]: DesktopModel(**p) for p in saved.get("profiles", [])}
             if is_custom:
                 builtin = saved.get("builtin_limits", builtin)
                 if on_disk.get(selected) != self.profiles.get(selected):
@@ -605,10 +616,16 @@ class DesktopController:
                     source = self._connection_source(custom, choices)
                     if "connection_id" not in custom and selected in profiles:
                         source = profiles[selected].connection()
-                    profiles[selected] = CustomModel.edited(
+                    candidate = DesktopModel.edited(
                         custom, source, limits["input"], limits["output"]
                     )
                     previous = on_disk.get(selected)
+                    profiles[selected] = replace(
+                        candidate,
+                        protocol=custom.get(
+                            "protocol", previous.protocol if previous else "openai_compatible"
+                        ),
+                    )
                     if previous and previous.base_url != profiles[selected].base_url:
                         old = previous.connection()
                         if all(c.id != old.id for c in connections):
@@ -616,14 +633,27 @@ class DesktopController:
                             saved["connections"] = [asdict(c) for c in connections]
                 on_disk[selected] = profiles[selected]
             profiles = on_disk
+            disk_harness = DesktopHarness.model_validate(saved.get("harness", {}))
+            if disk_harness != self.harness:
+                if harness != self.harness and harness != disk_harness:
+                    raise ValueError("另一个窗口已修改 Harness 设置。请重新打开桌面端后再编辑。")
+                harness = disk_harness
+            connection = profiles.get(selected)
+            harness.profile(
+                ROOT / "model.deepseek.toml",
+                connection,
+                connection.model_id if connection else MODELS[selected],
+            )
             saved.update(
                 limits,
                 model=selected,
                 profiles=[asdict(p) for p in profiles.values()],
                 builtin_limits=builtin,
+                harness=harness.model_dump(mode="json"),
             )
             self._write_model_settings(saved)
         self.connections = connections
+        self.harness = harness
         self.settings = labels | limits
         self.profiles = profiles
         self.builtin_limits = builtin
@@ -1028,6 +1058,7 @@ class DesktopController:
                 status=status,
                 choices=self.choices,
                 settings=self.settings,
+                harness=self.harness.model_dump(mode="json"),
                 modelProfiles=[p.public() for p in self.profiles.values()],
                 savedConnections=[
                     c.public()
@@ -1042,6 +1073,17 @@ class DesktopController:
         try:
             if not isinstance(data, dict):
                 raise ValueError("参数格式不正确。")
+            if name in {"run_report", "run_trace_json"}:
+                with self._lock:
+                    self._require_run(data)
+                    rid = self.rid
+                if name == "run_trace_json":
+                    from coding_harness.runtime.trace_export import read_otlp_trace
+
+                    return dict(ok=True, trace=read_otlp_trace(STATE, rid))
+                from desktop_harness import run_report
+
+                return dict(ok=True, report=run_report(STATE, rid))
             if name == "load_patch":
                 return self._load_patch(data.get("id"))
             with self._lock:
@@ -1238,6 +1280,7 @@ class DesktopController:
             options = dict(
                 continue_from=self.sessions[self.sid][0][0] if self.sid else None,
                 context_strategy=STRATEGIES[s["strategy"]],
+                harness=self.harness.model_dump(mode="json"),
                 input_limit=s["input"],
                 output_limit=s["output"],
                 max_model_turns=s["max_model_turns"],

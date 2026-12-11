@@ -21,6 +21,7 @@ function installFixture() {
     connect_timeout_seconds: 30, read_timeout_seconds: 90,
   };
   const state = {
+    harness:{prompt_version:7,result_format:'balanced',plan_mode:'off',code_intelligence:true,investigation:true,subagents:false,max_delegations:4,prompt_caching:true,persistent_shell:false,background_processes:false,observation_masking:false,ruff_diagnostics:false,unresolved_syntax_stop:false,max_parallel_reads:8,command_timeout_seconds:60,max_active_seconds:360,max_cost_usd:null,extra_toml:''},
     savedConnections: [],
     requestTimeoutSeconds: 180,
     revision: 1, sessions: [{ id: 'session-1', title }], sessionId: 'session-1', runId,
@@ -72,6 +73,8 @@ function installFixture() {
     },
     async action(name, payload) {
       window.recordedActions.push({ name, payload });
+      if (name === 'run_report') return {ok:true,report:{metrics:{active_seconds:8,parallel_read_batches:2,edit_calls:1,edit_succeeded:1,signals:[],attribution:'completed_ungraded'},costUsd:null,cacheReceipts:0,effective:{version:7,format:'balanced',policy:'workspace'},plan:{steps:[{title:'读取仓库入口',status:'completed'}]}}};
+      if (name === 'run_trace_json') return {ok:true,trace:{resourceSpans:[]}};
       if (name === 'save_connection') {
         const connection = {id:'fixture-connection',name:payload.name || '连接 1',
           base_url:payload.base_url,has_key:!!payload.api_key};
@@ -213,8 +216,10 @@ try {
   assert.equal(await evaluate("document.querySelector('[name=connect_timeout_seconds]').value"), '30');
   assert.equal(await evaluate("document.querySelector('[name=read_timeout_seconds]').value"), '90');
   assert.match(await evaluate("document.querySelector('#fields').textContent"), /总时限为 180 秒/);
-  await evaluate("document.querySelector('[name=read_timeout_seconds]').value='75'; document.querySelector('#settings-form .send').click()");
-  await eventually(() => evaluate("recordedActions.some(a=>a.name==='settings' && a.payload.read_timeout_seconds===75 && a.payload.connect_timeout_seconds===30)"), 'saved timeout values');
+  await click('#harness-options summary');
+  assert.equal(await evaluate("document.querySelector('[name=h_result_format]').value"),'balanced');
+  await evaluate("document.querySelector('[name=h_plan_mode]').value='readonly'; document.querySelector('[name=h_max_parallel_reads]').value='3'; document.querySelector('[name=read_timeout_seconds]').value='75'; document.querySelector('#settings-form .send').click()");
+  await eventually(() => evaluate("recordedActions.some(a=>a.name==='settings' && a.payload.read_timeout_seconds===75 && a.payload.connect_timeout_seconds===30 && a.payload.harness.plan_mode===\'readonly\' && a.payload.harness.max_parallel_reads===3)"), 'saved timeout values');
   await eventually(() => evaluate("!document.querySelector('#settings').open"), 'settings closed');
   await click('#settings-open');
   await evaluate(`(() => {
@@ -442,6 +447,10 @@ try {
   await evaluate("showProgress(null)");
   await eventually(() => evaluate("!document.querySelector('#live-text') && document.querySelector('.answer strong') && !document.querySelector('#view').textContent.includes('第一段')"), 'final transcript replaces preview');
   await click('[data-tab="result"]');
+  await click('.run-analysis button');
+  await eventually(() => evaluate("document.querySelector('.run-analysis').textContent.includes('读取仓库入口')"),'selected run plan');
+  await click('.run-analysis button:nth-of-type(2)');
+  await eventually(() => evaluate("document.querySelector('.run-analysis').textContent.includes('resourceSpans')"),'local OTLP JSON');
   assert.ok(await visible('.acceptance'));
   for (const value of ['1 个文件变更','退出码 0','python -m pytest -q','目录 src','人工确认 Windows 文件选择器',
     'Python 语法检查失败','ledger/importer.py:12']) {

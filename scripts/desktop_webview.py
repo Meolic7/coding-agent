@@ -1,6 +1,7 @@
 """Run the bundled console HTML inside Windows' Edge WebView2 runtime."""
 
 import ctypes
+import json
 import re
 from pathlib import Path
 
@@ -58,6 +59,29 @@ class _ConsoleBridge:
 
     def action(self, name, payload=None):
         self._require_console()
+        if name == "save_run_trace":
+            import webview
+
+            evidence = self._controller.action("run_trace_json", payload)
+            if not evidence["ok"]:
+                return evidence
+            try:
+                files = self._window.create_file_dialog(
+                    webview.FileDialog.SAVE,
+                    save_filename=f"{payload['id']}.otlp.json",
+                    file_types=("OTLP JSON (*.json)",),
+                )
+                if not files:
+                    return {"ok": True, "saved": False}
+                path = Path(files[0])
+                if path.suffix.lower() != ".json":
+                    raise ValueError("请选择 .json 文件。")
+                path.write_text(
+                    json.dumps(evidence["trace"], ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                return {"ok": True, "saved": True}
+            except (OSError, ValueError) as exc:
+                return {"ok": False, "error": str(exc)}
         return self._controller.action(name, {} if payload is None else payload)
 
     def titlebar(self, background, foreground, border):

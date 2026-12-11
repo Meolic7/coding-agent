@@ -1,0 +1,156 @@
+"""Translate desktop preferences to the public harness Config and read one run's evidence."""
+
+import tomllib
+from contextlib import closing
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import Field, ValidationError
+
+from coding_harness.config import Config
+from coding_harness.contracts.types import Contract, UsdAmount
+from coding_harness.runtime.desktop_models import CustomModel
+from coding_harness.runtime.run_setup import SetupRejected, load_setup
+from coding_harness.state.sqlite import SQLiteStore
+from coding_harness.tools.plan import latest_plan
+
+
+@dataclass(frozen=True)
+class DesktopModel(CustomModel):
+    protocol: Literal["openai_compatible", "anthropic"] = "openai_compatible"
+
+    def config(self):
+        config = super().config()
+        if self.protocol == "openai_compatible":
+            return config
+        if (
+            self.protocol != "anthropic"
+            or not self.encrypted_key
+            or self.output_field != "max_tokens"
+        ):
+            raise ValueError("Anthropic Messages 需要 API Key 和 max_tokens 输出字段。")
+        if self.base_url.lower().endswith("/messages"):
+            raise ValueError("Anthropic Base URL 请填 API 前缀，不含 /messages。")
+        return type(config).model_validate(config.model_dump() | {"provider": "anthropic"})
+
+
+class DesktopHarness(Contract):
+    prompt_version: Literal[6, 7] = 7
+    result_format: Literal["balanced", "full", "compact"] = "balanced"
+    code_intelligence: bool = True
+    plan_mode: Literal["off", "track", "readonly"] = "off"
+    investigation: bool = True
+    subagents: bool = False
+    max_delegations: int = Field(default=4, ge=1, le=16)
+    prompt_caching: bool = True
+    persistent_shell: bool = False
+    background_processes: bool = False
+    observation_masking: bool = False
+    ruff_diagnostics: bool = False
+    unresolved_syntax_stop: bool = False
+    max_parallel_reads: int = Field(default=8, ge=1, le=16)
+    command_timeout_seconds: int = Field(default=60, ge=1, le=300)
+    max_active_seconds: int = Field(default=360, ge=1, le=86400)
+    max_cost_usd: UsdAmount | None = None
+    extra_toml: str = Field(default="", max_length=32768)
+
+    def profile(self, base, connection, model_id):
+        with base.open("rb") as stream:
+            profile = tomllib.load(stream)
+        if connection:
+            timeout = profile["model"]["request_timeout_seconds"]
+            profile["model"] = connection.config().model_dump() | {
+                "request_timeout_seconds": timeout
+            }
+            profile.pop("pricing", None)
+        extras = tomllib.loads(self.extra_toml)
+        if extras.keys() - {"pricing", "mcp_servers", "mcp_eager_tool_limit"}:
+            raise ValueError("高级 TOML 仅支持 pricing、mcp_servers 和 mcp_eager_tool_limit。")
+        profile.update(extras)
+        profile["model"].update(
+            system_prompt_version=self.prompt_version,
+            tool_result_format=self.result_format,
+            prompt_caching=self.prompt_caching,
+        )
+        profile["run"].update(
+            max_parallel_reads=self.max_parallel_reads,
+            max_active_seconds=self.max_active_seconds,
+            max_cost_usd=self.max_cost_usd,
+        )
+        profile.setdefault("sandbox", {}).update(
+            command_timeout_seconds=self.command_timeout_seconds,
+            persistent_shell=self.persistent_shell,
+            background_processes=self.background_processes,
+        )
+        profile.setdefault("context", {})["observation_masking"] = self.observation_masking
+        profile.update(
+            code_intelligence=self.code_intelligence,
+            planning=self.plan_mode != "off",
+            policy={"profile": "plan_only" if self.plan_mode == "readonly" else "workspace"},
+            hooks={
+                "ruff_diagnostics": self.ruff_diagnostics,
+                "unresolved_syntax_stop": self.unresolved_syntax_stop,
+            },
+            parallel_investigation=self.investigation,
+            subagents={"max_delegations": self.max_delegations} if self.subagents else None,
+        )
+        try:
+            config = Config.model_validate(profile)
+        except ValidationError as exc:
+            # Show locations, never echo raw configuration or credentials into the console.
+            fields = ", ".join(".".join(map(str, e["loc"])) for e in exc.errors())
+            raise ValueError("Harness 配置字段无效：" + fields) from None
+        if self.max_cost_usd is not None and (
+            config.pricing is None or Decimal(self.max_cost_usd) <= 0
+        ):
+            raise ValueError("金额上限须大于零，并在高级 TOML 中配置对应模型的 pricing。")
+        for server in config.mcp_servers.values():
+            refs = {*server.env_allowlist, server.bearer_token_env, server.url_env}
+            if {"DEEPSEEK_API_KEY", "HARNESS_MODEL_API_KEY"} & {ref.upper() for ref in refs if ref}:
+                raise ValueError("MCP 服务请使用独立的环境变量，不能复用模型的 API Key。")
+        if config.pricing and config.pricing.model != model_id:
+            raise ValueError("pricing.model 必须与所选模型 ID 一致。")
+        return config
+
+
+def run_report(state, rid):
+    from analyze_trajectories import analyze_run
+
+    db = state / "state.sqlite3"
+    metrics = analyze_run(db, rid)
+    with closing(SQLiteStore.read_only(db)) as store:
+        records = store.model_requests(rid)
+        plan = latest_plan(store.events(rid))
+        costs = [r.usage.cost_usd for r in records if r.usage and r.usage.cost_usd is not None]
+        known_cache = [
+            r.usage
+            for r in records
+            if r.usage
+            and r.usage.source == "provider"
+            and r.usage.input_tokens is not None
+            and r.usage.cached_input_tokens is not None
+        ]
+        effective = None
+        try:
+            cfg = load_setup(store, state, rid).config
+            if cfg.model:
+                effective = dict(
+                    version=cfg.model.system_prompt_version,
+                    format=cfg.model.tool_result_format,
+                    policy=cfg.policy.profile,
+                )
+        except SetupRejected:
+            pass  # Older or simulated runs may not have a verifiable setup receipt.
+        return dict(
+            metrics=metrics,
+            effective=effective,
+            cacheReceipts=len(known_cache),
+            cacheHit=sum(u.cached_input_tokens for u in known_cache),
+            cacheMiss=sum(max(0, u.input_tokens - u.cached_input_tokens) for u in known_cache),
+            plan=plan.model_dump() if plan else None,
+            costUsd=str(sum(map(Decimal, costs))) if costs else None,
+            priced=len(costs),
+            requests=len(records),
+            limitUsd=store.read_run(rid).budget.max_cost_usd,
+        )

@@ -392,10 +392,57 @@ function acceptanceView() {
     }));
     content.append(section);
   }
+  if (state.runId) content.append(runAnalysis(state.runId));
   content.append(el('h2','',report ? '运行记录' : '执行结果'),el('pre','result-text',state.result || '当前提交还没有执行结果。'));
   return content;
 }
 
+function runAnalysis(id) {
+  const section=el('section','run-analysis');
+  const out=el('div'); out.setAttribute('aria-live','polite');
+  const load=button('查看运行分析','review',async () => {
+    load.disabled=true; out.textContent='正在读取本次提交…';
+    try {
+      const {report:r}=await request('run_report',{id});
+      if (!section.isConnected || state.runId!==id) return;
+      const m=r.metrics;
+      const cost=r.costUsd===null ? '未记录金额' : '$'+r.costUsd+'（已计价 '+r.priced+'/'+r.requests+' 次请求）';
+      out.replaceChildren(el('p','', '活动 '+m.active_seconds+' 秒 · 并行读批次 '+m.parallel_read_batches+' · 编辑成功 '+m.edit_succeeded+'/'+m.edit_calls),
+        el('p','',r.cacheReceipts ? '缓存命中 '+r.cacheHit+'，未命中 '+r.cacheMiss+' tokens（'+r.cacheReceipts+'/'+r.requests+' 次请求报告缓存）' : '没有缓存用量回执'),
+        el('p','','按配置价格计算：'+cost+(r.limitUsd ? ' · 上限 $'+r.limitUsd : '')),
+        el('p','','编码轨迹特征（非验收结论）：'+m.attribution+(m.signals.length ? ' · '+m.signals.join('；') : '')));
+      const tools=Object.entries(m.tool_counts || {});
+      if (tools.length) out.append(evidenceGroup('工具调用明细',group=>{
+        for (const [name,count] of tools) group.append(el('p','',name+' × '+count));
+      }));
+      if (r.effective) out.prepend(el('p','','本次实际配置：v'+r.effective.version+' · '+r.effective.format+' · '+r.effective.policy));
+      if (r.plan) {
+        const list=el('ol');
+        const labels={pending:'待执行',in_progress:'进行中',completed:'已完成',blocked:'受阻'};
+        for (const step of r.plan.steps) list.append(el('li','',labels[step.status]+' · '+step.title));
+        out.append(el('h3','','本次提交的最新计划'),list);
+        if (r.plan.explanation) out.append(el('p','',r.plan.explanation));
+      }
+    } catch (error) {out.textContent=error.message;}
+    finally {load.disabled=false;}
+  });
+  const trace=button('查看脱敏 OTLP JSON','review',async () => {
+    trace.disabled=true; const pre=el('pre');
+    try {const v=await request('run_trace_json',{id}); pre.textContent=JSON.stringify(v.trace,null,2);}
+    catch(error){pre.textContent=error.message;}
+    finally {trace.disabled=false;}
+    if(section.isConnected && state.runId===id) out.replaceChildren(pre);
+  });
+  const save=button('导出 OTLP JSON…','review',async () => {
+    save.disabled=true;
+    try {
+      const reply=await request('save_run_trace',{id});
+      if (reply.saved && section.isConnected && state.runId===id) out.textContent='轨迹 JSON 已保存。';
+    } catch(error){out.textContent=error.message;}
+    finally {save.disabled=false;}
+  });
+  section.append(load,trace,save,out); return section;
+}
 function renderView(force = false) {
   if (!state) return;
   const data = tab === 'chat' ? [state.messages,state.project,state.exported,state.patch,state.dependency,state.acceptance?.files_label,state.acceptance?.checks.length,!!state.live] :
@@ -589,6 +636,43 @@ const fields = {
   max_model_turns:'最多模型轮数', max_tool_calls:'最多工具调用次数',
   connect_timeout_seconds:'连接超时（秒）', read_timeout_seconds:'流式读取等待（秒）'
 };
+function harnessFields(values) {
+  const nodes = document.createDocumentFragment();
+  function field(key,label,type,options,help) {
+    const row = el('label','',label);
+    const input = el(type === 'select' || type === 'textarea' ? type : 'input');
+    input.name = 'h_'+key;
+    if (type === 'select') for (const [value,text] of options) input.add(new Option(text,value));
+    else if (type !== 'textarea') input.type=type;
+    if (type === 'checkbox') input.checked=values[key];
+    else {
+      input.value=values[key] ?? '';
+      if (type === 'number') {input.min='1';input.max=String(options);input.step='1';input.required=true;}
+    }
+    if (type === 'textarea') {input.rows=6; input.spellcheck=false; input.maxLength=32768;}
+    row.append(input); nodes.append(row);
+    if (help) nodes.append(el('p','run-meta',help));
+  }
+  field('prompt_version','系统提示词','select',[['7','v7'],['6','v6']]);
+  field('result_format','工具回包','select',[['balanced','均衡'],['compact','精简'],['full','完整']]);
+  field('plan_mode','任务规划','select',[['off','关闭'],['track','跟踪计划，可执行'],['readonly','只读规划']]);
+  field('code_intelligence','代码地图、诊断和差异自检','checkbox');
+  field('investigation','只读并行调查助手','checkbox');
+  field('subagents','角色助手（可委派实现）','checkbox');
+  field('max_delegations','最多角色委派次数','number',16);
+  field('prompt_caching','Anthropic 提示词缓存','checkbox');
+  field('persistent_shell','持久 Bash 会话','checkbox');
+  field('background_processes','后台进程工具','checkbox');
+  field('observation_masking','压缩时折叠旧工具输出','checkbox');
+  field('ruff_diagnostics','编辑后追加 Ruff 诊断','checkbox');
+  field('unresolved_syntax_stop','交付前阻止未解决的语法错误','checkbox');
+  field('max_parallel_reads','单批并行读取数','number',16);
+  field('command_timeout_seconds','单条命令超时（秒）','number',300);
+  field('max_active_seconds','任务活动时限（秒）','number',86400);
+  field('max_cost_usd','任务金额上限（美元）','text',null,'留空表示不设金额上限；启用时须配置当前模型的有效价格。');
+  field('extra_toml','高级配置（TOML，可留空）','textarea',null,'支持 [pricing]、[mcp_servers.名称] 和 mcp_eager_tool_limit。配置仅限自己信任的 MCP 服务，认证信息填写环境变量名称。');
+  $('#harness-fields').replaceChildren(nodes);
+}
 function settings(focusMode = false) {
   const nodes = document.createDocumentFragment();
   for (const [name,label] of Object.entries(fields)) {
@@ -607,6 +691,9 @@ function settings(focusMode = false) {
     nodes.append(el('p','run-meta','流式读取按两次收包之间的等待计时。单次请求总时限为 '+state.requestTimeoutSeconds+' 秒。'));
   }
   $('#fields').replaceChildren(nodes);
+  $('#harness-options').open=false;
+  $('#harness-options').hidden=!state.harness;
+  if (state.harness) harnessFields(state.harness);
   const form = $('#settings-form');
   const f = form.elements;
   function connectionFields(switched) {
@@ -626,6 +713,13 @@ function settings(focusMode = false) {
     f.windowTokens.value = profile?.window || 32768;
     f.outputField.value = profile?.output_field || 'max_tokens';
     f.streamUsage.checked = profile?.stream_usage ?? true;
+    f.protocol.value=profile?.protocol || 'openai_compatible';
+    function syncProtocol() {
+      const native=f.protocol.value === 'anthropic';
+      f.outputField.disabled=native; f.streamUsage.disabled=native;
+      if (native) { f.outputField.value='max_tokens'; f.streamUsage.checked=true; }
+    }
+    syncProtocol(); f.protocol.addEventListener('change',syncProtocol);
     const group = f.savedConnection.closest('fieldset');
     const status = group.querySelector('.connection-status');
     function listConnections(id) {
@@ -695,7 +789,18 @@ $('#settings-form').addEventListener('submit',async event=>{
   const submittedModel = f.model;
   const values = Object.fromEntries(Object.keys(fields).map(key =>
     [key,state.choices[key] ? f[key].value : Number(f[key].value)]));
+  if (state.harness) {
+    values.harness = {};
+    for (const key of Object.keys(state.harness)) {
+      const input=f['h_'+key];
+      if (!input) continue;
+      values.harness[key]=input.type==='checkbox' ? input.checked :
+        input.type==='number' || key==='prompt_version' ? Number(input.value) :
+        key==='max_cost_usd' ? input.value.trim() || null : input.value;
+    }
+  }
   if (f.profileName) values.custom = {
+    protocol:f.protocol.value,
     name:f.profileName.value,base_url:f.baseUrl.value,model_id:f.modelId.value,
     window:Number(f.windowTokens.value),output_field:f.outputField.value,stream_usage:f.streamUsage.checked,
     api_key:f.apiKey.value,clear_key:f.clearKey.checked,connection_id:f.savedConnection.value

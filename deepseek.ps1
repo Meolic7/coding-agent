@@ -52,6 +52,7 @@ try {
     $image = ($probe | ConvertFrom-Json).docker.image_id
     if ($image -notmatch '^sha256:[a-f0-9]{64}$') { throw 'Missing local execution image.' }
 
+    if ($InputJson -and $request.desktop_config) { $profilePath = [string]$request.desktop_config }
     $custom = $InputJson -and $request.compatible_config
     if ($custom) {
         $profilePath = [string]$request.compatible_config
