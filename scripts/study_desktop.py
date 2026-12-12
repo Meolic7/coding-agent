@@ -110,7 +110,7 @@ class StudyDesktop:
         elif name == "read":
             return lib.read(book, data["source"], data["page"], data.get("pixelWidth"))
         elif name == "selection":
-            self._selection(lib, book, data)
+            return self._selection(lib, book, data)
         elif name == "ask":
             self._ask(
                 lib, book, data["question"].strip(), data.get("source"), data.get("sources", [])
@@ -141,7 +141,7 @@ class StudyDesktop:
         source, page = data.get("source"), data.get("page")
         text, question = data.get("text"), data.get("question", "")
         if action not in ("translate", "ask") or not all(
-            type(i) is int and i > 0 for i in (book, source, page)
+            type(i) is int and 0 < i < 2**63 for i in (book, source, page)
         ):
             raise ValueError("请选择当前笔记本中的一段原文。")
         if not isinstance(text, str) or not 1 <= len(text.strip()) <= 4000:
@@ -182,6 +182,9 @@ class StudyDesktop:
             raise ValueError("原文选段超过 4000 个字符，请缩小范围。")
 
         translating = action == "translate"
+        passage = dict(source=source, page=page, excerpt=excerpt, start=left, end=right + 1)
+        if translating and (cached := lib.translation(book, passage)) is not None:
+            return {"translation": passage | {"answer": cached}, "cached": True}
         label = "翻译为中文" if translating else question.strip()
         instruction = (
             "将所选原文准确翻译为简体中文，只输出译文。保留分段、公式、代码、引文编号与专有名称。"
@@ -196,21 +199,17 @@ class StudyDesktop:
                 "content": json.dumps({"所选原文": excerpt, "问题": label}, ensure_ascii=False),
             },
         ]
+        if translating:
+            answer = services.complete(self.model(), messages, limit=5000)
+            lib.cache_translation(book, passage, answer)
+            return {"translation": passage | {"answer": answer}, "cached": False}
+
         with self._preview_lock:
             self._preview = ""
         answer = services.complete(self.model(), messages, limit=5000, update=self._delta)
-        ref = dict(
-            n=1,
-            source=source,
-            page=page,
-            title=row["title"],
-            kind=row["kind"],
-            excerpt=excerpt,
-            selected=True,
-            start=left,
-            end=right + 1,
-        )
-        lib.record(book, label, answer, "选段翻译" if translating else "选段问答", [ref])
+        ref = dict(passage, n=1, title=row["title"], kind=row["kind"], selected=True)
+        lib.record(book, label, answer, "选段问答", [ref])
+        return lib.snapshot(book)
 
     def _ask(self, lib, book, question, source, compared):
         if not 1 <= len(question) <= 6000:
@@ -231,7 +230,7 @@ class StudyDesktop:
             raise ValueError("请先加入含可检索文字的资料或保存的问答。")
         with self._preview_lock:
             self._preview = ""
-        history = snapshot["lessons"][-4:]
+        history = [turn for turn in snapshot["lessons"] if turn["mode"] != "选段翻译"][-4:]
         query = question
         if history and len(question) < 40:
             query += " " + history[-1]["question"][:300]

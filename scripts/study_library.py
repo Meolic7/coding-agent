@@ -145,6 +145,13 @@ class Library:
                 text TEXT, PRIMARY KEY(source,number));
             CREATE TABLE IF NOT EXISTS reading_notes(source INTEGER, number INTEGER, note TEXT,
                 PRIMARY KEY(source,number), FOREIGN KEY(source,number) REFERENCES pages);
+            CREATE TABLE IF NOT EXISTS translations(
+                source INTEGER NOT NULL, page INTEGER NOT NULL,
+                start INTEGER NOT NULL, end INTEGER NOT NULL,
+                excerpt TEXT NOT NULL, answer TEXT NOT NULL,
+                PRIMARY KEY(source,page,start,end),
+                FOREIGN KEY(source,page) REFERENCES pages(source,number) ON DELETE CASCADE
+            ) WITHOUT ROWID;
             CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(words, book UNINDEXED,
                 source UNINDEXED, page UNINDEXED, excerpt UNINDEXED);
             CREATE TABLE IF NOT EXISTS passage_details(passage INTEGER PRIMARY KEY, metadata TEXT);
@@ -162,9 +169,62 @@ class Library:
             retired = db.execute("SELECT id FROM books WHERE chunking='structure'").fetchall()
             for row in retired:
                 self._reindex(db, row["id"], "fixed")
-            if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
                 self._backfill_fixed_offsets(db)
-                db.execute("PRAGMA user_version=1")
+            if version < 2:
+                self._backfill_translations(db)
+                db.execute("PRAGMA user_version=2")
+
+    @staticmethod
+    def _backfill_translations(db):
+        """Keep old lessons intact. Only reuse translations anchored to their own source."""
+        rows = db.execute(
+            "SELECT book,refs,answer FROM lessons WHERE mode='选段翻译' ORDER BY id DESC"
+        )
+        for row in rows:
+            try:
+                refs = json.loads(row["refs"])
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(refs, list) or len(refs) != 1 or not isinstance(refs[0], dict):
+                continue
+            ref, answer = refs[0], row["answer"]
+            source, page, excerpt = ref.get("source"), ref.get("page"), ref.get("excerpt")
+            if (
+                ref.get("selected") is not True
+                or not all(type(i) is int and 0 < i < 2**63 for i in (source, page))
+                or not isinstance(excerpt, str)
+                or not 1 <= len(excerpt) <= 4000
+                or not isinstance(answer, str)
+                or not answer.strip()
+            ):
+                continue
+            original = db.execute(
+                "SELECT p.text FROM pages p JOIN sources s ON s.id=p.source "
+                "WHERE s.book=? AND p.source=? AND p.number=?",
+                (row["book"], source, page),
+            ).fetchone()
+            if not original:
+                continue
+            text = original["text"]
+            start, end = ref.get("start"), ref.get("end")
+            if start is None and end is None:
+                # Early releases stored no offsets. Never guess between identical phrases.
+                start = text.find(excerpt)
+                if start < 0 or text.find(excerpt, start + 1) >= 0:
+                    continue
+                end = start + len(excerpt)
+            if (
+                type(start) is int
+                and type(end) is int
+                and 0 <= start < end <= len(text)
+                and text[start:end].replace("\x02", "") == excerpt
+            ):
+                db.execute(
+                    "INSERT OR IGNORE INTO translations VALUES(?,?,?,?,?,?)",
+                    (source, page, start, end, excerpt, answer),
+                )
 
     @staticmethod
     def _backfill_fixed_offsets(db):
@@ -335,6 +395,14 @@ class Library:
                 "SELECT note FROM reading_notes WHERE source=? AND number=?", (source, number)
             ).fetchone()
             result["note"] = note[0] if note else ""
+            result["translations"] = [
+                dict(item)
+                for item in db.execute(
+                    "SELECT * FROM translations WHERE source=? AND page=? ORDER BY start,end",
+                    (source, number),
+                )
+                if row["text"][item["start"] : item["end"]].replace("\x02", "") == item["excerpt"]
+            ]
             if row["kind"] == "pdf":
                 data = db.execute("SELECT data FROM sources WHERE id=?", (source,)).fetchone()[0]
                 with PDF_LOCK, pdfium.PdfDocument(data) as doc, closing(doc[number - 1]) as page:
@@ -361,6 +429,33 @@ class Library:
                         result["imageHeight"] = bitmap.height
                     result["textLayer"] = text_layer(page, result["text"])
             return result
+
+    def translation(self, book, passage):
+        with self.db() as db:
+            row = db.execute(
+                """SELECT t.answer FROM translations t JOIN sources s ON s.id=t.source
+                WHERE s.book=:book AND t.source=:source AND t.page=:page
+                AND t.start=:start AND t.end=:end AND t.excerpt=:excerpt""",
+                dict(passage, book=book),
+            ).fetchone()
+            return row["answer"] if row else None
+
+    def cache_translation(self, book, passage, answer):
+        if not isinstance(answer, str) or not answer.strip():
+            raise ValueError("模型没有返回译文，请重试。")
+        # Never hold a database transaction during the model request. Recheck the anchor
+        # when writing so a stale reply cannot be attached to another page.
+        with self.db() as db:
+            result = db.execute(
+                """INSERT OR REPLACE INTO translations(source,page,start,end,excerpt,answer)
+                SELECT p.source,p.number,:start,:end,:excerpt,:answer
+                FROM pages p JOIN sources s ON s.id=p.source
+                WHERE s.book=:book AND p.source=:source AND p.number=:page
+                AND replace(substr(p.text,:start+1,:end-:start),char(2),'')=:excerpt""",
+                dict(passage, book=book, answer=answer),
+            )
+            if not result.rowcount:
+                raise ValueError("选段内容已变化，请重新选择。")
 
     def annotate(self, book, source, page, note):
         if not isinstance(note, str) or len(note) > 16000:
