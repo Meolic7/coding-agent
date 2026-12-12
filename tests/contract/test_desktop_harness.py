@@ -16,6 +16,40 @@ desktop = desktop_fixture
 pytestmark = pytest.mark.contract
 
 
+def test_panel_preferences_persist_independently_of_profiles_and_other_windows(desktop):
+    ui, first = desktop
+    before = first.state()
+    assert before["layout"] == {"compactSidebar": False, "hideTrace": False}
+    assert first.action("settings", first.settings.copy())["ok"]
+    profile = first.limits_path.read_bytes()
+    with closing(ui.DesktopController()) as second:
+        revision = first.state()["revision"]
+        assert first.action("set_panel", {"key": "hideTrace", "value": True})["ok"]
+        assert first.state(revision)["layout"]["hideTrace"]
+        assert second.action("set_panel", {"key": "compactSidebar", "value": True})["ok"]
+    with closing(ui.DesktopController()) as reopened:
+        assert reopened.state()["layout"] == {"compactSidebar": True, "hideTrace": True}
+        assert reopened.action("set_panel", {"key": "hideTrace", "value": False})["ok"]
+        assert reopened.state()["layout"] == {"compactSidebar": True, "hideTrace": False}
+    assert first.limits_path.read_bytes() == profile
+
+
+def test_panel_preferences_reject_invalid_values_and_recover_from_corrupt_data(desktop):
+    ui, app = desktop
+    for key, value in [("model", True), ("hideTrace", 1), ("compactSidebar", "false")]:
+        assert not app.action("set_panel", {"key": key, "value": value})["ok"]
+    assert not app.layout_path.exists()
+    app.layout_path.parent.mkdir(parents=True, exist_ok=True)
+    app.layout_path.write_text("{", encoding="utf-8")
+    with closing(ui.DesktopController()) as reopened:
+        assert reopened.state()["layout"] == {"compactSidebar": False, "hideTrace": False}
+        assert reopened.action("set_panel", {"key": "compactSidebar", "value": True})["ok"]
+        assert json.loads(app.layout_path.read_text()) == {
+            "compactSidebar": True,
+            "hideTrace": False,
+        }
+
+
 def test_desktop_persists_and_dispatches_builtin_profile(desktop, monkeypatch):
     ui, app = desktop
     # The mock intercepts before PowerShell starts, including on non-Windows CI.

@@ -22,10 +22,11 @@ function installFixture() {
   };
   const state = {
     harness:{prompt_version:7,result_format:'balanced',plan_mode:'off',code_intelligence:true,investigation:true,subagents:false,max_delegations:4,prompt_caching:true,persistent_shell:false,background_processes:false,observation_masking:false,ruff_diagnostics:false,unresolved_syntax_stop:false,max_parallel_reads:8,command_timeout_seconds:60,max_active_seconds:360,max_cost_usd:null,extra_toml:''},
+    layout: {compactSidebar:false,hideTrace:false},
     savedConnections: [],
     requestTimeoutSeconds: 180,
     revision: 1, sessions: [{ id: 'session-1', title }], sessionId: 'session-1', runId,
-    title, project, busy: false, notice: '', status: '已完成', turns: [{ id: runId, title }],
+    title, project, busy: false, notice: '', status: '已完成', turns: [{ id: runId, title }, {id:'previous',title:'检查导入入口'}],
     messages: [
       { role: 'user', text: '导入 CSV 时跳过空行，再补一个回归测试。其他记录的处理方式保持原样。', origin:'task-source' },
       { role: 'assistant', text: '已过滤空白行，保留有效记录的原始顺序。**回归测试通过**。', status: '已完成', origin:'answer-source' },
@@ -73,6 +74,12 @@ function installFixture() {
     },
     async action(name, payload) {
       window.recordedActions.push({ name, payload });
+      if (name === 'set_panel') state.layout[payload.key] = payload.value;
+      if (name === 'new') Object.assign(state,{
+        runId:null,sessionId:null,project:'',title:'新对话',turns:[],messages:[],steps:[],usage:null,
+        status:'就绪',exported:false,patch:null,acceptance:null,notice:'',
+      });
+      if (name === 'choose_project') state.project = project;
       if (name === 'run_report') return {ok:true,report:{metrics:{active_seconds:8,parallel_read_batches:2,edit_calls:1,edit_succeeded:1,signals:[],attribution:'completed_ungraded'},costUsd:null,cacheReceipts:0,effective:{version:7,format:'balanced',policy:'workspace'},plan:{steps:[{title:'读取仓库入口',status:'completed'}]}}};
       if (name === 'run_trace_json') return {ok:true,trace:{resourceSpans:[]}};
       if (name === 'save_connection') {
@@ -212,7 +219,41 @@ try {
   }
   assert.ok(await evaluate("[...document.querySelectorAll('.answer strong')].some(el => el.textContent==='回归测试通过')"), 'assistant markdown renders as styled text');
   assert.ok(await evaluate("document.querySelector('#traceBody').textContent.includes('缺 1 份完整回执')"), 'unconfirmed budget visible beside confirmed usage');
+  const shortcut = async (key,shift=false) => {
+    const event = {key,code:'Key'+key.toUpperCase(),modifiers:shift ? 10 : 2,windowsVirtualKeyCode:key.toUpperCase().charCodeAt(0)};
+    await send('Input.dispatchKeyEvent',{...event,type:'keyDown'});
+    await send('Input.dispatchKeyEvent',{...event,type:'keyUp'});
+  };
+  const widthOfCenter = () => evaluate("document.querySelector('#conversation').clientWidth");
+  const initialWidth = await widthOfCenter();
+  await evaluate("document.querySelector('#message').value='保留草稿'; document.querySelector('#message').dispatchEvent(new Event('input'))");
+  await click('#trace-close');
+  const noTraceWidth = await widthOfCenter();
+  assert.ok(noTraceWidth > initialWidth && !await visible('#inspector'));
+  assert.ok(await visible('#turn') && await visible('#traceStatus'), 'history and status remain visible without the trace');
+  await shortcut('b');
+  assert.ok(await widthOfCenter() > noTraceWidth && !await visible('#sessions'), 'icon-only navigation releases space');
+  assert.ok(await visible('#new') && await visible('#study-open') && await visible('#settings-open'));
+  await shortcut('k');
+  assert.ok(await visible('#sessions') && await evaluate("document.activeElement.id === 'search-input'"));
+  await click('#search-close');
+  await shortcut('l',true);
+  assert.equal(await widthOfCenter(),initialWidth);
+  assert.equal(await evaluate("document.querySelector('#message').value"),'保留草稿');
+  await eventually(() => evaluate("recordedActions.filter(a => a.name==='set_panel').length === 4"), 'saved panel changes');
+  assert.deepEqual(await evaluate("recordedActions.filter(a=>a.name==='set_panel').map(a=>a.payload)"), [
+    {key:'hideTrace',value:true},{key:'compactSidebar',value:true},{key:'compactSidebar',value:false},{key:'hideTrace',value:false},
+  ]);
+  await evaluate("document.querySelector('#message').value=''; document.querySelector('#message').dispatchEvent(new Event('input'))");
+  await click('#model-open');
+  assert.equal(await evaluate("document.activeElement.name"), 'model');
+  await click('#settings-cancel');
+  await click('#mode-open');
+  assert.equal(await evaluate("document.activeElement.name"), 'mode');
+  await click('#settings-cancel');
   await click('#settings-open');
+  await shortcut('b');
+  assert.equal(await widthOfCenter(),initialWidth,'settings dialog does not leak keyboard shortcuts');
   assert.equal(await evaluate("document.querySelector('[name=connect_timeout_seconds]').value"), '30');
   assert.equal(await evaluate("document.querySelector('[name=read_timeout_seconds]').value"), '90');
   assert.match(await evaluate("document.querySelector('#fields').textContent"), /总时限为 180 秒/);
@@ -259,8 +300,22 @@ try {
   ];
   await evaluate(`showSessions(${JSON.stringify(history)})`);
   await eventually(() => evaluate("document.querySelectorAll('#sessions .session').length === 2"), 'session titles');
-  for (const [width,height,scale] of [[1440,900,1],[1280,720,1.5],[375,812,1.5]]) {
+  await click('#find-session');
+  await send('Input.insertText',{text:'csv'});
+  assert.equal(await evaluate("document.querySelectorAll('#sessions .session').length"),1,'case-insensitive search includes the first task');
+  assert.ok(await visible('#delete'));
+  await send('Input.insertText',{text:'不匹配'});
+  assert.ok(!await visible('.session') && !await visible('#delete'));
+  await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  assert.ok(!await visible('#search-input') && await visible('#sessions .session'));
+  await click('#delete');
+  assert.ok(await visible('#approval[open]'));
+  await click('#approval button[value="cancel"]');
+  assert.ok(!await evaluate("recordedActions.some(a => a.name==='delete')"));
+  for (const [width,height,scale] of [[1440,900,1],[1280,720,1.5],[1024,768,1.25],[901,650,1],[768,600,1],[375,812,1.5]]) {
     await resize(width,height,scale);
+    if (width < 900) await click('button[data-pane="center"]');
+    assert.ok(await evaluate("['.title','.compose-actions','.workspace-bar','.scroll'].every(s=>{const e=document.querySelector(s); return e.scrollWidth<=e.clientWidth+1;})"),'workspace controls fit at width '+width);
     if (width < 900) await click('button[data-pane="side"]');
     const metrics = await evaluate(`[...document.querySelectorAll('#sessions .session')].map(node => {
       const style = getComputedStyle(node);
@@ -289,6 +344,7 @@ try {
   await eventually(() => evaluate("document.querySelector('#sessions .session').title === '修复 CSV 空行导入'"), 'legacy session without preview');
   await click('#sessions .session');
   await eventually(() => evaluate("document.querySelector('#sessions .session[aria-current=true]')?.dataset.sessionId === 'session-1'"), 'restore selected session');
+  assert.equal(await evaluate("document.activeElement.id"),'message','session opens ready to continue typing');
   await click('.user-message .remember');
   await eventually(() => visible('#rules[open]'), 'remember message dialog');
   assert.equal(await evaluate("document.querySelector('#rule-scope').value"), 'project');
@@ -311,6 +367,9 @@ try {
   await click('#traceBody [data-key="m2"]>summary');
   await click('#traceBody [data-key="e2"]>summary');
   await eventually(() => evaluate("document.querySelector('[data-key=e2] pre').textContent.includes('替换片段不匹配')"), 'failed tool details');
+  await click('#trace-toggle');
+  await click('#trace-toggle');
+  assert.ok(await visible('[data-key=e2] pre'),'reopening the trace keeps nested tools expanded');
   for (const key of ['m1', 'delegation', 'helper', 'lookup']) {
     await click(`#traceBody [data-key="${key}"]>summary`);
   }
@@ -355,7 +414,8 @@ try {
   await click('button[data-pane="trace"]');
   assert.ok(await visible('.inspector'), 'narrow-screen trace');
   assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth'), 'no horizontal overflow');
-  await click('button[data-pane="center"]');
+  await click('#trace-close');
+  assert.ok(!await visible('#inspector') && await visible('#conversation'), 'closing narrow trace returns to workspace');
   await click('[data-tab="chat"]');
   assert.ok(await visible('#message'), 'return to conversation');
   await evaluate("showProgress({turn:'m4',phase:'thinking',text:''})");
@@ -464,7 +524,29 @@ try {
   await click('.acceptance .review');
   await eventually(() => visible('.diff'), 'diff from acceptance summary');
   assert.ok(await evaluate("document.querySelector('.patch-warning').textContent.includes('IndentationError')"));
-  console.log('Approval and navigation passed.');
+  await resize(1340,820);
+  await click('#new');
+  await eventually(() => visible('#choose-folder'), 'new conversation with no project');
+  await click('#choose-folder');
+  await eventually(() => visible('.starters button'), 'ready for first task');
+  await click('#trace-toggle');
+  assert.ok(!await visible('#inspector') && await visible('#sessions'));
+  if (screenshotDirectory) {
+    const { data } = await send('Page.captureScreenshot', {format:'png'});
+    await writeFile(path.join(screenshotDirectory,'desktop-welcome.png'),Buffer.from(data,'base64'));
+  }
+  await click('#sidebar-toggle');
+  await click('.starters button');
+  assert.ok(await evaluate("document.activeElement.id === 'message' && document.querySelector('#message').value.includes('项目结构')"));
+  assert.ok(!await evaluate("recordedActions.some(a=>a.name==='send')"),'starter adds an editable draft without sending');
+  await resize(375,650,1.25);
+  await click('button[data-pane=trace]');
+  assert.ok(await visible('#inspector'),'compact desktop settings do not hide mobile trace');
+  await click('button[data-pane=side]');
+  assert.ok(await visible('#sessions'),'compact desktop settings do not hide mobile history');
+  await resize(1340,820);
+  assert.ok(!await visible('#inspector') && !await visible('#sessions') && await visible('#message'));
+  console.log('Approval, layout, search and navigation passed.');
 } finally {
   if (browser) {
     await browser('Browser.close');

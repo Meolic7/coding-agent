@@ -1,6 +1,6 @@
-#study-open { display:flex; align-items:center; justify-content:space-between; width:100%; text-align:left; padding:8px 12px; margin-bottom:10px; font-weight:600 }
-#study-open span { color:var(--muted) }
-body.studying .bar .crumb,body.studying #project,body.studying .mobile,body.studying .app-frame { display:none }
+body.studying .bar .workspace-bar,body.studying #sidebar-toggle,body.studying .mobile,body.studying .app-frame { display:none }
+body.studying .bar .brand { width:auto }
+body.studying .bar { padding-right:16px }
 .study-crumb { border-left:1px solid var(--line); padding-left:16px; color:var(--muted) }
 #study-back { margin-left:auto }
 #study { height:calc(100dvh - 56px); display:grid; grid-template-columns:clamp(175px,16vw,240px) minmax(0,1fr) 6px var(--preview-width,40%) }

@@ -96,6 +96,55 @@ function pane(name) {
   document.querySelectorAll('button[data-pane]').forEach(b => b.setAttribute('aria-pressed', b.dataset.pane === name));
 }
 
+const narrowScreen = matchMedia('(max-width:900px)');
+const panels = {compactSidebar:false, hideTrace:false};
+let savingPanels = Promise.resolve();
+
+function renderPanels() {
+  document.body.classList.toggle('compact-sidebar',panels.compactSidebar);
+  document.body.classList.toggle('trace-hidden',panels.hideTrace);
+  for (const [id,hidden,name,shortcut] of [
+    ['#sidebar-toggle',panels.compactSidebar,'侧栏','Ctrl+B'],
+    ['#trace-toggle',panels.hideTrace,'执行轨迹','Ctrl+Shift+L'],
+  ]) {
+    const control = $(id);
+    const label = (hidden ? '展开' : '收起') + name;
+    control.setAttribute('aria-expanded',String(!hidden));
+    control.setAttribute('aria-label',label);
+    control.title = label + ' (' + shortcut + ')';
+  }
+}
+
+function togglePanel(key) {
+  const side = key === 'compactSidebar';
+  if (narrowScreen.matches) {
+    const target = side ? 'side' : 'trace';
+    pane($('.app-frame').dataset.pane === target ? 'center' : target);
+    return;
+  }
+  if (!state) return;
+  const value = !panels[key];
+  if (side && value) searchHistory(false);
+  panels[key] = value;
+  renderPanels();
+  // Persist clicks in order without blocking the composer or ongoing tool calls.
+  savingPanels = savingPanels.then(() => request('set_panel',{key,value})).catch(error => {
+    message($('#problem'),'布局仅在当前窗口生效。' + error.message);
+  });
+}
+
+function searchHistory(open) {
+  if (open) {
+    if (narrowScreen.matches) pane('side');
+    else if (panels.compactSidebar) togglePanel('compactSidebar');
+  }
+  $('#history-search').hidden = !open;
+  $('#find-session').setAttribute('aria-expanded',String(open));
+  const input = $('#search-input');
+  if (open) { input.focus(); input.select(); }
+  else if (input.value) { input.value = ''; renderHistory(); }
+}
+
 async function request(name, payload = {}) {
   const result = await window.pywebview.api.action(name, payload);
   if (!result?.ok) throw Error(result?.error || '操作未完成，请重试。');
@@ -107,6 +156,10 @@ async function refresh() {
   if (!next || next.unchanged || (state && next.revision < state.revision)) return;
   const previous = state;
   state = next;
+  if (!previous) {
+    Object.assign(panels,state.layout);
+    renderPanels();
+  }
   if (!previous || previous.sessionId !== state.sessionId) {
     tab = 'chat';
     followChat = true;
@@ -140,9 +193,12 @@ function controls() {
   const busy = !state || state.busy || working;
   const steering = !!state?.control?.canSteer;
   $('#send').disabled = working || (busy && !steering) || !$('#message').value.trim();
-  $('#send').textContent = steering ? '补充指令 ↑' : '发送 ↑';
+  const sendLabel = steering ? '补充指令' : '发送';
+  $('#send').setAttribute('aria-label',sendLabel);
+  $('#send').title = sendLabel + ' (Enter)';
   $('label[for="message"]').textContent = steering ? '补充当前任务' : '继续对话';
-  $('#message').placeholder = steering ? '在下一轮告诉 agent 要求或修正…' : '输入下一步要求…';
+  $('#message').placeholder = steering ? '补充要求，下一轮生效…' :
+    state?.sessionId ? '继续对话，或描述下一步任务…' : '输入任务，或提出问题…';
   $('#stop').hidden = !state?.control;
   $('#stop').disabled = working || !!state?.control?.stopping;
   $('#stop').textContent = state?.control?.stopping ? '正在停止…' : '停止运行';
@@ -152,6 +208,8 @@ function controls() {
   $('#turn').disabled = busy;
   $('#settings-open').disabled = busy;
   $('#mode-open').disabled = busy;
+  $('#model-open').disabled = busy;
+  if ($('#choose-folder')) $('#choose-folder').disabled = $('#project').disabled;
   document.querySelectorAll('.session,#delete,#reexport,#apply').forEach(b => { b.disabled = busy; });
 }
 
@@ -211,7 +269,30 @@ function chat() {
     content.append(entry);
   }
   if (!state.messages.length) {
-    content.append(el('p','empty',state.project ? '输入任务，开始这段对话。' : '选择项目目录，然后输入第一条任务。'));
+    const welcome = el('section','welcome');
+    const mark = el('img','mark'); mark.src='agent.svg'; mark.alt='';
+    welcome.append(mark,el('h2','',state.project ? '今天想做什么？' : '从一个项目开始'));
+    if (state.project) {
+      const tasks = el('div','starters');
+      for (const [label,prompt] of [
+        ['了解项目','帮我梳理项目结构，说明主要入口和运行方式。'],
+        ['排查问题','帮我排查以下问题，先定位原因再给出修复建议。\n'],
+        ['检查改动','检查当前项目中的改动，指出可能的回归和缺少的测试。'],
+      ]) {
+        tasks.append(button(label,'',() => {
+          const input = $('#message');
+          input.setRangeText(prompt,input.selectionStart,input.selectionEnd,'end');
+          input.dispatchEvent(new Event('input'));
+          input.focus();
+        }));
+      }
+      welcome.append(tasks);
+    } else {
+      const pick = button('选择项目目录','send',() => $('#project').click());
+      pick.id = 'choose-folder';
+      welcome.append(pick);
+    }
+    content.append(welcome);
   }
   if (state.dependency) {
     const {name, check, request} = state.dependency;
@@ -478,30 +559,44 @@ function renderView(force = false) {
 }
 
 function renderHistory() {
-  if (!changed('history',[state.sessions,state.sessionId])) return;
+  const query = $('#search-input').value.trim().toLowerCase();
+  if (!state || !changed('history',[state.sessions,state.sessionId,query])) return;
   const list = $('#sessions');
   const focusedId = document.activeElement?.dataset.sessionId;
   let focusedRow = null;
   const nodes = document.createDocumentFragment();
-  for (const session of state.sessions) {
-    const choose = button(session.title,'session',() => mutate('open',{id:session.id},() => pane('center')));
+  const sessions = state.sessions.filter(s => !query ||
+    [s.title,s.preview].some(text => text?.toLowerCase().includes(query)));
+  $('#session-count').textContent = sessions.length || '';
+  if (!sessions.length) nodes.append(el('p','empty',query ? '没有匹配的会话' : '暂无会话'));
+  for (const session of sessions) {
+    const row = el('div','session-row');
+    const choose = button(session.title,'session',() => mutate('open',{id:session.id},() => {
+      searchHistory(false);
+      pane('center');
+      $('#message').focus({preventScroll:true});
+    }));
     choose.dataset.sessionId = session.id;
     choose.title = session.preview && session.preview !== session.title
       ? session.title + '\n' + session.preview : session.title;
-    choose.setAttribute('aria-current',state.sessionId === session.id);
+    const selected = state.sessionId === session.id;
+    choose.setAttribute('aria-current',selected);
     if (session.id === focusedId) focusedRow = choose;
-    nodes.append(choose);
+    row.append(choose);
+    if (selected) {
+      const remove = button('','icon-button',() => {
+        confirmAction('删除这个会话？','将从会话记录中移除「'+session.title+'」及其全部提交。','删除会话',
+          () => mutate('delete',{id:session.id}));
+      });
+      remove.id = 'delete'; remove.title = '删除会话'; remove.setAttribute('aria-label',remove.title);
+      remove.append($('#delete-icon').content.cloneNode(true));
+      row.append(remove);
+    }
+    nodes.append(row);
   }
   list.replaceChildren(nodes);
   focusedRow?.focus({preventScroll:true});
-  if (!state.sessionId) $('#delete')?.remove();
-  else if (!$('#delete')) {
-    const remove = button('删除当前会话…','',() => {
-      const id = state.sessionId;
-      confirmAction('删除这个会话？','将从会话记录中移除「'+state.title+'」及其全部提交。','删除会话',() => mutate('delete',{id}));
-    });
-    remove.id = 'delete'; list.after(remove);
-  }
+  controls();
 }
 
 let traceRun = null;
@@ -605,12 +700,14 @@ function renderTrace() {
 
 function render() {
   $('#title').textContent = state.title || '新对话'; $('#title').title = state.title;
-  $('#folder').textContent = state.project?.split(/[\\/]/).filter(Boolean).pop() || state.project || '未选择项目';
+  $('#folder').textContent = state.project?.split(/[\\/]/).filter(Boolean).pop() || state.project || '选择项目';
   $('#folder').title = state.project || '';
-  $('#traceStatus').textContent = state.status;
-  $('#status').textContent = state.busy ? state.status : '';
+  if ($('#traceStatus').textContent !== state.status) $('#traceStatus').textContent = state.status;
+  $('.run-state').dataset.phase = state.busy ? 'active' :
+    /失败|超限|超时|未完成|上限|中断|拒绝/.test(state.status) ? 'error' : state.status === '已完成' ? 'done' : 'idle';
   $('#count').textContent = state.patch ? state.patch.files.length : '';
   $('#model-name').textContent = state.settings.model;
+  $('#model-open').title = '选择模型 · ' + state.settings.model;
   $('#study-model').textContent = state.settings.model;
   $('#mode-name').textContent = state.settings.mode;
   message($('#notice'),state.notice);
@@ -788,6 +885,7 @@ function settings(focusMode = false) {
 }
 $('#settings-open').addEventListener('click',()=>settings());
 $('#mode-open').addEventListener('click',()=>settings(true));
+$('#model-open').addEventListener('click',()=>{ settings(); $('#fields [name=model]').focus(); });
 $('#settings-cancel').addEventListener('click',()=>$('#settings').close());
 $('#settings').addEventListener('close',event=>{
   if (!event.currentTarget.open) $('#fields').replaceChildren();
@@ -835,8 +933,34 @@ $('#approval form').addEventListener('submit',event=>{
 $('#approval').addEventListener('cancel',()=>{ confirmation = null; });
 document.querySelectorAll('button[data-tab]').forEach(b=>b.addEventListener('click',()=>selectTab(b.dataset.tab)));
 document.querySelectorAll('button[data-pane]').forEach(b=>b.addEventListener('click',()=>pane(b.dataset.pane)));
+$('#sidebar-toggle').addEventListener('click',()=>togglePanel('compactSidebar'));
+$('#trace-toggle').addEventListener('click',()=>togglePanel('hideTrace'));
+$('#trace-close').addEventListener('click',()=>{
+  togglePanel('hideTrace');
+  $(narrowScreen.matches ? 'button[data-pane=center]' : '#trace-toggle').focus();
+});
+$('#find-session').addEventListener('click',()=>searchHistory(!$('#history-search').offsetWidth));
+$('#search-close').addEventListener('click',()=>{ searchHistory(false); $('#find-session').focus(); });
+$('#search-input').addEventListener('input',renderHistory);
+$('#search-input').addEventListener('keydown',event=>{
+  if (event.key === 'Enter' && !event.isComposing) $('#sessions .session')?.click();
+});
+document.addEventListener('keydown',event=>{
+  if (event.isComposing || event.altKey || event.metaKey || $('dialog[open]') || document.body.classList.contains('studying')) return;
+  if (event.key === 'Escape' && !$('#history-search').hidden && $('#sidebar').contains(event.target)) {
+    event.preventDefault();
+    $('#search-close').click();
+  }
+  if (!event.ctrlKey) return;
+  const shortcut = (event.shiftKey ? 'shift+' : '') + event.key.toLowerCase();
+  if (!['b','k','shift+l'].includes(shortcut)) return;
+  event.preventDefault();
+  if (event.repeat) return;
+  if (shortcut === 'k') searchHistory(true);
+  else togglePanel(shortcut === 'b' ? 'compactSidebar' : 'hideTrace');
+});
 $('#turn').addEventListener('change',event=>mutate('turn',{id:event.target.value}));
-$('#new').addEventListener('click',()=>mutate('new',{},()=>{selectTab('chat'); $('#message').focus();}));
+$('#new').addEventListener('click',()=>mutate('new',{},()=>{searchHistory(false); selectTab('chat'); $('#message').focus();}));
 $('#project').addEventListener('click',()=>mutate('choose_project',{},()=>$('#message').focus()));
 $('#stop').addEventListener('click',()=>mutate('stop',{control:state.control.id}));
 $('#message').addEventListener('input',event=>{drafts.set(state?.sessionId ?? '',event.target.value); controls();});

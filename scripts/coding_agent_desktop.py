@@ -453,6 +453,8 @@ class DesktopController:
 
         self.harness = DesktopHarness()
         self.limits_path = STATE / "desktop-token-limits.json"
+        self.layout_path = STATE / "desktop-layout.json"
+        self.layout = self._read_layout()
         self.profiles = {}
         self.connections = []
         self.builtin_limits = {key: self.settings[key] for key in ("input", "output")}
@@ -514,14 +516,25 @@ class DesktopController:
         except FileNotFoundError:
             return {}
 
-    def _write_model_settings(self, data):
+    def _read_layout(self):
+        try:
+            data = json.loads(self.layout_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        return {
+            key: isinstance(data, dict) and data.get(key) is True
+            for key in ("compactSidebar", "hideTrace")
+        }
+
+    @staticmethod
+    def _write_preferences(path, data):
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=self.limits_path.parent, delete=False
+            mode="w", encoding="utf-8", dir=path.parent, delete=False
         ) as stream:
             temp = Path(stream.name)
         try:
             temp.write_text(json.dumps(data), encoding="utf-8")
-            temp.replace(self.limits_path)
+            temp.replace(path)
         finally:
             temp.unlink(missing_ok=True)
 
@@ -566,7 +579,7 @@ class DesktopController:
             ]
             connections.append(connection)
             saved["connections"] = [asdict(c) for c in connections]
-            self._write_model_settings(saved)
+            self._write_preferences(self.limits_path, saved)
         self.connections = connections
         self.revision += 1
         return dict(ok=True, connection=connection.public())
@@ -652,7 +665,7 @@ class DesktopController:
                 builtin_limits=builtin,
                 harness=harness.model_dump(mode="json"),
             )
-            self._write_model_settings(saved)
+            self._write_preferences(self.limits_path, saved)
         self.connections = connections
         self.harness = harness
         self.settings = labels | limits
@@ -1058,6 +1071,7 @@ class DesktopController:
                 else None,
                 status=status,
                 choices=self.choices,
+                layout=self.layout.copy(),
                 settings=self.settings,
                 harness=self.harness.model_dump(mode="json"),
                 modelProfiles=[p.public() for p in self.profiles.values()],
@@ -1089,6 +1103,17 @@ class DesktopController:
                 return self._load_patch(data.get("id"))
             with self._lock:
                 self._poll()
+                if name == "set_panel":
+                    key, value = data.get("key"), data.get("value")
+                    if key not in self.layout or type(value) is not bool:
+                        raise ValueError("无效的面板设置。")
+                    self.layout_path.parent.mkdir(parents=True, exist_ok=True)
+                    with FileLock(self.layout_path.with_suffix(".lock"), timeout=3):
+                        updated = self._read_layout() | {key: value}
+                        self._write_preferences(self.layout_path, updated)
+                    self.layout = updated
+                    self.revision += 1
+                    return dict(ok=True)
                 if name == "dismiss_rule_suggestion":
                     if not self.sid or data.get("session") != self.sid:
                         raise ValueError("当前会话已切换，请重新选择。")

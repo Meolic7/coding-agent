@@ -70,6 +70,8 @@ def test_stop_before_announcement_or_during_model(desktop, monkeypatch, during_m
         if during_model:
             announce_allowed.set()
             assert model_started.wait(5)
+        assert controller.action("set_panel", {"key": "hideTrace", "value": True})["ok"]
+        assert controller.state()["control"]["id"] == ticket
         assert not controller.action("stop", {"control": "stale"})["ok"]
         assert controller.action("stop", {"control": ticket})["ok"]
     finally:

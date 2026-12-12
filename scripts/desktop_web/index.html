@@ -11,40 +11,91 @@
 </head>
 <body>
 <a class="skip" href="#conversation">跳到对话</a>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-panelLeft" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 5v14"/></symbol>
+  <symbol id="i-panelRight" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14 5v14"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7V6c0-1.1.9-2 2-2h5l2.5 3H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/><path d="M3 10h18"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M12 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6"/><path d="m14.5 6.5 3 3M20.5 3.5a2.1 2.1 0 0 0-3 0l-9 9-.8 3.8 3.8-.8 9-9a2.1 2.1 0 0 0 0-3Z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6C9 4 6 4 2.5 4.5v15c3.5-.8 6.5-.5 9.5 1 3-1.5 6-1.8 9.5-1v-15C18 4 15 4 12 6Zm0 0v14"/></symbol>
+  <symbol id="i-memory" viewBox="0 0 24 24"><path d="M6 5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16l-6-4-6 4V5Z"/><path d="M9.5 9h5"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3 6h5m5 0h8M3 12h10m5 0h3M3 18h2m5 0h11"/><circle cx="10.5" cy="6" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/><circle cx="7.5" cy="18" r="2.5"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v5c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-cube" viewBox="0 0 24 24"><path d="m12 2.5 8.5 4.8v9.4L12 21.5l-8.5-4.8V7.3L12 2.5Zm0 19v-9.6L3.5 7.3M12 12l8.5-4.7"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 13a5 5 0 0 1-5 5H9l-5.5 3 1.1-4.5A5.3 5.3 0 0 1 3 13V8a5 5 0 0 1 5-5h8a5 5 0 0 1 5 5v5Z"/></symbol>
+  <symbol id="i-diff" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M9 9h6m-3-3v6m-3 4h6"/></symbol>
+  <symbol id="i-result" viewBox="0 0 24 24"><path d="M6 4h12a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M9 2v4m6-4v4m-6.5 7 2.5 2.5 5-5"/></symbol>
+  <symbol id="i-trace" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18m-4 0-1 14H8L7 6m2 0V3h6v3"/></symbol>
+</svg>
 <header class="bar">
-  <div class="brand"><img class="mark" src="agent.svg" alt=""> Coding Agent</div>
-  <div class="crumb"><i aria-hidden="true">/</i><b id="folder">未选择项目</b></div>
-  <button type="button" id="project" class="quiet">选择项目…</button>
+  <div class="brand">
+    <img class="mark" src="agent.svg" alt=""><span>Coding Agent</span>
+    <button id="sidebar-toggle" class="icon-button" aria-controls="sidebar" aria-expanded="true" aria-label="收起侧栏" aria-keyshortcuts="Control+B"><svg class="icon" aria-hidden="true"><use href="#i-panelLeft"/></svg></button>
+  </div>
+  <div class="workspace-bar">
+    <button id="project" type="button"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><span id="folder">选择项目</span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button>
+    <i aria-hidden="true">/</i><h1 id="title">新对话</h1>
+    <div class="run-state"><span id="traceStatus" role="status"></span></div>
+    <button id="trace-toggle" aria-controls="inspector" aria-label="收起执行轨迹" aria-expanded="true" aria-keyshortcuts="Control+Shift+L"><svg class="icon" aria-hidden="true"><use href="#i-panelRight"/></svg><span>执行轨迹</span></button>
+  </div>
   <span class="study-crumb" hidden>学习笔记本</span>
   <button id="study-back" hidden>返回编程工作区</button>
 </header>
 <nav class="mobile" aria-label="工作区视图">
-  <button data-pane="side">会话</button><button data-pane="center" aria-pressed="true">工作区</button><button data-pane="trace">执行轨迹</button>
+  <button data-pane="side"><svg class="icon" aria-hidden="true"><use href="#i-panelLeft"/></svg>会话</button><button data-pane="center" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>工作区</button><button data-pane="trace"><svg class="icon" aria-hidden="true"><use href="#i-trace"/></svg>执行轨迹</button>
 </nav>
 <main class="app-frame" data-pane="center">
-  <aside class="sidebar">
-    <button id="study-open">学习笔记本 <span aria-hidden="true">↗</span></button>
-    <button class="new" id="new"><span aria-hidden="true">＋</span> 新对话</button>
-    <h2 class="section-label">会话记录</h2><div id="sessions"></div>
-    <div class="side-bottom"><h2 class="section-label">工作区设置</h2>
-      <button class="setting" id="rules-open">已记住的规则</button>
-      <button class="setting" id="settings-open"><span>模型设置</span><strong id="model-name"></strong></button>
-      <button class="setting" id="mode-open"><span>写回审批</span><strong id="mode-name">手动审批</strong></button>
+  <aside class="sidebar" id="sidebar" aria-label="导航和会话">
+    <nav class="side-tools" aria-label="工作区">
+      <button class="side-action" id="new" title="新对话" aria-label="新对话"><svg class="icon" aria-hidden="true"><use href="#i-pen"/></svg><span>新对话</span></button>
+      <button class="side-action" id="find-session" aria-label="搜索会话" title="搜索会话 (Ctrl+K)" aria-keyshortcuts="Control+K" aria-controls="history-search" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>搜索会话</span><kbd>Ctrl K</kbd></button>
+      <button class="side-action" id="study-open" title="学习笔记本" aria-label="学习笔记本"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg><span>学习笔记本</span></button>
+    </nav>
+    <div id="history-search" hidden>
+      <input type="search" id="search-input" placeholder="搜索标题或首条任务" aria-label="搜索标题或首条任务" autocomplete="off">
+      <button id="search-close" title="关闭搜索" aria-label="关闭搜索" class="icon-button"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
+    <h2 class="section-label">会话记录 <span id="session-count"></span></h2>
+    <template id="delete-icon"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></template>
+    <div id="sessions"></div>
+    <nav class="side-bottom" aria-label="工作区设置">
+      <button class="side-action" id="rules-open" title="已记住的规则" aria-label="已记住的规则"><svg class="icon" aria-hidden="true"><use href="#i-memory"/></svg><span>已记住的规则</span></button>
+      <button class="side-action" id="settings-open" title="模型设置" aria-label="模型设置"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span>模型设置</span></button>
+    </nav>
   </aside>
-  <section class="center" id="conversation" tabindex="-1">
-    <header class="title"><h1 id="title">新对话</h1>
-      <nav class="tabs" aria-label="会话内容"><button data-tab="chat" aria-pressed="true">对话</button><button data-tab="patch">变更补丁 <span id="count"></span></button><button data-tab="result">执行结果</button></nav>
+  <section class="center" id="conversation" tabindex="-1" aria-labelledby="title">
+    <header class="title">
+      <nav class="tabs" aria-label="会话内容">
+        <button data-tab="chat" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>对话</button>
+        <button data-tab="patch"><svg class="icon" aria-hidden="true"><use href="#i-diff"/></svg>变更补丁 <span id="count"></span></button>
+        <button data-tab="result"><svg class="icon" aria-hidden="true"><use href="#i-result"/></svg>执行结果</button>
+      </nav>
+      <label id="turn-selector" hidden><span class="sr-only">查看提交</span><select id="turn" aria-label="查看提交"></select></label>
     </header>
     <div class="scroll" id="view"><p class="empty">正在读取本地工作区…</p></div>
-    <form class="compose" id="form"><div class="row"><label for="message">继续对话</label><small id="status" role="status"></small></div>
-      <textarea rows="2" id="message" placeholder="输入下一步要求…"></textarea>
-      <div class="row"><small>Shift + Enter 换行</small><span><button type="button" id="stop" hidden>停止运行</button> <button id="send" class="send" disabled>发送 ↑</button></span></div>
+    <form class="compose" id="form">
+      <label for="message" class="sr-only">输入任务</label>
+      <textarea rows="2" id="message" placeholder="输入任务，或提出问题…" aria-describedby="key-hint"></textarea>
+      <div class="compose-actions">
+        <button type="button" id="model-open" title="选择模型"><svg class="icon" aria-hidden="true"><use href="#i-cube"/></svg><strong id="model-name">选择模型</strong><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button>
+        <button type="button" id="mode-open" title="原项目写回审批"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span id="mode-name">手动审批</span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button>
+        <span class="compose-end">
+          <small id="key-hint">Shift + Enter 换行</small>
+          <button type="button" id="stop" hidden>停止运行</button>
+          <button id="send" class="send" disabled aria-label="发送" title="发送 (Enter)"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button>
+        </span>
+      </div>
       <p id="progress-hint" role="status" hidden></p><p id="notice" role="status" hidden></p><p id="problem" role="alert" hidden></p>
     </form>
   </section>
-  <aside class="inspector" aria-label="执行轨迹"><div class="row"><h2>执行轨迹</h2><span class="light" id="traceStatus"></span></div>
-    <label id="turn-selector" hidden>查看提交 <select id="turn"></select></label>
+  <aside class="inspector" id="inspector" aria-label="执行轨迹">
+    <div class="trace-head"><svg class="icon" aria-hidden="true"><use href="#i-trace"/></svg><h2>执行轨迹</h2>
+      <button class="icon-button" id="trace-close" title="收起执行轨迹" aria-label="收起执行轨迹"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
     <div id="traceBody"></div>
   </aside>
 </main>
