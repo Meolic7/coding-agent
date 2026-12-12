@@ -379,6 +379,17 @@ try {
     await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
     await evaluate('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))');
     await eventually(() => evaluate("['--rail','--ink','--line'].every((token,i) => window.captionColors?.[i] === getComputedStyle(document.documentElement).getPropertyValue(token).trim())"), 'native title bar follows ' + scheme);
+    assert.ok(await evaluate(`['.compose','.patch-card','.user-message p'].every(selector => {
+      const style = getComputedStyle(document.querySelector(selector));
+      return style.boxShadow === 'none' && parseFloat(style.borderTopLeftRadius) <= 4;
+    })`), 'conversation uses flat surfaces');
+    assert.ok(await evaluate(`['.session[aria-current=true]','.tabs [aria-pressed=true]'].every((selector,i) => {
+      const style = getComputedStyle(document.querySelector(selector));
+      return (i ? style.borderBottomColor : style.borderLeftColor) === style.color;
+    })`), 'selected session and tab retain an ink rule');
+    const textSelectors = '.session[aria-current=true],.tabs button,.remember,.review,.side-action,#mode-open';
+    const controls = await evaluate(`[...document.querySelectorAll('${textSelectors}')].map(${contrastOf})`);
+    for (const {ratio} of controls) assert.ok(ratio >= 4.5,`${scheme} control contrast ${ratio.toFixed(2)}`);
     const values = await evaluate(`[...document.querySelectorAll('.inspector summary,.inspector summary span,.inspector summary small')].filter(el => el.getBoundingClientRect().height && el.checkVisibility()).map(${contrastOf})`);
     assert.ok(values.length >= 2, 'trace rows are visible');
     for (const { ratio, background } of values) {
