@@ -40,7 +40,8 @@ def _fields(node: Node | None) -> dict[str, Node]:
     return fields
 
 
-def _header(stream: IO[bytes], directory: str) -> tuple[str, int]:
+def parse_header(stream: IO[bytes], directory: str | None = None) -> tuple[str, str, int]:
+    """Parse the same metadata for a selected import and the Docker workspace."""
     first = stream.readline(16).decode("utf-8-sig").rstrip("\r\n")
     if first != "---":
         raise ValueError("缺少 YAML 文件头")
@@ -54,19 +55,27 @@ def _header(stream: IO[bytes], directory: str) -> tuple[str, int]:
         if part.rstrip(b"\r\n") == b"---":
             fields = _fields(yaml.compose(raw.decode("utf-8"), Loader=yaml.BaseLoader))
             name, description = fields.get("name"), fields.get("description")
-            if not isinstance(name, ScalarNode) or name.value != directory or len(directory) > 64:
-                raise ValueError("name 必须与技能目录名一致且不超过 64 个字符")
+            if (
+                not isinstance(name, ScalarNode)
+                or not isinstance(name.value, str)
+                or len(name.value) > 64
+                or not re.fullmatch(NAME, name.value)
+            ):
+                raise ValueError("name 仅支持小写英文、数字和单个分隔连字符，最长 64 个字符")
+            if directory is not None and name.value != directory:
+                raise ValueError("name 必须与技能目录名一致")
             if (
                 not isinstance(description, ScalarNode)
                 or not 1 <= len(description.value.strip()) <= 1024
             ):
                 raise ValueError("description 需要 1 至 1024 个字符")
-            return description.value.strip(), line + 1
+            return name.value, description.value.strip(), line + 1
         raw.extend(part)
     raise ValueError("文件头未闭合或超过 16 KiB")
 
 
-def _implicit(stream: IO[bytes]) -> bool:
+def parse_policy(stream: IO[bytes]) -> bool:
+    """Whether this skill may be advertised without an explicit mention."""
     raw = stream.read(_HEADER_LIMIT + 1)
     if len(raw) > _HEADER_LIMIT:
         raise ValueError("技能配置超过 16 KiB")
@@ -115,9 +124,10 @@ def discover_workspace(archive: Path) -> tuple[list[Skill], dict[str, str], list
             with stream:
                 try:
                     if skill:
-                        headers[name] = _header(stream, name)
+                        _, description, body_line = parse_header(stream, name)
+                        headers[name] = description, body_line
                     else:
-                        policies[name] = _implicit(stream)
+                        policies[name] = parse_policy(stream)
                 except (ValueError, yaml.YAMLError, RecursionError) as exc:
                     skipped[name] = str(exc) if type(exc) is ValueError else "无法解析 UTF-8 YAML"
     return (
