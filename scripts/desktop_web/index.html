@@ -86,7 +86,7 @@
     <form class="compose" id="form">
       <label for="message" class="sr-only">输入任务</label>
       <div id="skill-picker" hidden>
-        <div id="skill-options" role="listbox" aria-label="项目技能"></div>
+        <div id="skill-options" role="listbox" aria-label="可用技能"></div>
         <div id="skill-feedback" role="status"></div>
       </div>
       <textarea rows="2" id="message" placeholder="输入任务，或提出问题…" aria-describedby="key-hint" aria-autocomplete="list" aria-controls="skill-options" aria-haspopup="listbox"></textarea>
@@ -225,6 +225,11 @@
     <button class="icon-button" id="skills-close" aria-label="关闭技能"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
   </header>
   <p id="skills-project" class="muted"></p>
+  <div id="skills-scope" class="row" role="radiogroup" aria-labelledby="skills-scope-label">
+    <span id="skills-scope-label">导入范围</span>
+    <label><input type="radio" name="skills-scope" id="skills-scope-project" value="project" checked>仅当前项目</label>
+    <label><input type="radio" name="skills-scope" id="skills-scope-global" value="global">所有项目</label>
+  </div>
   <div class="row skill-actions">
     <button id="skills-file" class="send" disabled>导入 SKILL.md</button>
     <button id="skills-folder" disabled>导入文件夹</button>
@@ -234,11 +239,11 @@
   <p id="skills-status" role="status" hidden></p>
   <p id="skills-error" role="alert" hidden></p>
   <p id="skills-note" class="muted" hidden></p>
-  <section aria-label="当前项目的技能">
-    <h3>项目技能 <span id="skill-count" class="muted"></span></h3>
-    <p class="muted">在消息里输入 <kbd>$</kbd> 选择技能。标有「仅点名」的技能需要明确调用。</p>
+  <section aria-label="可用技能">
+    <h3>可用技能 <span id="skill-count" class="muted"></span></h3>
+    <p class="muted">输入 <kbd>$</kbd> 选择技能。同名时优先使用当前项目的技能。「仅点名」需显式调用。</p>
     <ul id="skills-list"></ul>
-    <p id="skills-empty" class="muted" hidden>当前项目还没有技能。</p>
+    <p id="skills-empty" class="muted" hidden>暂时没有可用技能。</p>
     <details id="skills-skipped" hidden><summary></summary><ul></ul></details>
   </section>
 </dialog>

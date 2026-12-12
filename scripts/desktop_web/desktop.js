@@ -746,14 +746,18 @@ function confirmAction(title,body,confirm,callback) {
   $('#approval').returnValue = 'cancel'; $('#approval').showModal();
 }
 
-// Both the manager and the composer use the current project's desktop catalog.
+// The manager and composer share the effective catalog. Only imports choose a destination.
 const projectSkills = (() => {
   const dialog = $('#skills'), list = $('#skills-list'), status = $('#skills-status');
   const input = $('#message'), picker = $('#skill-picker'), options = $('#skill-options');
   const feedback = $('#skill-feedback'), skipped = $('#skills-skipped');
-  const scope = () => ({project:state.project,session:state.sessionId});
+  const local = $('#skills-scope-project'), global = $('#skills-scope-global');
+  const context = () => ({project:state.project,session:state.sessionId});
   const current = ctx => ctx.project === state.project && ctx.session === state.sessionId;
   const ready = () => state?.project && !state.busy && !working;
+  const source = item => item.scope === 'global' ? '全局' : item.shadows_global ? '当前项目优先' : '当前项目';
+  const destination = () => global.checked ? 'global' : 'project';
+  const canImport = scope => !state.busy && !working && (scope === 'global' || !!state.project);
   let manager, pending = false, menu;
 
   function sync() {
@@ -761,8 +765,10 @@ const projectSkills = (() => {
     if (menu && (!ready() || !current(menu))) dismiss();
     if (!dialog.open) return;
     if (!current(manager)) { dialog.close(); return; }
-    $('#skills-refresh').disabled = pending || !state.project;
-    $('#skills-file').disabled = $('#skills-folder').disabled = pending || !ready();
+    $('#skills-refresh').disabled = pending;
+    global.disabled = pending || state.busy || working;
+    local.disabled = global.disabled || !state.project;
+    $('#skills-file').disabled = $('#skills-folder').disabled = pending || !canImport(destination());
     for (const item of list.querySelectorAll('button')) item.disabled = pending || !ready();
     message($('#skills-note'),[state.busy ? '任务运行中，可查看技能。结束后可导入或插入技能。' : '',
       manager.notice].filter(Boolean).join('\n'));
@@ -775,7 +781,7 @@ const projectSkills = (() => {
       const row = el('li'), content = el('div');
       const name = el('strong','','$'+item.name);
       name.title = item.path;
-      content.append(name);
+      content.append(name,el('small','skill-source',source(item)));
       if (!item.implicit) content.append(el('small','','仅点名'));
       content.append(el('p','muted',item.description));
       const insert = button('插入','',()=>{
@@ -791,10 +797,10 @@ const projectSkills = (() => {
     skipped.hidden = !skills.skipped.length;
     skipped.querySelector('summary').textContent = '已跳过 '+skills.skipped.length+' 个技能';
     skipped.querySelector('ul').replaceChildren(...skills.skipped.map(item =>
-      el('li','',item.name+' · '+item.reason)));
+      el('li','',source(item)+' · '+item.name+' · '+item.reason)));
   }
   async function action(operation, data = {}) {
-    if (pending || !dialog.open || !current(manager) || (operation !== 'list' && !ready())) return;
+    if (pending || !dialog.open || !current(manager) || (operation !== 'list' && !canImport(data.scope))) return;
     const ctx = manager;
     pending = true;
     sync();
@@ -804,15 +810,31 @@ const projectSkills = (() => {
       const result = await request('skills',{operation,project:ctx.project,session:ctx.session,...data});
       if (!dialog.open || manager !== ctx || !current(ctx)) return;
       if (result.skills) showCatalog(result.skills);
-      message(status,result.imported ? '已导入 $'+result.imported+'。点击「插入」即可使用。' : '');
+      message(status,'');
+      if (result.imported) {
+        const where = result.scope === 'global' ? '全局技能库' : '当前项目';
+        const active = result.skills?.items.find(item=>item.name === result.imported);
+        let tip = state.project ? '点击「插入」即可使用。' : '选择项目后即可使用。';
+        if (!active) tip = '请查看技能列表中的提示。';
+        else if (active.shadows_global && result.scope === 'global') tip = '本项目将优先使用同名的项目技能。';
+        message(status,'已将 $'+result.imported+' 导入'+where+'。'+tip);
+      }
       if (result.preview && !result.cancelled) {
         const p = result.preview;
+        if (p.scope !== data.scope) throw Error('导入范围已变化，请重新选择技能。');
+        const shared = p.scope === 'global';
+        const warnings = [];
+        if (shared && p.alias_conflict) warnings.push('当前项目占用了 .global-skills 路径，全局技能仅可在其他项目使用。');
+        else if (p.shadowed) warnings.push('本项目将优先使用同名的项目技能。');
         confirmAction('导入 $'+p.name+'？',[
           p.description,'',p.implicit ? '允许按任务自动匹配' : '仅点名调用',
+          '导入范围　'+(shared ? '所有项目' : '仅当前项目'),
           '来源　'+p.source,'目标　'+p.destination,
           format.format(p.count)+' 个文件，共 '+format.format(p.bytes)+' 字节','',
-          '确认后直接写入原项目，不经过补丁审批。技能可能包含脚本，请仅导入可信来源。'
-        ].join('\n'),'确认导入',()=>{ if (manager === ctx) action('import',{token:p.token}); });
+          shared ? '确认后保存到本机全局技能库，不写入原项目。' : '确认后直接写入原项目，不经过补丁审批。',
+          ...warnings,
+          '技能可能包含脚本，请仅导入可信来源。'
+        ].join('\n'),'确认导入',()=>{ if (manager === ctx) action('import',{token:p.token,scope:p.scope}); });
       }
     } catch (error) {
       if (manager !== ctx || !dialog.open) return;
@@ -824,7 +846,9 @@ const projectSkills = (() => {
   }
   $('#skills-open').addEventListener('click',()=>{
     dismiss();
-    manager = scope();
+    manager = context();
+    if (state.project) local.checked = true;
+    else global.checked = true;
     pending = false;
     list.replaceChildren();
     skipped.hidden = $('#skills-empty').hidden = true;
@@ -832,16 +856,17 @@ const projectSkills = (() => {
     $('#skill-count').textContent = '';
     message($('#skills-error'),'');
     message(status,'');
-    $('#skills-project').textContent = state.project || '请先选择项目目录。';
+    $('#skills-project').textContent = state.project || '尚未选择项目。可先管理全局技能，选择项目后再插入。';
     dialog.showModal();
     dialog.scrollTop = 0;
     sync();
-    if (state.project) action('list');
+    action('list');
   });
+  $('#skills-scope').addEventListener('change',sync);
   $('#skills-close').addEventListener('click',()=>dialog.close());
   $('#skills-refresh').addEventListener('click',()=>action('list'));
   for (const kind of ['file','folder']) {
-    $('#skills-'+kind).addEventListener('click',()=>action('choose',{kind}));
+    $('#skills-'+kind).addEventListener('click',()=>action('choose',{kind,scope:destination()}));
   }
 
   // Only replace the token under the cursor. Keep other mentions and selected draft text intact.
@@ -886,7 +911,9 @@ const projectSkills = (() => {
       row.id = 'skill-option-'+index;
       row.setAttribute('role','option');
       row.setAttribute('aria-selected','false');
-      row.append(el('strong','','$'+item.name),el('span','muted',item.description));
+      const name = el('div','skill-name');
+      name.append(el('strong','','$'+item.name),el('small','',source(item)));
+      row.append(name,el('span','muted',item.description));
       row.addEventListener('mousemove',()=>{ if (menu && menu.index !== index) highlight(index); });
       row.addEventListener('click',()=>{ if (menu && current(menu) && ready()) complete(item); });
       return row;
@@ -895,7 +922,7 @@ const projectSkills = (() => {
       feedback.textContent = menu.matches.length+' 个技能 · ↑ ↓ 选择 · Enter 插入 · Esc 关闭';
       highlight(0);
     } else {
-      feedback.textContent = menu.items.length ? '没有匹配的项目技能' : '在侧栏「技能」中导入项目技能';
+      feedback.textContent = menu.items.length ? '没有匹配的技能' : menu.notice || '在侧栏「技能」中导入技能';
     }
   }
   async function suggest(event) {
@@ -904,16 +931,17 @@ const projectSkills = (() => {
       if (menu.items) filter();
       return;
     }
-    const ctx = menu = {...scope(),loading:true};
+    const ctx = menu = {...context(),loading:true};
     picker.hidden = false;
-    feedback.textContent = '正在读取项目技能…';
+    feedback.textContent = '正在读取技能…';
     try {
       const result = await request('skills',{operation:'list',project:ctx.project,session:ctx.session});
       if (menu !== ctx) return;
       menu.items = result.skills.items;
+      menu.notice = result.skills.notice;
       filter();
     } catch (error) {
-      if (menu === ctx) feedback.textContent = error.message || '请在侧栏「技能」中查看项目技能。';
+      if (menu === ctx) feedback.textContent = error.message || '请在侧栏「技能」中查看技能。';
     } finally {
       ctx.loading = false;
     }

@@ -67,9 +67,19 @@ function installFixture() {
   ]};
   window.invalidateExperience = () => { experience.version+='X'; };
   window.setSession = id => {state.sessionId = id; state.revision++;};
-  const skill = (name,description,implicit) => ({name,description,implicit,path:'.agents/skills/'+name+'/SKILL.md'});
-  const skills = {items:[skill('check-ui','验收页面交互和刷新后的状态',true),skill('check-types','检查类型和接口',false)],
-    skipped:[{name:'outdated',reason:'缺少 YAML 文件头 <img src=x>'}],notice:''};
+  window.switchSkillProject = other => {state.project = other ? 'D:\\Projects\\second' : project; state.revision++;};
+  const skill = (name,description,implicit,scope='project') => ({name,description,implicit,scope,path:'.agents/skills/'+name+'/SKILL.md'});
+  const projectSkills = [skill('check-ui','验收页面交互和刷新后的状态',true),skill('check-types','检查类型和接口',false)];
+  const globalSkills = [skill('check-ui','通用页面验收',true,'global')];
+  const skillList = () => {
+    const local = state.project === project ? projectSkills : [];
+    if (window.globalPathConflict) return {items:local,skipped:[],notice:'当前项目已占用 .global-skills。'};
+    const items = local.map(s=>({...s,shadows_global:globalSkills.some(g=>g.name===s.name)}))
+      .concat(globalSkills.filter(g=>!local.some(s=>s.name===g.name)));
+    const skipped = [{scope:'global',name:'outdated',reason:'缺少 YAML 文件头 <img src=x>'}];
+    return structuredClone({items,skipped,notice:''});
+  };
+  let skillPreview;
   const environment = {
     mode:'auto',custom_image:'',dockerfile:'Dockerfile',kind:'uv',runtime:'3.12',cached:false,
     packages:['pytest','requests'],files:['pyproject.toml','uv.lock'],key:'sandbox-key',locked:true,
@@ -110,19 +120,30 @@ function installFixture() {
       });
       if (name === 'choose_project') state.project = project;
       if (name === 'skills') {
-        const {operation,project,session,kind,token} = payload;
+        const {operation,project,session,kind,token,scope} = payload;
         if (project !== state.project || session !== state.sessionId) return {ok:false,error:'会话已切换'};
         if (operation === 'list' && window.holdSkillList) await new Promise(resolve=>{window.releaseSkills=resolve;});
-        const item = skill('check-import','导入后检查项目结构',false);
-        if (operation === 'choose') return {ok:true,skills:structuredClone(skills),preview:{
-          ...item,token:'choose-'+kind,count:kind==='file' ? 1 : 3,bytes:2056,
-          source:'D:\\skills\\check-import',destination:project+'\\.agents\\skills\\check-import'}};
-        if (operation === 'import') {
-          if (token !== 'choose-folder') return {ok:false,error:'导入已失效'};
-          skills.items.push(item);
-          return {ok:true,skills:structuredClone(skills),imported:item.name};
+        if (operation === 'choose') {
+          if (!['project','global'].includes(scope) || (!project && scope==='project')) return {ok:false,error:'无效范围'};
+          const shared = scope === 'global';
+          const item = !shared ? skill('check-import','导入后检查项目结构',false) :
+            !project ? skill('explain-doc','解释文档',false,scope) :
+            kind==='file' ? skill('check-types','全局类型检查',true,scope) :
+            skill('quick-review','只读审查项目代码',false,scope);
+          skillPreview = {item,token:'choose-'+scope+'-'+kind};
+          return {ok:true,skills:skillList(),preview:{
+            ...item,token:skillPreview.token,count:kind==='file' ? 1 : 3,bytes:2056,
+            shadowed:skillList().items.some(s=>s.name===item.name),alias_conflict:!!window.globalPathConflict,
+            source:'D:\\skills\\'+item.name,destination:(shared ? 'D:\\Global' : project)+'\\.agents\\skills\\'+item.name}};
         }
-        return {ok:true,skills:structuredClone(skills)};
+        if (operation === 'import') {
+          if (skillPreview?.token !== token || scope !== skillPreview.item.scope) return {ok:false,error:'导入已失效'};
+          const {item} = skillPreview;
+          skillPreview = null;
+          (scope==='global' ? globalSkills : projectSkills).push(item);
+          return {ok:true,skills:skillList(),imported:item.name,scope};
+        }
+        return {ok:true,skills:skillList()};
       }
       if (name === 'experience') {
         const {operation,version,project,session,enabled,project_enabled,id} = payload;
@@ -314,12 +335,18 @@ try {
   const skillActions = () => evaluate("recordedActions.filter(a=>a.name==='skills').map(a=>a.payload)");
   await click('#skills-open');
   await eventually(() => visible('#skills-list button:enabled'),'project skills discovered');
+  assert.ok(await evaluate("document.querySelector('#skills-scope-project').checked"));
+  assert.equal(await evaluate("document.querySelectorAll('#skills-list li').length"),2,'project names shadow global duplicates');
+  assert.match(await evaluate("document.querySelector('#skills-list li').textContent"),/当前项目优先/);
   assert.ok(!await evaluate("!!document.querySelector('#skills-skipped img')"), 'untrusted diagnostics are text');
+  assert.match(await evaluate("document.querySelector('#skills-skipped li').textContent"),/全局/);
   assert.ok(await visible('#skills-skipped') && await visible('#skills-list small'));
   await click('#skills-file');
   await eventually(() => visible('#approval[open]'),'preview selected skill file');
   assert.equal((await skillActions()).at(-1).kind,'file');
+  assert.equal((await skillActions()).at(-1).scope,'project');
   assert.match(await evaluate("document.querySelector('#confirmation-body').innerText"),/1 个文件/);
+  assert.match(await evaluate("document.querySelector('#confirmation-body').innerText"),/直接写入原项目/);
   await click('#approval button[value=cancel]');
   assert.ok(!(await skillActions()).some(a=>a.operation==='import'));
   await click('#skills-folder');
@@ -328,7 +355,24 @@ try {
   await click('#confirm');
   await eventually(() => visible('#skills-list li:nth-child(3) button:enabled'),'installed skill appeared');
   assert.deepEqual((await skillActions()).at(-1),{operation:'import',session:'session-1',
-    project:'D:\\Projects\\ledger-tools',token:'choose-folder'});
+    project:'D:\\Projects\\ledger-tools',token:'choose-project-folder',scope:'project'});
+  await click('#skills-scope-global');
+  await click('#skills-file');
+  await eventually(() => visible('#approval[open]'),'global name collision preview');
+  assert.match(await evaluate("document.querySelector('#confirmation-body').innerText"),/优先使用同名的项目技能/);
+  await click('#approval button[value=cancel]');
+  await click('#skills-folder');
+  await eventually(() => visible('#approval[open]'),'global folder preview');
+  assert.equal((await skillActions()).at(-1).scope,'global');
+  assert.match(await evaluate("document.querySelector('#confirmation-body').innerText"),/所有项目[\s\S]*全局技能库，不写入原项目/);
+  // Even if the input changes underneath the modal, confirm the scope that was previewed.
+  await evaluate("document.querySelector('#skills-scope-project').checked=true");
+  await click('#confirm');
+  await eventually(() => visible('#skills-list li:nth-child(4) button:enabled'),'global skill appeared');
+  assert.deepEqual((await skillActions()).at(-1),{operation:'import',session:'session-1',
+    project:'D:\\Projects\\ledger-tools',token:'choose-global-folder',scope:'global'});
+  assert.match(await evaluate("document.querySelector('#skills-list li:nth-child(4)').textContent"),/全局/);
+  await click('#skills-scope-global');
   if (screenshotDirectory) {
     await evaluate("Promise.all(document.getAnimations().map(a=>a.finished)).then(()=>true)");
     const {data} = await send('Page.captureScreenshot',{format:'png'});
@@ -350,6 +394,7 @@ try {
   };
   await editDraft('用 $check-ui 检查页面，再用 $');
   await eventually(() => visible('#skill-options [aria-selected=true]'),'skill suggestions');
+  assert.match(await evaluate("document.querySelector('#skill-options').textContent"),/当前项目优先[\s\S]*全局/);
   assert.ok(!await evaluate("!!document.querySelector('#skill-options img')"));
   if (screenshotDirectory) {
     const {data} = await send('Page.captureScreenshot',{format:'png'});
@@ -390,6 +435,35 @@ try {
   await evaluate("window.holdSkillList=false; window.releaseSkills()");
   assert.ok(!await visible('#skill-picker'),'discard suggestions after session change');
   await evaluate("setSession('session-1');refresh()");
+  await evaluate("switchSkillProject(true);refresh()");
+  await editDraft('请用$qui');
+  await eventually(() => visible('#skill-options [aria-selected=true]'),'global suggestions in another project');
+  assert.match(await evaluate("document.querySelector('#skill-options').textContent"),/\$quick-review全局/);
+  await typeKey('Tab',9);
+  assert.equal(await draft(),'请用$quick-review ');
+  await editDraft('$check');
+  await eventually(() => visible('#skill-options [aria-selected=true]'),'global version resolves outside the original project');
+  assert.equal(await evaluate("document.querySelectorAll('#skill-options [role=option]').length"),1);
+  assert.match(await evaluate("document.querySelector('#skill-options').textContent"),/\$check-ui全局通用页面验收/);
+  await typeKey('Escape',27);
+  await click('#skills-open');
+  await eventually(()=>visible('#skills-file:enabled'),'second project ready');
+  assert.ok(await evaluate("document.querySelector('#skills-scope-project').checked"),'project defaults to local import');
+  await evaluate("window.globalPathConflict = true");
+  await click('#skills-refresh');
+  await eventually(()=>visible('#skills-note'),'global reservation conflict');
+  assert.match(await evaluate("document.querySelector('#skills-note').textContent"),/\.global-skills/);
+  await click('#skills-scope-global');
+  await click('#skills-file');
+  await eventually(()=>visible('#approval[open]'),'blocked global lookup on current project');
+  assert.match(await evaluate("document.querySelector('#confirmation-body').innerText"),/仅可在其他项目使用/);
+  await click('#approval button[value=cancel]');
+  await click('#skills-close');
+  await editDraft('$');
+  await eventually(()=>evaluate("document.querySelector('#skill-feedback').textContent.includes('.global-skills')"),'explain unavailable suggestions');
+  await typeKey('Escape',27);
+  await evaluate("window.globalPathConflict = false");
+  await evaluate("switchSkillProject(false);refresh()");
   await editDraft('保留草稿');
   assert.ok(await visible('#experience-open'),'experience menu also available on compact sidebar');
   const experienceActions = () => evaluate("recordedActions.filter(a=>a.name==='experience').map(a=>a.payload)");
@@ -870,8 +944,18 @@ try {
   await click('#new');
   await eventually(() => visible('#choose-folder'), 'new conversation with no project');
   await click('#skills-open');
-  assert.ok(await evaluate("document.querySelector('#skills-file').disabled && document.querySelector('#skills-folder').disabled"));
-  assert.equal(await evaluate("document.querySelectorAll('#skills-list li').length"),0);
+  await eventually(()=>visible('#skills-file:enabled'),'global import available without a project');
+  assert.ok(await evaluate("document.querySelector('#skills-scope-project').disabled && document.querySelector('#skills-scope-global').checked"));
+  assert.equal(await evaluate("document.querySelectorAll('#skills-list li').length"),2);
+  assert.ok(await evaluate("[...document.querySelectorAll('#skills-list button')].every(button=>button.disabled)"));
+  await click('#skills-file');
+  await eventually(()=>visible('#approval[open]'),'global preview without a project');
+  assert.equal((await skillActions()).at(-1).scope,'global');
+  await click('#confirm');
+  await eventually(()=>visible('#skills-list li:nth-child(3)'),'global install without project');
+  assert.deepEqual((await skillActions()).at(-1),{operation:'import',session:null,
+    project:'',token:'choose-global-file',scope:'global'});
+  assert.ok(await evaluate("[...document.querySelectorAll('#skills-list button')].every(button=>button.disabled)"));
   await click('#skills-close');
   assert.ok(await evaluate("document.querySelector('#environment-open').disabled"), 'environment requires a project');
   await click('#experience-open');
