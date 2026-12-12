@@ -115,6 +115,7 @@ def run_webview(controller, page_dir):
         "desktop.css",
         "desktop.js",
         "rules.js",
+        "study_popover.js",
         "study_reader.js",
         "study.js",
         "study.css",

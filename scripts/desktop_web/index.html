@@ -7,7 +7,7 @@
   <link rel="icon" href="agent.svg" type="image/svg+xml">
   <link rel="stylesheet" href="console.css"><link rel="stylesheet" href="desktop.css">
   <link rel="stylesheet" href="study.css">
-  <script defer src="desktop.js"></script><script defer src="rules.js"></script><script defer src="study_reader.js"></script><script defer src="study.js"></script>
+  <script defer src="desktop.js"></script><script defer src="rules.js"></script><script defer src="study_popover.js"></script><script defer src="study_reader.js"></script><script defer src="study.js"></script>
 </head>
 <body>
 <a class="skip" href="#conversation">跳到对话</a>
@@ -184,6 +184,16 @@
       </form>
     </section>
     <article class="answer" id="output-preview" tabindex="0" hidden></article>
+  </aside>
+  <aside id="study-popover" aria-labelledby="popover-label" hidden>
+    <header class="row">
+      <strong id="popover-label"></strong>
+      <button id="popover-close" class="icon-button" type="button" aria-label="关闭浮窗" title="关闭 (Esc)">
+        <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+      </button>
+    </header>
+    <small id="popover-detail" hidden></small>
+    <div id="popover-text" tabindex="0" role="status" aria-live="polite"></div>
   </aside>
   <div id="selection-menu" role="group" aria-label="选段操作" hidden>
     <small id="selection-info"></small>

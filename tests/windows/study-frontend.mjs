@@ -5,6 +5,8 @@ import path from 'node:path';
 
 function installStudyFixture() {
   const source = {id:11,kind:'pdf',title:'Attention and Learning',pages:2,searchable:1};
+  const pageTexts=['Attention models learn weights.','Note: Weights sum to one. End.'];
+  const translations=[];
   const snapshot = {
     book:7,books:[{id:7,title:'注意力机制',mode:'互动家教',chunking:'fixed'}],
     sources:[source],lessons:[],retrieval:'bm25',modes:['互动家教'],research:['单篇精读'],
@@ -20,7 +22,7 @@ function installStudyFixture() {
         abstract:'The score is <b>bounded</b>.'}],
     }};
     if (name === 'read') {
-      const text = payload.page === 1 ? 'Attention models learn weights.' : 'Weights sum to one.';
+      const text = pageTexts[payload.page-1];
       const canvas = document.createElement('canvas');
       canvas.width = 800;
       canvas.height = 1000;
@@ -31,15 +33,23 @@ function installStudyFixture() {
       ctx.font = '32px Georgia';
       ctx.fillText(text,80,130);
       return {ok:true,data:{...source,text,note:'',image:canvas.toDataURL().split(',')[1],
+        translations:structuredClone(translations.filter(t=>t.page===payload.page)),
         imageWidth:800,imageHeight:1000,textLayer:[{text,x:.1,y:.1,w:ctx.measureText(text).width/800,h:.04}]}};
     }
     if (name === 'progress') return {ok:true,data:{text:''}};
     if (name === 'selection') {
-      const translation = payload.action === 'translate';
+      const start=pageTexts[payload.page-1].indexOf(payload.text);
+      const anchor={source:source.id,page:payload.page,start,end:start+payload.text.length,excerpt:payload.text};
+      if (payload.action === 'translate') {
+        const translation={...anchor,answer:'权重之和为一。'};
+        translations.push(translation);
+        return {ok:true,data:{translation:structuredClone(translation),cached:false}};
+      }
+      if (payload.action !== 'ask') return {ok:false,error:'Unexpected selection action'};
       snapshot.lessons.push({
-        id:snapshot.lessons.length+1,question:translation ? '翻译选段' : payload.question,
-        mode:translation ? '选段翻译' : '选段提问',answer:translation ? '权重之和为一。' : '注意力模型学习权重。',
-        refs:[{n:1,title:source.title,source:source.id,kind:'pdf',page:payload.page,excerpt:payload.text}],
+        id:snapshot.lessons.length+1,question:payload.question,mode:'选段问答',
+        answer:'注意力模型学习权重。[1] 无对应证据 [99]，脚注示例 `[1]`。\n\n```text\n[1]\n```',
+        refs:[{n:1,title:source.title,kind:'pdf',selected:true,...anchor}],
       });
     } else if (name !== 'open') return {ok:false,error:'Unexpected study action: '+name};
     return {ok:true,data:structuredClone(snapshot)};
@@ -79,6 +89,40 @@ export async function testStudyNotebook({ evaluate, eventually, click, visible, 
     await evaluate('('+selectPassage+')('+JSON.stringify(selector)+','+JSON.stringify(phrase)+')');
     await wait('#selection-menu');
   }
+  async function pointAt(selector, text=false) {
+    const point=await evaluate(`(()=>{
+      const target=document.querySelector(${JSON.stringify(selector)});
+      const range=document.createRange();
+      range.selectNodeContents(target);
+      const rect=${text} ? range.getClientRects()[0] : target.getBoundingClientRect();
+      return {x:rect.left+rect.width/2,y:rect.top+rect.height/2};
+    })()`);
+    await send('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+    return point;
+  }
+  async function press(selector) {
+    const point=await pointAt(selector);
+    for (const type of ['mousePressed','mouseReleased']) {
+      await send('Input.dispatchMouseEvent',{type,...point,button:'left',buttons:type==='mousePressed'?1:0,clickCount:1});
+    }
+  }
+  async function popup(text) {
+    await eventually(()=>evaluate(`(()=>{
+      const p=document.querySelector('#study-popover');
+      return !!p?.getBoundingClientRect().height && p.innerText.includes(${JSON.stringify(text)});
+    })()`),'popover with '+text);
+    assert.ok(await evaluate(`(()=>{
+      const r=document.querySelector('#study-popover').getBoundingClientRect();
+      return r.top>=0 && r.left>=0 && r.bottom<=innerHeight && r.right<=innerWidth;
+    })()`),'popover fits the viewport');
+  }
+  async function dismiss() {
+    for (const type of ['keyDown','keyUp']) {
+      await send('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    }
+    await eventually(async()=>!await visible('#study-popover'),'Escape dismisses popover');
+  }
+  const lessonState=()=>evaluate(`['#lessons','#output-preview'].map(s=>document.querySelector(s).textContent)`);
 
   await evaluate('('+installStudyFixture+')()');
   await click('#study-open');
@@ -140,26 +184,84 @@ export async function testStudyNotebook({ evaluate, eventually, click, visible, 
   const ask = await evaluate("studyCalls.find(c=>c.name==='selection')");
   assert.deepEqual([ask.book,ask.source,ask.page,ask.text,ask.action,ask.question],
     [7,11,1,'Attention models','ask','怎么理解？']);
+  const citation='#lessons button.study-citation:not(.lesson-actions *)';
+  assert.equal(await evaluate(`document.querySelectorAll('${citation}').length`),1,
+    'only the supported citation in prose becomes interactive, never unknown or code references');
+  assert.ok(!await evaluate("!!document.querySelector('#lessons code .study-citation, #lessons pre .study-citation')"));
+  assert.ok(await visible('#lessons .lesson-actions .preview-link'),'footer source link retained');
 
   await click('#paging [data-offset="1"]');
   await eventually(() => evaluate("document.querySelector('#page-body').textContent.includes('Weights sum')"), 'second page');
   await click('#text-mode');
   await fill('#lesson-question','保留草稿');
+  const previous=await lessonState();
+  await click('#reader-focus');
   await select('#page-body pre','Weights sum to one.');
-  await click('#selection-translate');
-  await eventually(() => evaluate("document.querySelector('#lessons').innerText.includes('权重之和')"), 'translation');
+  await press('#selection-translate');
+  await popup('权重之和为一。');
+  await capture('desktop-study-translation');
+  assert.ok(await evaluate("document.querySelector('#study-popover').getBoundingClientRect().top>=getSelection().getRangeAt(0).getBoundingClientRect().bottom"),'short selections stay visible');
   const translation = await evaluate("studyCalls.filter(c=>c.name==='selection').at(-1)");
   assert.deepEqual([translation.book,translation.source,translation.page,translation.text,translation.action],
     [7,11,2,'Weights sum to one.','translate']);
   assert.equal(await evaluate("document.querySelector('#lesson-question').value"),'保留草稿');
+  assert.deepEqual(await lessonState(),previous,'translation does not alter the chat or output');
   assert.ok(await visible('#source-preview') && !await visible('#selection-menu'));
-  await click('#lessons .preview-link');
-  await eventually(()=>evaluate("CSS.highlights.get('notebook-citation')?.size===1"),'jump to quoted words');
+  await dismiss();
+  assert.ok(!await visible('.lesson-pane'),'translation and Escape keep focused reading active');
+  await evaluate('getSelection().removeAllRanges()');
+  await pointAt('#reader-title');
+  await pointAt('#page-body pre',true);
+  await popup('权重之和为一。');
+  await dismiss();
+  await select('#page-body pre','Weights sum to one.');
+  assert.match(await evaluate("document.querySelector('#selection-translate').textContent"),/查看译文/);
+  await click('#selection-translate');
+  await popup('权重之和为一。');
+  await dismiss();
+  await click('#reader-focus');
+
+  await evaluate(`document.querySelector('${citation}').focus()`);
+  await popup('Attention models');
+  await dismiss();
+  await evaluate(`document.querySelector('${citation}').blur()`);
+  await pointAt(citation);
+  await popup('Attention models');
+  await capture('desktop-study-evidence');
+  assert.equal(await evaluate("document.querySelector('#page-number').value"),'2','hover only previews evidence');
+  await press(citation);
+  await eventually(()=>evaluate("CSS.highlights.get('notebook-citation')?.size===1"),'inline citation navigates to quoted words');
+  assert.equal(await evaluate("document.querySelector('#page-number').value"),'1');
+  assert.ok(!await visible('#study-popover'));
   assert.equal(await evaluate("[...CSS.highlights.get('notebook-citation')][0].toString()"),'Attention models');
   await click('#text-mode');
   assert.equal(await evaluate("[...CSS.highlights.get('notebook-citation')][0].toString()"),'Attention models');
   await click('#passage button');
   assert.ok(!await visible('#passage') && !await evaluate("CSS.highlights.has('notebook-citation')"));
+  await click('#paging [data-offset="1"]');
+  await eventually(()=>evaluate("document.querySelector('#page-number').value==='2'"),'return to translated page');
+  await pointAt(line,true);
+  await popup('权重之和为一。');
+  await dismiss();
+  await pointAt('#reader-title');
+  await click('#text-mode');
+  await pointAt('#page-body pre',true);
+  await popup('权重之和为一。');
+  await dismiss();
+  assert.equal(await evaluate("studyCalls.filter(c=>c.name==='selection' && c.action==='translate').length"),1,
+    'hovering cached passages in either layout never issues a translation request');
+  assert.deepEqual(await lessonState(),previous);
+  await click('#output-tab');
+  await pointAt('#output-preview button.study-citation');
+  await popup('Attention models');
+  await press('#output-preview button.study-citation');
+  await eventually(()=>evaluate("CSS.highlights.get('notebook-citation')?.size===1"),'output citation navigates');
+  assert.ok(await visible('#source-preview'));
+  await click('#passage button');
+  await pointAt('#lessons .lesson-actions .preview-link');
+  await popup('Attention models');
+  await click('#lessons .lesson-actions .preview-link');
+  await eventually(()=>evaluate("CSS.highlights.get('notebook-citation')?.size===1"),'footer citation still navigates');
   await click('#reader-focus');
   assert.ok(!await visible('.book-rail') && !await visible('.lesson-pane') && await visible('#page-body'));
   await resize(500,680,1.25);
@@ -168,5 +270,5 @@ export async function testStudyNotebook({ evaluate, eventually, click, visible, 
   await resize(1340,820);
   await click('#study-back');
   assert.ok(await visible('#message') && !await visible('#study'));
-  console.log('Study discovery, PDF zoom and selection actions passed.');
+  console.log('Study discovery, PDF zoom, evidence, and cached translation hovers passed.');
 }

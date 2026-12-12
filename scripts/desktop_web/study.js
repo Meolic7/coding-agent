@@ -1,14 +1,15 @@
 'use strict';
 
 (() => {
-  let notebook, busy = false, askToken = null, output = '';
+  let notebook, busy = false, askToken = null, output = {text:'',refs:[]};
   const draft = new Map(), quotes = new Map();
   const get = id => document.getElementById(id);
   const unit = kind => ['pdf','pptx'].includes(kind) ? '页' : '段';
+  const popover=studyPopover(get);
   const reader=studyReader({
     get,api,unit,currentBook:()=>notebook.book,isBusy:()=>busy,
     quote:item=>{ setQuote(item); get('lesson-question').focus(); },
-    translate:item=>sendLesson('翻译为中文',item,true),
+    popover,translate:action=>perform('',action),
   });
   const {read,previewTab}=reader;
   const divider=get('preview-divider');
@@ -41,8 +42,9 @@
     if (busy) return;
     busy = true;
     reader.closeMenu();
+    popover.close();
     const controls = [...document.querySelectorAll('#study button,#study select,#papers button,#study-back')]
-      .filter(b => !b.disabled && !b.closest('#reader,#selection-menu') && !b.matches('.source-row,.preview-link'));
+      .filter(b => !b.disabled && !b.closest('#reader,#selection-menu,#study-popover') && !b.matches('.source-row,.preview-link,.study-citation'));
     controls.forEach(b => b.disabled = true);
     get('paper-query').readOnly=true;
     feedback(label);
@@ -55,6 +57,7 @@
     }
   }
   function show(on) {
+    popover.close();
     document.body.classList.toggle('studying',on);
     get('study').hidden = !on;
     document.querySelector('.study-crumb').hidden = !on;
@@ -73,7 +76,44 @@
       get('book-name').value = '';
     });
   };
-  function formatAnswer(text) {
+  function citationButton(ref,full=false) {
+    const page='第 '+ref.page+' '+unit(ref.kind);
+    const detail=ref.title+(ref.section?.length?' · '+ref.section.join(' › '):'');
+    const marker='['+ref.n+']';
+    const node=button(full ? marker+' '+detail+' · '+page : marker,
+      full?'preview-link':'study-citation',()=>{
+        popover.close();
+        read(ref.source,ref.page,ref.excerpt,ref.start);
+      });
+    const info={label:'引用 '+marker+' · '+page,detail,text:ref.excerpt};
+    node.setAttribute('aria-label','查看引用 '+ref.n+'，'+ref.title+'，'+page);
+    node.onpointerenter=()=>popover.hover(node,node.getBoundingClientRect(),info,140);
+    node.onpointerleave=()=>popover.leave(node);
+    node.onfocus=()=>popover.hover(node,node.getBoundingClientRect(),info,0);
+    node.onblur=()=>popover.leave(node);
+    return node;
+  }
+  function linkCitations(fragment,refs) {
+    if (!refs.length) return;
+    const byNumber=new Map(refs.map(ref=>[ref.n,ref]));
+    const walker=document.createTreeWalker(fragment,NodeFilter.SHOW_TEXT);
+    const nodes=[];
+    for (let node=walker.nextNode();node;node=walker.nextNode()) {
+      if (node.data.includes('[') && !node.parentElement?.closest('pre,code')) nodes.push(node);
+    }
+    for (const node of nodes) {
+      const parts=[];
+      let end=0;
+      for (const match of node.data.matchAll(/\[(\d{1,4})\](?!\()/g)) {
+        const ref=byNumber.get(Number(match[1]));
+        if (!ref) continue;
+        parts.push(node.data.slice(end,match.index),citationButton(ref));
+        end=match.index+match[0].length;
+      }
+      if (parts.length) node.replaceWith(...parts,node.data.slice(end));
+    }
+  }
+  function formatAnswer(text,refs) {
     const result = document.createDocumentFragment();
     const lines = text.split(/\r?\n/);
     const cells = line => line.trim().replace(/^\||\|$/g,'').split('|').map(s=>s.trim());
@@ -95,6 +135,7 @@
       } else prose.push(lines[i]);
     }
     result.append(markdown(prose.join('\n')));
+    linkCitations(result,refs);
     return result;
   }
   function render(next) {
@@ -160,20 +201,18 @@
       card.append(el('small','',turn.mode),el('h2','',turn.question));
       const citation=turn.refs.find(r=>r.selected);
       if (citation) card.append(el('blockquote','selected-passage',citation.excerpt));
-      card.append(formatAnswer(turn.answer));
+      card.append(formatAnswer(turn.answer,turn.refs));
       const actions=el('div','lesson-actions');
       if (!turn.refs.length) card.append(el('small','muted','本次回答没有标注可核对的资料片段。'));
-      for (const ref of turn.refs) {
-        const section=ref.section?.length ? ' · '+ref.section.join(' › ') : '';
-        actions.append(button('['+ref.n+'] '+ref.title+' · 第 '+ref.page+' '+unit(ref.kind)+section,'preview-link',()=>read(ref.source,ref.page,ref.excerpt,ref.start)));
-      }
-      actions.append(button('预览输出','preview-link',()=>{setOutput(turn.answer); previewTab(true,true);}));
+      for (const ref of turn.refs) actions.append(citationButton(ref,true));
+      actions.append(button('预览输出','preview-link',()=>{setOutput(turn.answer,turn.refs); previewTab(true,true);}));
       actions.append(button('存为来源','',()=>perform('正在保存…',async()=>render(await api('keep',{book:book.id,lesson:turn.id})))),
         button('导出 Markdown','',()=>perform('导出中…',async()=>{await api('export',{book:book.id,lesson:turn.id});})));
       card.append(actions); lessons.append(card);
     }
     if (previous!==book.id) lessons.scrollTop=lessons.scrollHeight;
-    if (previous!==book.id || !output) setOutput(notebook.lessons.at(-1)?.answer || '');
+    const last=notebook.lessons.at(-1);
+    if (previous!==book.id || !output.text) setOutput(last?.answer || '',last?.refs);
     if (added || (!reader.source && notebook.sources.length)) read((added || notebook.sources[0]).id);
   }
   get('study-chunking').onchange = () => perform('正在重建本笔记本的资料索引…',async()=>{
@@ -255,9 +294,9 @@
       showPapers(result);
     });
   };
-  function setOutput(text) {
-    output=text;
-    get('output-preview').replaceChildren(text ? formatAnswer(text) : el('p','muted','生成的内容会在这里实时排版。'));
+  function setOutput(text,refs=[]) {
+    output={text,refs};
+    get('output-preview').replaceChildren(text ? formatAnswer(text,refs) : el('p','muted','生成的内容会在这里实时排版。'));
   }
   get('teach-source').onchange=()=>{if (get('teach-source').value) read(Number(get('teach-source').value));};
   function setQuote(item) {
@@ -276,8 +315,8 @@
     const question=get('lesson-question').value.trim();
     if (question) sendLesson(question,quotes.get(notebook.book));
   };
-  function sendLesson(question,item,translating=false) {
-    const status=translating?'正在翻译选段…':item?'正在解读选段…':'正在检索资料并生成回复…';
+  function sendLesson(question,item) {
+    const status=item?'正在解读选段…':'正在检索资料并生成回复…';
     return perform(status,async()=>{
       const card=el('article','answer'), body=el('div'); body.id='lesson-preview';
       card.append(el('h2','',question));
@@ -295,7 +334,7 @@
           if (token!==askToken) return;
           const follow=lessons.scrollHeight-lessons.clientHeight-lessons.scrollTop<24;
           body.textContent=text;
-          if (text!==output) setOutput(text);
+          if (text!==output.text) setOutput(text);
           if (follow) lessons.scrollTop=lessons.scrollHeight;
         } catch { /* The actual request reports its own errors. */ }
         if (token===askToken) setTimeout(preview,350);
@@ -305,17 +344,19 @@
         const sources=[...get('compare-list').querySelectorAll(':checked')].map(n=>Number(n.value));
         const result=item ? api('selection',{
           book:item.book, source:item.source, page:item.page, text:item.text, offset:item.offset,
-          action:translating?'translate':'ask', question:translating?'':question,
+          action:'ask', question,
         }) : api('ask',{book:notebook.book,question,source,sources});
         setTimeout(()=>{if (token===askToken) preview();},400);
         const next=await result;
-        if (!translating && get('lesson-question').value.trim()===question) {
+        if (get('lesson-question').value.trim()===question) {
           get('lesson-question').value=''; draft.delete(notebook.book); setQuote(null);
         }
         const follow=lessons.scrollHeight-lessons.clientHeight-lessons.scrollTop<24;
-        render(next); setOutput(next.lessons.at(-1).answer);
+        render(next);
+        const last=next.lessons.at(-1);
+        setOutput(last.answer,last.refs);
         if (follow) lessons.scrollTop=lessons.scrollHeight;
-      } catch (error) { setOutput(priorOutput); throw error;
+      } catch (error) { setOutput(priorOutput.text,priorOutput.refs); throw error;
       } finally { askToken=null; card.remove(); }
     });
   }

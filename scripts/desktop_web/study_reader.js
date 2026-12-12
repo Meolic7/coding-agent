@@ -36,55 +36,81 @@ function pdfSheet(data) {
 // Use the same whitespace rules as Python. PDFium may insert U+0002 at a soft line break.
 const studyCompact=text=>text.replace(/[\p{White_Space}\x1c-\x1f\x02]/gu,'');
 
-function citationRange(pane,page) {
-  const needle=studyCompact(page.excerpt);
-  if (!needle || !CSS.highlights || !window.Highlight) return null;
+// Index a displayed page once, even when it contains many saved translations.
+// Source offsets count Unicode code points, while DOM ranges use UTF-16 units.
+// Both the PDF layer and the plain text view must match after removing layout whitespace.
+function passageRanges(pane,page) {
+  const ranges=new Map();
+  const passages=[...(page.translations || [])];
+  if (page.excerpt) passages.push(page);
+  if (!passages.length) return ranges;
+
   const content=studyCompact(pane.textContent);
-  let start;
-  if (Number.isInteger(page.start)) {
-    // Stored positions count code points, DOM Range offsets count UTF-16 code units.
-    const prefix=Array.from(page.text).slice(0,page.start).join('');
-    start=studyCompact(prefix).length;
-    if (!content.startsWith(needle,start)) return null;
-  } else {
-    start=content.indexOf(needle);
-    if (start<0 || content.indexOf(needle,start+1)!==-1) return null;
-  }
-  const range=document.createRange(), walker=document.createTreeWalker(pane,NodeFilter.SHOW_TEXT);
-  let index=0;
-  for (let node=walker.nextNode();node;node=walker.nextNode()) {
-    const text=node.data, length=studyCompact(text).length;
-    if (index+length<=start) { index+=length; continue; }
-    for (let i=0;i<text.length;i++) {
-      if (!studyCompact(text[i])) continue;
-      if (index===start) range.setStart(node,i);
-      if (++index===start+needle.length) {
-        range.setEnd(node,i+1);
-        return range;
-      }
+  const positions=new Map();
+  let point=0, units=0, chars=0;
+  for (const item of passages) if (Number.isInteger(item.start)) positions.set(item.start,null);
+  if (positions.size) {
+    const last=Math.max(...positions.keys());
+    for (const ch of page.text) {
+      if (point>last) break;
+      if (positions.has(point)) positions.set(point,{units,chars});
+      if (studyCompact(ch)) { units+=ch.length; chars++; }
+      point++;
     }
   }
-  return null;
+  const edges=[];
+  for (const item of passages) {
+    const needle=studyCompact(item.excerpt);
+    if (!needle) continue;
+    const position=positions.get(item.start);
+    let start=position?.units;
+    if (!Number.isInteger(item.start)) {
+      start=content.indexOf(needle);
+      if (start<0 || content.indexOf(needle,start+1)!==-1) continue;
+    }
+    if (start==null || !content.startsWith(needle,start)) continue;
+    const range=document.createRange();
+    edges.push({index:start,range,end:false},{index:start+needle.length-1,range,end:true});
+    ranges.set(item,{range,offset:position?.chars});
+  }
+  edges.sort((a,b)=>a.index-b.index);
+  const walker=document.createTreeWalker(pane,NodeFilter.SHOW_TEXT);
+  let index=0, edge=0;
+  for (let node=walker.nextNode();node && edge<edges.length;node=walker.nextNode()) {
+    const text=node.data, length=studyCompact(text).length;
+    if (index+length<=edges[edge].index) { index+=length; continue; }
+    for (let i=0;i<text.length && edge<edges.length;i++) {
+      if (!studyCompact(text[i])) continue;
+      while (edge<edges.length && edges[edge].index===index) {
+        const {range,end}=edges[edge++];
+        if (end) range.setEnd(node,i+1);
+        else range.setStart(node,i);
+      }
+      index++;
+    }
+  }
+  return ranges;
 }
-
-function studyReader({get,api,unit,currentBook,isBusy,quote,translate}) {
+function studyReader({get,api,unit,currentBook,isBusy,quote,popover,translate}) {
   const pane=get('page-body'), menu=get('selection-menu'), rail=get('reader');
   const notes=new Map(), zoomBySource=new Map(), textViews=new Set(), lastPages=new Map();
   const steps=[50,75,100,125,150,200,250,300];
   let reading=null, version=0, rasterTimer, rasterBusy=false, selected=null, menuAnchor;
+  let marks=[];
   const compact=()=>matchMedia('(max-width:900px)').matches;
   const pageKey=p=>[p.book,p.source,p.page].join('/');
   const zoom=source=>zoomBySource.get(source) || 100;
   const textMode=()=>reading?.image && textViews.has(reading.source) && !!reading.text.trim();
   const pageWidth=source=>Math.min(4096,Math.ceil(pane.clientWidth*zoom(source)/100*devicePixelRatio));
   function focusMode(on) {
+    popover.close();
     get('study').classList.toggle('reader-wide',on);
     get('reader-focus').setAttribute('aria-pressed',String(on));
     get('reader-focus').querySelector('span').textContent=on?'退出专注':'专注阅读';
   }
   get('reader-focus').onclick=()=>focusMode(!get('study').classList.contains('reader-wide'));
   function previewTab(result,reveal=false) {
-    closeMenu();
+    closeMenu(); popover.close();
     get('source-preview').hidden=result; get('output-preview').hidden=!result;
     get('source-tab').setAttribute('aria-pressed',String(!result));
     get('output-tab').setAttribute('aria-pressed',String(result));
@@ -135,6 +161,7 @@ function studyReader({get,api,unit,currentBook,isBusy,quote,translate}) {
     const old=zoom(reading.source);
     const value=step ? steps[steps.indexOf(old)+step] : 100;
     if (!value) return;
+    popover.close();
     const sheet=pane.querySelector('.pdf-sheet');
     const centerY=(pane.scrollTop+pane.clientHeight/2)/Math.max(1,sheet.offsetHeight);
     const centerX=old<=100 ? .5 : (pane.scrollLeft+pane.clientWidth/2)/Math.max(1,sheet.offsetWidth);
@@ -179,13 +206,68 @@ function studyReader({get,api,unit,currentBook,isBusy,quote,translate}) {
     } catch(error) { if (reading===current) get('note-status').textContent=error.message; }
     finally { save.disabled=false; }
   };
-  function showCitation(page) {
+  function setMarks(page,ranges) {
+    marks=[];
+    CSS.highlights?.delete('study-translated');
+    for (const item of page.translations || []) {
+      const location=ranges.get(item);
+      if (location) marks.push({item,...location});
+    }
+    // Nested selections are valid. Offer the most specific translation under the pointer.
+    marks.sort((a,b)=>(a.item.end-a.item.start)-(b.item.end-b.item.start));
+    if (marks.length && CSS.highlights && window.Highlight) {
+      const highlight=new Highlight(...marks.map(m=>m.range));
+      highlight.priority=-1;
+      CSS.highlights.set('study-translated',highlight);
+    }
+    if (marks.length) get('selection-tip').textContent='悬停查看译文 · 选中文字后右键操作';
+  }
+  function translationInfo(item,cached) {
+    return {
+      label:cached?'中文译文 · 本地缓存':'中文译文 · 已保存',
+      detail:reading.title+' · 第 '+item.page+' '+unit(reading.kind),
+      text:item.answer,
+    };
+  }
+  async function translatePassage(item) {
+    const {book,source,page,text,offset}=item;
+    popover.show(item,item.anchor,{label:'选段翻译',text:'正在翻译…'},true);
+    try {
+      const {translation,cached}=await api('selection',{book,source,page,text,offset,action:'translate'});
+      // A late result may populate the cache, but must not change a different page or reopen a dismissed popup.
+      if (!reading || pageKey(reading)!==pageKey(item)) return;
+      reading.translations=(reading.translations || []).filter(t=>
+        t.start!==translation.start || t.end!==translation.end);
+      reading.translations.push(translation);
+      setMarks(reading,passageRanges(pane,reading));
+      popover.update(item,translationInfo(translation,cached));
+    } catch (error) {
+      popover.update(item,{label:'翻译失败',text:error.message+' 请重新选择原文后重试。',error:true});
+    }
+  }
+  pane.addEventListener('pointermove',event=>{
+    if (!marks.length || event.buttons || !menu.hidden || event.pointerType==='touch') return;
+    const {clientX:x,clientY:y}=event;
+    // Use the current line rectangles, not the range's bounding box, which includes
+    // unselected words on the first and last lines. Rectangles follow zoom and scroll.
+    for (const {range,item} of marks) {
+      if (!range.intersectsNode(event.target)) continue;
+      for (const rect of range.getClientRects()) {
+        if (x>=rect.left && x<=rect.right && y>=rect.top && y<=rect.bottom) {
+          popover.hover(item,{left:x,top:rect.top,bottom:rect.bottom},translationInfo(item,true));
+          return;
+        }
+      }
+    }
+    popover.leave();
+  });
+  pane.addEventListener('pointerleave',()=>popover.leave());
+  function showCitation(page,range) {
     const passage=get('passage');
     CSS.highlights?.delete('notebook-citation');
     message(passage,page.excerpt);
     if (!page.excerpt) return;
-    const range=citationRange(pane,page);
-    if (range) {
+    if (range && CSS.highlights && window.Highlight) {
       CSS.highlights.set('notebook-citation',new Highlight(range));
       passage.textContent='已定位到引用原文';
     }
@@ -203,7 +285,7 @@ function studyReader({get,api,unit,currentBook,isBusy,quote,translate}) {
   }
   function drawPage() {
     const page=reading, pdf=!!page.image, plain=!!textMode();
-    closeMenu();
+    closeMenu(); popover.close();
     const extractable=!!page.text.trim(), selectable=extractable && (!pdf || plain || page.textLayer?.length);
     get('pdf-zoom').hidden=!pdf;
     if (pdf) {
@@ -217,7 +299,9 @@ function studyReader({get,api,unit,currentBook,isBusy,quote,translate}) {
       : extractable ? '切换到文字视图后可选段' : '本页没有可提取的文字';
     pane.replaceChildren(pdf && !plain ? pdfSheet(page) : el('pre','',page.text || '本页没有可提取的文字。'));
     pane.scrollTo(0,0);
-    showCitation(page);
+    const ranges=passageRanges(pane,page);
+    setMarks(page,ranges);
+    showCitation(page,ranges.get(page)?.range);
     queueRaster();
   }
   get('text-mode').onclick=()=>{
@@ -229,7 +313,8 @@ function studyReader({get,api,unit,currentBook,isBusy,quote,translate}) {
     if (!reading.excerpt) pane.scrollTop=ratio*(pane.scrollHeight-pane.clientHeight);
   };
   function reset() {
-    version++; reading=null;
+    version++; reading=null; marks=[];
+    CSS.highlights?.delete('study-translated');
     CSS.highlights?.delete('notebook-citation');
     focusMode(false);
     previewTab(false);
@@ -307,6 +392,7 @@ function studyReader({get,api,unit,currentBook,isBusy,quote,translate}) {
       return;
     }
     e.preventDefault();
+    popover.close();
     const text=selection.toString().replaceAll('\x02','').trim();
     if (!text) return;
     const {book,source,page,title,kind}=reading;
@@ -314,16 +400,23 @@ function studyReader({get,api,unit,currentBook,isBusy,quote,translate}) {
     prefix.selectNodeContents(pane);
     prefix.setEnd(range.startContainer,range.startOffset);
     const offset=Array.from(studyCompact(prefix.toString())).length;
-    selected={book,source,page,title,kind,text,offset};
+    const cached=marks.find(m=>m.offset===offset && studyCompact(m.item.excerpt)===studyCompact(text));
+    selected={book,source,page,title,kind,text,offset,cached};
     const count=Array.from(text).length;
     const warning=count>4000 ? '请将选段缩短至 4000 字以内' : isBusy() ? '请等待本次操作完成' : '';
     get('selection-info').textContent=warning || '第 '+page+' '+unit(kind)+' · 已选 '+count+' 字';
-    get('selection-ask').disabled=get('selection-translate').disabled=!!warning;
+    get('selection-ask').disabled=!!warning;
+    get('selection-translate').disabled=!cached && !!warning;
+    get('selection-translate').lastChild.textContent=cached?'查看译文':'翻译为中文';
     menuAnchor=[pane.scrollLeft,pane.scrollTop,rail.scrollTop,window.scrollY];
     menu.hidden=false;
     const rect=selection.getRangeAt(0).getBoundingClientRect();
     const pointer=e.type==='contextmenu' && (e.clientX || e.clientY);
     const x=pointer?e.clientX:rect.left;
+    // Keep the selected sentence visible. For a tall selection, stay near the clicked line.
+    const line=pointer && rect.height>innerHeight*.32
+      ? [...range.getClientRects()].find(r=>r.top<=e.clientY && e.clientY<=r.bottom) : rect;
+    selected.anchor={left:x,top:line?.top ?? e.clientY,bottom:line?.bottom ?? e.clientY};
     const below=rect.bottom+6, above=rect.top-menu.offsetHeight-6;
     const y=below+menu.offsetHeight<innerHeight-8 ? below :
       above>=8 ? above : (pointer ? e.clientY+6 : below);
@@ -366,10 +459,14 @@ function studyReader({get,api,unit,currentBook,isBusy,quote,translate}) {
   function useSelection(action) {
     const item=selected;
     closeMenu();
-    if (!item || isBusy()) return;
-    focusMode(false);
-    if (action==='ask') quote(item);
-    else translate(item);
+    if (!item) return;
+    if (action==='translate') {
+      if (item.cached) popover.show(item,item.anchor,translationInfo(item.cached.item,true),true);
+      else if (!isBusy()) translate(()=>translatePassage(item));
+    } else if (!isBusy()) {
+      focusMode(false);
+      quote(item);
+    }
   }
   get('selection-ask').onclick=()=>useSelection('ask');
   get('selection-translate').onclick=()=>useSelection('translate');
