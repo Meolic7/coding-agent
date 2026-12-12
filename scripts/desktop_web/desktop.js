@@ -206,6 +206,8 @@ function controls() {
   $('#project').title = state?.sessionId ? '新建对话后可选择其他项目' : '选择本地项目目录';
   $('#new').disabled = busy;
   $('#turn').disabled = busy;
+  $('#environment-open').disabled = $('#environment-notice').disabled = busy || !state?.project;
+  $('#environment-open').title = state?.project ? '项目环境' : '请先选择项目目录';
   $('#settings-open').disabled = busy;
   $('#mode-open').disabled = busy;
   $('#model-open').disabled = busy;
@@ -295,12 +297,26 @@ function chat() {
     content.append(welcome);
   }
   if (state.dependency) {
-    const {name, check, request} = state.dependency;
+    const {name, check, request, kind, manager, files, packages, warning} = state.dependency;
     const id = state.runId;
     const card = el('article','patch-card');
-    card.append(el('strong','','验证需要安装依赖'),el('p','',check),el('p','muted','安装 '+name+' 后将保留当前工作区并继续。之后的任务可复用此镜像。'));
+    const localImage = kind === 'environment' && manager === 'image';
+    if (kind === 'environment') {
+      const title = localImage ? '确认使用本机镜像' : '确认构建项目环境';
+      card.append(el('strong','',name ? title+' · '+name : title));
+      if (check) card.append(el('p','',check));
+      if (files?.length) card.append(el('p','muted','环境文件 · '+files.join('、')));
+      if (packages?.length) card.append(el('p','env-packages','依赖 · '+packages.join('、')));
+      if (warning) card.append(el('p','',warning));
+      const action = localImage
+        ? '直接使用指定的本机镜像，不联网，不构建。请确认你信任该镜像。'
+        : '构建器将联网安装依赖。';
+      card.append(el('p','muted',action+'切换容器会重启 Shell 和后台进程，保留源码和未应用的补丁。跳过后使用基础环境继续。'));
+    } else {
+      card.append(el('strong','','验证需要安装依赖'),el('p','',check),el('p','muted','安装 '+name+' 后将保留当前工作区并继续。之后的任务可复用此镜像。'));
+    }
     const actions = el('div','patch-actions');
-    for (const [label,choice] of [['跳过','skip'],['安装并继续','install']]) {
+    for (const [label,choice] of [['跳过','skip'],[localImage ? '使用并继续' : '安装并继续','install']]) {
       actions.append(button(label,choice === 'install' ? 'send' : '',() => mutate('dependency',{id,request,choice})));
     }
     card.append(actions); content.append(card);
@@ -711,6 +727,7 @@ function render() {
   $('#study-model').textContent = state.settings.model;
   $('#mode-name').textContent = state.settings.mode;
   message($('#notice'),state.notice);
+  message($('#environment-notice'),state.environmentNotice ? state.environmentNotice+' · 查看项目环境' : '');
   message($('#progress-hint'),state.progressHint);
   document.querySelectorAll('button[data-tab]').forEach(b => b.setAttribute('aria-pressed',b.dataset.tab === tab));
   if (changed('turns',state.turns)) {
@@ -726,6 +743,153 @@ function confirmAction(title,body,confirm,callback) {
   $('#confirmation-title').textContent = title; $('#confirmation-body').textContent = body; $('#confirm').textContent = confirm;
   $('#approval').returnValue = 'cancel'; $('#approval').showModal();
 }
+
+// Build and sync are separate approvals, bound to the inspected project and dependency files.
+(() => {
+  const dialog = $('#environment'), mode = $('#env-mode'), image = $('#env-image'), file = $('#env-dockerfile');
+  const help = {
+    auto:'根据项目清单和锁文件准备依赖。首次构建需确认联网，任务沙箱保持离线。',
+    base:'只使用基础镜像中的工具和依赖。',
+    image:'请输入兼容 Coding Agent 的本机镜像完整 ID。仅使用你信任的镜像。',
+    dockerfile:'填写项目内的相对路径。请用 FROM {{BASE_IMAGE}}，只允许受限的 apt-get、pip 安装和环境变量。',
+    devcontainer:'读取 .devcontainer/devcontainer.json 或 .devcontainer.json。仅支持本机固定镜像或受限 Dockerfile，不能使用挂载或生命周期命令。',
+  };
+  const progress = {
+    inspect:'正在扫描项目依赖…', save:'正在校验配置…', build:'正在构建环境，首次下载可能需要几分钟…',
+    clean:'正在清理当前项目的环境缓存…', host_sync:'正在为 Windows 创建本地隔离环境…',
+  };
+  let context, plan, pending = false;
+
+  function options() {
+    return {mode:mode.value,custom_image:mode.value==='image' ? image.value.trim() : '',
+      dockerfile:mode.value==='dockerfile' ? file.value.trim() : 'Dockerfile'};
+  }
+  function updateOptions() {
+    const values = options();
+    const dirty = !plan || values.mode !== plan.mode ||
+      (values.mode === 'image' && values.custom_image !== plan.custom_image) ||
+      (values.mode === 'dockerfile' && values.dockerfile !== plan.dockerfile);
+    image.closest('label').hidden = values.mode !== 'image';
+    file.closest('label').hidden = values.mode !== 'dockerfile';
+    $('#env-help').textContent = help[values.mode];
+    $('#env-scan').textContent = plan && dirty ? '撤销修改' : '重新扫描';
+    $('#env-save').disabled = !dirty;
+    $('#env-save').hidden = !dirty;
+    $('#env-details').hidden = dirty || !plan?.key;
+    $('#env-host').hidden = dirty;
+  }
+  function present(info) {
+    plan = info;
+    mode.value = info.mode;
+    image.value = info.custom_image || '';
+    file.value = info.dockerfile || 'Dockerfile';
+    updateOptions();
+    const buildable = !['image','base'].includes(info.kind) && info.mode !== 'image';
+    const unavailable = !!(info.docker_notice || info.error);
+    const status = unavailable ? '缓存未检查' : info.cached
+      ? (buildable ? '已缓存' : '已就绪') : (buildable ? '待构建' : '不可用');
+    $('#env-cache').textContent = info.size > 0 ? status+' · '+format.format(Math.ceil(info.size/1048576))+' MiB' : status;
+    const summary = $('#env-summary');
+    summary.replaceChildren();
+    const row = (label,value) => {
+      if (value) summary.append(el('dt','muted',label),el('dd','',value));
+    };
+    row('来源',info.source);
+    row('运行环境',[info.kind,info.runtime].filter(Boolean).join(' · '));
+    row('构建文件',info.files?.join('、'));
+    if (buildable && info.kind !== 'dockerfile') row('依赖版本',info.locked ? '已锁定' : '未完全锁定');
+    row('环境指纹',info.key?.slice(0,16));
+    const packages = $('#env-packages');
+    packages.hidden = !info.packages?.length;
+    packages.querySelector('div').textContent = info.packages?.join('、') || '';
+    message($('#env-warning'),info.warning);
+    message($('#env-docker-notice'),info.docker_notice);
+    $('#env-build').hidden = !buildable || unavailable;
+    $('#env-build').textContent = info.cached ? '重新构建' : '构建环境';
+    $('#env-clean').hidden = !buildable || !info.cached || unavailable;
+    presentHost(info);
+    message($('#env-error'),info.error);
+  }
+  function presentHost(info) {
+    const ready = info.host_path && !info.host_key;
+    const npm = info.kind === 'npm';
+    $('#env-host-help').textContent = info.host_command
+      ? '仅使用已写回原项目的依赖文件，在项目外安装。保留现有 .venv 和 node_modules。'
+      : '支持已写回的 uv、仅含 wheel 的 requirements.txt 和 npm 锁定依赖。请先安装对应工具。';
+    message($('#env-host-command'),ready ? '' : info.host_command);
+    $('#env-path').closest('label').hidden = !info.host_path;
+    $('#env-path-label').textContent = info.host_key ? '将安装到' : '本地环境路径';
+    $('#env-path').value = info.host_path || '';
+    $('#env-entry').closest('label').hidden = !ready;
+    $('#env-entry-label').textContent = npm ? '模块目录' : 'Python 解释器';
+    $('#env-entry').value = ready ? info.host_path + (npm ? '\\node_modules' : '\\.venv\\Scripts\\python.exe') : '';
+    const usage = npm
+      ? '模块安装在项目外，不会被原项目自动加载。安装脚本和命令行入口已禁用。'
+      : '在编辑器中选择这个 Python 解释器，或在终端用它运行项目脚本。';
+    message($('#env-usage'),ready ? usage : '');
+    $('#env-sync').hidden = !(info.host_command && info.host_key);
+  }
+  async function perform(operation) {
+    if (pending || !dialog.open) return;
+    if (context.project !== state.project || context.session !== state.sessionId) {
+      message($('#env-error'),'当前项目或会话已切换，请重新打开项目环境。');
+      return;
+    }
+    const payload = {...context,operation,...options(),
+      key:(operation === 'host_sync' ? plan?.host_key : plan?.key) || ''};
+    if (operation === 'build') payload.rebuild = !!plan.cached;
+    pending = true;
+    $('#env-controls').disabled = $('#env-close').disabled = true;
+    message($('#env-error'),'');
+    message($('#env-status'),progress[operation]);
+    try {
+      const {environment} = await request('environment',payload);
+      present(environment);
+      message($('#env-status'),environment.message || (environment.error || operation==='inspect' ? '' : '操作完成。'));
+    } catch (error) {
+      message($('#env-status'),'');
+      message($('#env-error'),error.message || String(error));
+    } finally {
+      pending = false;
+      $('#env-controls').disabled = $('#env-close').disabled = false;
+    }
+  }
+  function open() {
+    context = {project:state.project,session:state.sessionId};
+    plan = null;
+    $('#env-project').textContent = context.project;
+    mode.value = 'auto'; file.value = 'Dockerfile'; image.value = '';
+    $('#env-packages').open = false;
+    updateOptions();
+    dialog.showModal();
+    dialog.scrollTop = 0;
+    perform('inspect');
+  }
+  $('#environment-open').addEventListener('click',open);
+  $('#environment-notice').addEventListener('click',open);
+  dialog.addEventListener('cancel',event=>{ if (pending) event.preventDefault(); });
+  $('#env-close').addEventListener('click',()=>dialog.close());
+  mode.addEventListener('change',updateOptions);
+  image.addEventListener('input',updateOptions);
+  file.addEventListener('input',updateOptions);
+  $('#env-path').addEventListener('click',event=>event.target.select());
+  $('#env-entry').addEventListener('click',event=>event.target.select());
+  $('#env-save').addEventListener('click',()=>perform('save'));
+  $('#env-scan').addEventListener('click',()=>perform('inspect'));
+  $('#env-build').addEventListener('click',()=>{
+    const title = plan.cached ? '重新构建项目环境？' : '构建项目环境？';
+    const action = plan.kind === 'dockerfile'
+      ? ['构建器将联网执行以下安装指令，请确认已审阅。',plan.recipe].filter(Boolean).join('\n')
+      : '构建器将根据以上文件联网安装依赖。';
+    confirmAction(title,[context.project,plan.files?.join('、'),action,'任务沙箱保持离线。'].filter(Boolean).join('\n'),
+      '确认构建',()=>perform('build'));
+  });
+  $('#env-clean').addEventListener('click',()=>confirmAction('清理当前环境缓存？',
+    context.project+'\n仅移除当前项目环境的缓存标记。下次需要时将重新构建。','清理缓存',()=>perform('clean')));
+  $('#env-sync').addEventListener('click',()=>confirmAction('在 Windows 上安装依赖？',
+    [context.project,plan.host_command,plan.host_path,'将使用原项目已保存的依赖清单联网安装到独立的本地环境。此操作与沙箱构建、补丁写回分开确认。'].filter(Boolean).join('\n'),
+    '确认本地安装',()=>perform('host_sync')));
+})();
 
 const fields = {
   model:'模型', effort:'思考强度', strategy:'上下文策略', mode:'写回审批',

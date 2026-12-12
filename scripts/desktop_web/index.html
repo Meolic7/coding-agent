@@ -19,6 +19,7 @@
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></symbol>
   <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6C9 4 6 4 2.5 4.5v15c3.5-.8 6.5-.5 9.5 1 3-1.5 6-1.8 9.5-1v-15C18 4 15 4 12 6Zm0 0v14"/></symbol>
   <symbol id="i-memory" viewBox="0 0 24 24"><path d="M6 5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16l-6-4-6 4V5Z"/><path d="M9.5 9h5"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1m-1 11h1"/></symbol>
   <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3 6h5m5 0h8M3 12h10m5 0h3M3 18h2m5 0h11"/><circle cx="10.5" cy="6" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/><circle cx="7.5" cy="18" r="2.5"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
@@ -63,6 +64,7 @@
     <template id="delete-icon"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></template>
     <div id="sessions"></div>
     <nav class="side-bottom" aria-label="工作区设置">
+      <button class="side-action" id="environment-open" title="项目环境" aria-label="项目环境" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg><span>项目环境</span></button>
       <button class="side-action" id="rules-open" title="已记住的规则" aria-label="已记住的规则"><svg class="icon" aria-hidden="true"><use href="#i-memory"/></svg><span>已记住的规则</span></button>
       <button class="side-action" id="settings-open" title="模型设置" aria-label="模型设置"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span>模型设置</span></button>
     </nav>
@@ -90,6 +92,7 @@
         </span>
       </div>
       <p id="progress-hint" role="status" hidden></p><p id="notice" role="status" hidden></p><p id="problem" role="alert" hidden></p>
+      <button type="button" id="environment-notice" class="review" hidden></button>
     </form>
   </section>
   <aside class="inspector" id="inspector" aria-label="执行轨迹">
@@ -160,6 +163,53 @@
 <dialog id="approval" aria-labelledby="confirmation-title">
   <h2 id="confirmation-title"></h2><p id="confirmation-body"></p>
   <form method="dialog"><button autofocus value="cancel">取消</button><button id="confirm" class="send" value="confirm">确认</button></form>
+</dialog>
+<dialog id="environment" aria-labelledby="environment-title">
+  <header class="row">
+    <h2 id="environment-title">项目环境</h2>
+    <button class="icon-button" id="env-close" aria-label="关闭项目环境" title="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+  </header>
+  <p class="muted" id="env-project"></p>
+  <fieldset id="env-controls">
+    <label>沙箱环境
+      <select id="env-mode" aria-describedby="env-help">
+        <option value="auto">自动识别项目依赖</option>
+        <option value="base">仅使用基础镜像</option>
+        <option value="image">本机 Docker 镜像</option>
+        <option value="dockerfile">自定义 Dockerfile</option>
+        <option value="devcontainer">Dev Container</option>
+      </select>
+    </label>
+    <label hidden>镜像 ID<input id="env-image" placeholder="sha256:…" autocomplete="off" spellcheck="false" maxlength="71"></label>
+    <label hidden>项目内路径<input id="env-dockerfile" placeholder="Dockerfile" autocomplete="off" spellcheck="false"></label>
+    <p id="env-help" class="muted"></p>
+    <div class="dialog-actions">
+      <button id="env-scan">重新扫描</button>
+      <button id="env-save" class="send">保存配置</button>
+    </div>
+    <section id="env-details" hidden>
+      <div class="row"><h3>Linux 任务沙箱</h3><span id="env-cache"></span></div>
+      <dl id="env-summary"></dl>
+      <details id="env-packages"><summary>查看依赖</summary><div></div></details>
+      <p class="muted" id="env-warning" hidden></p>
+      <p class="muted" id="env-docker-notice" role="status" hidden></p>
+      <div class="dialog-actions">
+        <button id="env-clean" hidden>清理当前缓存</button>
+        <button id="env-build" class="send" hidden>构建环境</button>
+      </div>
+    </section>
+    <section id="env-host" hidden>
+      <h3>Windows 本地环境</h3>
+      <p id="env-host-help" class="muted"></p>
+      <code id="env-host-command" hidden></code>
+      <label hidden><span id="env-path-label">本地环境路径</span><input id="env-path" readonly></label>
+      <label hidden><span id="env-entry-label"></span><input id="env-entry" aria-describedby="env-usage" readonly></label>
+      <p class="muted" id="env-usage" hidden></p>
+      <div class="dialog-actions"><button id="env-sync" hidden>同步本地环境…</button></div>
+    </section>
+  </fieldset>
+  <p id="env-status" role="status" hidden></p>
+  <p id="env-error" role="alert" hidden></p>
 </dialog>
 <dialog id="rules" aria-labelledby="rules-title">
   <h2 id="rules-title">记住这条</h2>

@@ -104,6 +104,7 @@ def launch_task(project, task, budget, announce, *, model_options=None):
     env = {
         **os.environ,
         "HARNESS_DESKTOP_VERIFICATION": "1",
+        "HARNESS_DESKTOP_ENVIRONMENT": "1",
         "HARNESS_DESKTOP_STREAM": "1",
         "HARNESS_DESKTOP_RULES": "1",
         "PSModulePath": str(powershell.parent / "Modules"),
@@ -147,6 +148,7 @@ def _launch_request(powershell, request, env, announce):
             env=env,
         ) as proc,
     ):
+        assert proc.stdin is not None and proc.stdout is not None
         proc.stdin.write(json.dumps(request).encode("ascii"))
         proc.stdin.close()
         result = {}
@@ -311,7 +313,12 @@ def apply_to_project(patch):
             raise ValueError(result["status"])
     except (ValueError, OSError) as exc:
         raise ValueError(f"{exc}\n操作编号　{oid}") from None
-    return f"已写入原项目，共 {result['files_written']} 个文件。"
+    from coding_harness.runtime.environment_plan import MANIFESTS
+
+    notice = f"已写入原项目，共 {result['files_written']} 个文件。"
+    if any(entry.path in MANIFESTS for entry in patch.changes.changes):
+        notice += " 依赖文件已写回，未自动安装到本机。"
+    return notice
 
 
 def run_desktop_task(project, task, budget, announce, mode, model_options=None):
@@ -412,6 +419,7 @@ class DesktopController:
         self._control_id = self._active_run = None
         self._stopping = False
         self._job = self._reader = None
+        self._environment_busy = False
         self._kind = self._pending = ""
         self._live = None
         self.choose_directory = None
@@ -488,7 +496,7 @@ class DesktopController:
     @property
     def busy(self):
         with self._lock:
-            return self._job is not None and not self._job.done()
+            return self._environment_busy or (self._job is not None and not self._job.done())
 
     def _limits(self, data, window=None):
         inputs, outputs, total = validate_limits(
@@ -961,7 +969,7 @@ class DesktopController:
             if self._stopping and (not self._active_run or not run or run.status != "CANCELLED"):
                 status = "正在停止"
             result = ""
-            if run:
+            if run and trace:
                 result = run.final_output or status
                 if run.error:
                     reason = ERRORS.get(run.error.code, run.error.message)
@@ -1046,7 +1054,10 @@ class DesktopController:
                     status=patch.status,
                     warning=patch.warning(),
                 ),
-                busy=self._job is not None,
+                busy=self._job is not None or self._environment_busy,
+                environmentNotice="依赖文件已写回，检查项目环境"
+                if "依赖文件已写回" in self.notice
+                else "",
                 control=dict(
                     id=self._control_id,
                     stopping=self._stopping,
@@ -1088,6 +1099,8 @@ class DesktopController:
         try:
             if not isinstance(data, dict):
                 raise ValueError("参数格式不正确。")
+            if name == "environment":
+                return self._environment(data)
             if name in {"run_report", "run_trace_json"}:
                 with self._lock:
                     self._require_run(data)
@@ -1172,7 +1185,7 @@ class DesktopController:
                             )
                     self.revision += 1
                     return dict(ok=True)
-                if self._job:
+                if self._job or self._environment_busy:
                     raise ValueError("请等待当前操作完成。")
                 if name == "save_connection":
                     return self._save_connection(data)
@@ -1181,6 +1194,41 @@ class DesktopController:
                 return dict(ok=True)
         except Exception as exc:
             return dict(ok=False, error=str(exc))
+
+    def _environment(self, data):
+        from desktop_environment import environment_action
+
+        with self._lock:
+            self._poll()
+            if self._job or self._environment_busy:
+                raise ValueError("请等待当前操作完成。")
+            if (
+                not self.project
+                or data.get("session") != self.sid
+                or data.get("project") != self.project
+            ):
+                raise ValueError("当前项目或会话已切换，请重新打开项目环境。")
+            project = Path(self.project)
+            parent = None
+            if self.sid:
+                with closing(SQLiteStore.read_only(STATE / "state.sqlite3")) as store:
+                    if store.read_session(self.sid).project_id != project_identity(project):
+                        raise ValueError("会话与原项目不匹配。")
+                head = STATE / "runs" / self.sessions[self.sid][0][0]
+                if (head / "changes/changes.json").exists():
+                    parent = head
+            self._environment_busy = True
+            self.revision += 1
+        try:
+            environment = environment_action(STATE, project, parent, data)
+            if data.get("operation") == "host_sync":
+                with self._lock:
+                    self.notice = environment["message"]
+            return dict(ok=True, environment=environment)
+        finally:
+            with self._lock:
+                self._environment_busy = False
+                self.revision += 1
 
     def _rules_action(self, name, data):
         if data.get("session") != self.sid or data.get("project") != self.project:
@@ -1250,6 +1298,7 @@ class DesktopController:
         self.notice = "已请求停止，正在等待执行器确认。"
 
     def _load_patch(self, rid):
+        patch: DesktopPatch | None
         with self._lock:
             self._require_run({"id": rid})
             if not self.trace or not self.trace.exported:
@@ -1257,6 +1306,8 @@ class DesktopController:
             patch = self.patch
         if patch is None:
             patch = verified_patch(rid)
+        assert patch is not None
+        result = dict(ok=True, diff=patch.diff, hash=patch.changes.changeset_hash)
         with self._lock:
             self._require_run({"id": rid})
             if self.patch is not patch:
@@ -1264,7 +1315,7 @@ class DesktopController:
                 if not self.project:
                     self.project = str(patch.project)
                 self.revision += 1
-            return dict(ok=True, diff=patch.diff, hash=patch.changes.changeset_hash)
+            return result
 
     def _change(self, name, data):
         if name == "new":
@@ -1293,6 +1344,8 @@ class DesktopController:
         elif name == "choose_project":
             if self.sid:
                 raise ValueError("请在新对话中选择项目。")
+            if not self.choose_directory:
+                raise ValueError("当前窗口无法选择项目目录。")
             folder = self.choose_directory(self.project or str(ROOT.parent))
             if folder:
                 self.project = str(Path(folder).resolve(strict=True))

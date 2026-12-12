@@ -215,6 +215,30 @@ button:disabled { background:transparent }
 select,input { color:var(--ink); background:var(--paper); border:1px solid var(--control); border-radius:3px; padding:4px 6px; font:inherit }
 dialog { border-radius:4px }
 dialog::backdrop { background:rgb(0 0 0 / .4) }
+#environment { width:min(560px,94vw); max-width:94vw; max-height:90dvh; padding:20px 24px; font-size:14px; overflow-wrap:anywhere; scrollbar-width:thin }
+#environment header { gap:12px }
+#environment p { margin:6px 0; white-space:pre-line }
+#environment .muted,#env-status,#env-error,#env-cache { font-size:13px }
+#env-controls { border:0; padding:0; margin:18px 0 0; min-width:0 }
+#env-controls label { display:grid; grid-template-columns:96px minmax(0,1fr); gap:8px; align-items:center; margin-top:8px }
+#env-controls input,#env-controls select { min-width:0; width:100%; padding:6px 8px }
+#env-controls .dialog-actions { margin-top:10px }
+#env-controls section { margin-top:16px; padding-top:16px; border-top:1px solid var(--line) }
+#env-controls button:enabled:not(.send) { border-color:var(--line) }
+#env-controls button:disabled { color:var(--muted); background:var(--wash); border-color:var(--line); opacity:1 }
+#env-summary { display:grid; grid-template-columns:96px minmax(0,1fr); gap:4px 8px; margin:10px 0 }
+#env-summary dd { margin:0 }
+#env-packages summary { padding-block:4px }
+#env-packages div,.env-packages,#env-host-command { padding:8px 10px; background:var(--rail); font:13px/1.6 var(--mono); max-height:14vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere }
+#env-host-command { display:block }
+#env-status,#env-error { position:sticky; bottom:-20px; padding:10px 0; border-top:1px solid var(--line); background:var(--paper) }
+#env-error { color:var(--error) }
+#environment-notice { text-align:left; overflow-wrap:anywhere }
+@media(max-width:500px) {
+  #environment { padding-inline:14px }
+  #env-controls label { grid-template-columns:minmax(0,1fr); gap:4px }
+  #env-summary { grid-template-columns:70px minmax(0,1fr) }
+}
 #settings { width:min(540px,94vw); max-height:86dvh; overflow:auto; scrollbar-width:thin }
 #settings .dialog-actions { position:sticky; bottom:-24px; background:var(--paper); margin:14px -24px -24px; padding:12px 24px; border-top:1px solid var(--line) }
 #settings :is(input,textarea,select,button) { scroll-margin-bottom:68px }

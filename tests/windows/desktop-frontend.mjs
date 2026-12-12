@@ -59,6 +59,24 @@ function installFixture() {
   };
   window.recordedActions = [];
   window.showSessions = sessions => { state.sessions = sessions; state.revision++; };
+  const environment = {
+    mode:'auto',custom_image:'',dockerfile:'Dockerfile',kind:'uv',runtime:'3.12',cached:false,
+    packages:['pytest','requests'],files:['pyproject.toml','uv.lock'],key:'sandbox-key',locked:true,
+    source:'原项目 + 当前会话未应用的补丁',host_command:'',host_key:'',
+  };
+  window.showAppliedEnvironment = ({offline=false,kind='uv',ready=false}={}) => Object.assign(environment,{
+    source:'原项目',kind,host_command:kind === 'npm' ? 'npm ci --ignore-scripts' : 'uv sync --locked',
+    host_key:ready ? '' : 'original-project-key',host_path:'D:\\Env\\ledger-tools',
+    docker_notice:offline ? 'Docker 暂不可用，请启动 Docker Desktop。' : '',
+  });
+  window.showEnvironmentRequest = (manager='uv') => {
+    state.dependency = manager === 'image'
+      ? {kind:'environment',manager,name:'sha256:'+'a'.repeat(64),request:'request-2',files:['.devcontainer.json']}
+      : {kind:'environment',manager,name:'uv',check:'准备环境',request:'request-1',
+      files:environment.files,packages:environment.packages,warning:'已检测到新的锁文件'};
+    state.busy = true;
+    state.revision++;
+  };
   let rules = [];
   window.seedRules = rows => {rules = structuredClone(rows);};
   window.showRuleSuggestion = suggestion => { state.ruleSuggestion = suggestion; state.revision++; };
@@ -77,9 +95,24 @@ function installFixture() {
       if (name === 'set_panel') state.layout[payload.key] = payload.value;
       if (name === 'new') Object.assign(state,{
         runId:null,sessionId:null,project:'',title:'新对话',turns:[],messages:[],steps:[],usage:null,
-        status:'就绪',exported:false,patch:null,acceptance:null,notice:'',
+        status:'就绪',exported:false,patch:null,acceptance:null,notice:'',environmentNotice:'',
       });
       if (name === 'choose_project') state.project = project;
+      if (name === 'environment') {
+        if (payload.operation === 'save') {
+          if (payload.mode === 'image' && !payload.custom_image.startsWith('sha256:')) return {ok:false,error:'无效的镜像 ID'};
+          Object.assign(environment,{mode:payload.mode,custom_image:payload.custom_image,dockerfile:payload.dockerfile,
+            kind:payload.mode === 'auto' ? 'uv' : payload.mode});
+        }
+        if (payload.operation === 'build') Object.assign(environment,{cached:true,size:4194304});
+        if (payload.operation === 'clean') Object.assign(environment,{cached:false,size:0});
+        if (payload.operation === 'host_sync') environment.host_key = '';
+        return {ok:true,environment:structuredClone(environment)};
+      }
+      if (name === 'dependency') {
+        state.dependency = null;
+        state.busy = false;
+      }
       if (name === 'run_report') return {ok:true,report:{metrics:{active_seconds:8,parallel_read_batches:2,edit_calls:1,edit_succeeded:1,signals:[],attribution:'completed_ungraded'},costUsd:null,cacheReceipts:0,effective:{version:7,format:'balanced',policy:'workspace'},plan:{steps:[{title:'读取仓库入口',status:'completed'}]}}};
       if (name === 'run_trace_json') return {ok:true,trace:{resourceSpans:[]}};
       if (name === 'save_connection') {
@@ -110,7 +143,11 @@ function installFixture() {
       }
       if (name === 'load_patch') return { ok: true, hash: 'test-hash', diff: '--- a/ledger/importer.py\n+++ b/ledger/importer.py\n+    if not row: continue\n' };
       if (name === 'detail') return { ok: true, text: payload.key === 'e2' ? '替换片段不匹配。' : 'ledger/importer.py' };
-      if (name === 'apply') state.notice = '已写入 1 个文件。';
+      if (name === 'apply') {
+        state.notice = '已写入 1 个文件。';
+        state.environmentNotice = '依赖已变化';
+        window.showAppliedEnvironment();
+      }
       if (name === 'stop') { state.control.stopping = true; state.control.canSteer = false; }
       state.revision++;
       return { ok: true };
@@ -234,6 +271,89 @@ try {
   await shortcut('b');
   assert.ok(await widthOfCenter() > noTraceWidth && !await visible('#sessions'), 'icon-only navigation releases space');
   assert.ok(await visible('#new') && await visible('#study-open') && await visible('#settings-open'));
+  assert.ok(await visible('#environment-open'));
+  await click('#environment-open');
+  await eventually(() => visible('#env-build'), 'inspect sandbox dependencies');
+  assert.ok(await evaluate("document.querySelector('#env-summary').textContent.includes('uv.lock')"));
+  assert.ok(await evaluate("document.querySelector('#env-summary').textContent.includes('未应用的补丁')"));
+  assert.ok(!await visible('#env-sync'),'unapplied manifests cannot be installed on the host');
+  await click('#env-packages summary');
+  assert.ok(await evaluate("document.querySelector('#env-packages').innerText.includes('pytest')"));
+  if (screenshotDirectory) {
+    const { data } = await send('Page.captureScreenshot',{format:'png'});
+    await writeFile(path.join(screenshotDirectory,'desktop-environment.png'),Buffer.from(data,'base64'));
+  }
+  const environmentActions = () => evaluate("recordedActions.filter(a=>a.name==='environment').map(a=>a.payload)");
+  await click('#env-build');
+  assert.ok(await evaluate("document.querySelector('#confirmation-body').textContent.includes('联网')"));
+  await click('#approval button[value=cancel]');
+  assert.deepEqual((await environmentActions()).map(a=>a.operation),['inspect']);
+  await click('#env-build');
+  await click('#confirm');
+  await eventually(() => visible('#env-clean'),'cached project environment');
+  assert.equal((await environmentActions()).at(-1).key,'sandbox-key');
+  assert.match(await evaluate("document.querySelector('#env-cache').textContent"),/4 MiB/);
+  await click('#env-build');
+  await click('#confirm');
+  assert.ok((await environmentActions()).at(-1).rebuild);
+  await click('#env-clean');
+  await click('#approval button[value=cancel]');
+  assert.ok(!(await environmentActions()).some(a=>a.operation==='clean'));
+  await click('#env-clean');
+  await click('#confirm');
+  await eventually(() => evaluate("document.querySelector('#env-clean').hidden"),'cleaned cache');
+  await evaluate("showAppliedEnvironment({offline:true})");
+  await click('#env-scan');
+  await eventually(() => visible('#env-sync'),'host sync available after writeback with Docker offline');
+  assert.ok(await visible('#env-details #env-docker-notice'));
+  assert.ok(!await visible('#env-error') && !await visible('#env-build') && !await visible('#env-clean'));
+  assert.equal(await evaluate("document.querySelector('#env-cache').textContent"),'缓存未检查');
+  assert.equal(await evaluate("document.querySelector('#env-path-label').textContent"),'将安装到');
+  assert.ok(!await visible('#env-entry') && !await visible('#env-usage'));
+  await click('#env-sync');
+  assert.match(await evaluate("document.querySelector('#confirmation-body').textContent"),/uv sync --locked/);
+  await click('#approval button[value=cancel]');
+  assert.ok(!(await environmentActions()).some(a=>a.operation==='host_sync'));
+  await click('#env-sync');
+  await click('#confirm');
+  await eventually(() => evaluate("document.querySelector('#env-path-label').textContent === '本地环境路径'"),'isolated host environment path');
+  assert.ok(await visible('#env-path') && !await visible('#env-sync'));
+  assert.ok(await visible('#env-entry') && await visible('#env-usage') && !await visible('#env-host-command'));
+  assert.equal(await evaluate("document.querySelector('#env-entry').value"),'D:\\Env\\ledger-tools\\.venv\\Scripts\\python.exe');
+  assert.ok(await visible('#env-status') && !await visible('#env-error'));
+  const sync = (await environmentActions()).at(-1);
+  assert.equal(sync.key,'original-project-key');
+  assert.equal(sync.session,'session-1');
+  assert.ok(sync.project.endsWith('ledger-tools'));
+  assert.ok(!('host_command' in sync),'host commands are always determined by the controller');
+  await evaluate("showAppliedEnvironment({kind:'npm',ready:true})");
+  await click('#env-scan');
+  await eventually(() => evaluate("document.querySelector('#env-entry-label').textContent === '模块目录'"),'npm module location');
+  assert.equal(await evaluate("document.querySelector('#env-entry').value"),'D:\\Env\\ledger-tools\\node_modules');
+  assert.ok(!await visible('#env-docker-notice') && await visible('#env-build'));
+  const chooseEnvironment = name => evaluate(`{const f=document.querySelector('#env-mode');f.value=${JSON.stringify(name)};f.dispatchEvent(new Event('change'));}`);
+  await chooseEnvironment('image');
+  assert.ok(await visible('#env-image') && !await visible('#env-build'));
+  await click('#env-save');
+  await eventually(() => visible('#env-error'),'invalid image error');
+  await evaluate("document.querySelector('#env-image').value='sha256:'+'a'.repeat(64)");
+  await click('#env-save');
+  assert.equal((await environmentActions()).at(-1).custom_image,'sha256:'+'a'.repeat(64));
+  assert.ok(!await visible('#env-build') && !await visible('#env-error'));
+  await chooseEnvironment('dockerfile');
+  assert.ok(await visible('#env-dockerfile'));
+  await chooseEnvironment('devcontainer');
+  assert.ok(await evaluate("document.querySelector('#env-help').textContent.includes('.devcontainer.json')"));
+  await chooseEnvironment('base');
+  await click('#env-save');
+  assert.ok(!await visible('#env-build'));
+  await chooseEnvironment('auto');
+  await click('#env-save');
+  await resize(375,650,1.25);
+  await click('#env-scan');
+  assert.ok(await evaluate("document.querySelector('#environment').scrollWidth <= document.querySelector('#environment').clientWidth"),'project environment fits narrow windows');
+  await click('#env-close');
+  await resize(1440,900);
   await shortcut('k');
   assert.ok(await visible('#sessions') && await evaluate("document.activeElement.id === 'search-input'"));
   await click('#search-close');
@@ -294,6 +414,19 @@ try {
   await click('#settings-form .send');
   await eventually(() => evaluate("recordedActions.some(a=>a.name==='settings' && a.payload.custom?.model_id==='vendor/chat' && a.payload.custom.api_key==='' && a.payload.custom.connection_id==='fixture-connection')"), 'model reused saved connection');
   await eventually(() => evaluate("!document.querySelector('[name=apiKey]')"), 'password cleared');
+  await evaluate('showEnvironmentRequest()');
+  await eventually(() => evaluate("document.querySelector('#view').innerText.includes('已检测到新的锁文件')"), 'in-run environment approval');
+  assert.ok(await evaluate("document.querySelector('#environment-open').disabled"));
+  assert.match(await evaluate("document.querySelector('#view').innerText"),/联网安装/);
+  assert.ok(!await evaluate("recordedActions.some(a=>a.name==='dependency')"));
+  await click('.patch-card .patch-actions .send');
+  await eventually(() => evaluate("recordedActions.some(a=>a.name==='dependency' && a.payload.request==='request-1' && a.payload.choice==='install') && !document.querySelector('#environment-open').disabled"),'approved in-run environment');
+  await evaluate("showEnvironmentRequest('image')");
+  await eventually(() => evaluate("document.querySelector('#view').innerText.includes('确认使用本机镜像')"),'local Dev Container image');
+  assert.match(await evaluate("document.querySelector('#view').innerText"),/不联网，不构建/);
+  assert.equal(await evaluate("document.querySelector('.patch-card .patch-actions .send').textContent"),'使用并继续');
+  await click('.patch-card .patch-actions button:first-child');
+  await eventually(() => evaluate("recordedActions.some(a=>a.name==='dependency' && a.payload.request==='request-2' && a.payload.choice==='skip') && !document.querySelector('#environment-open').disabled"),'skip local image');
   const history = [
     {id:'session-1',title:'整理导入退款数据并检查空行导致的统计问题'.repeat(4),preview:'请用给出的 CSV 样本复现账单错误。'},
     {id:'session-2',title:'LongUnbrokenSessionTitle'.repeat(8)},
@@ -421,6 +554,10 @@ try {
     console.error(await evaluate("({actions:recordedActions, modal:document.querySelector('#approval').returnValue, problem:document.querySelector('#problem')?.textContent})"));
     throw error;
   }
+  await eventually(() => visible('#environment-notice:enabled'),'host environment notice after writeback');
+  await click('#environment-notice');
+  await eventually(() => visible('#env-sync'),'host environment opened from notice');
+  await click('#env-close');
   await resize(375, 812);
   await click('button[data-pane="trace"]');
   assert.ok(await visible('.inspector'), 'narrow-screen trace');
@@ -538,6 +675,7 @@ try {
   await resize(1340,820);
   await click('#new');
   await eventually(() => visible('#choose-folder'), 'new conversation with no project');
+  assert.ok(await evaluate("document.querySelector('#environment-open').disabled"), 'environment requires a project');
   await click('#choose-folder');
   await eventually(() => visible('.starters button'), 'ready for first task');
   await click('#trace-toggle');
