@@ -600,13 +600,15 @@ def _assemble_docker(
     desktop_run = (
         any(
             os.environ.get("HARNESS_DESKTOP_" + feature) == "1"
-            for feature in ("RULES", "ENVIRONMENT", "EXPERIENCE")
+            for feature in ("RULES", "ENVIRONMENT", "EXPERIENCE", "SKILLS")
         )
         and isinstance(project, Path)
         and run.purpose == "agent"
         and expected_baseline is None
         and not any(e.kind == "run.registered_trial" for e in store.events(run.run_id))
     )
+    if desktop_run and os.environ.get("HARNESS_DESKTOP_SKILLS") == "1":
+        workspace.skill_library = state_dir / ".agents" / "skills"
     if desktop_run and os.environ.get("HARNESS_DESKTOP_RULES") == "1":
         project_id = store.read_session(run.session_id).project_id
         store.publish_task_context(

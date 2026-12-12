@@ -23,6 +23,7 @@ from coding_harness.runtime.docker_plan import SandboxUnavailable, create_plan, 
 from coding_harness.runtime.doctor import DockerReport
 from coding_harness.runtime.edit_worker import edit_command
 from coding_harness.runtime.file_read import READ_WORKER, ReadSnapshots, page_frame
+from coding_harness.runtime.project_skills import GLOBAL_PREFIX
 from coding_harness.runtime.repo_map_worker import static_command
 from coding_harness.runtime.shell_session import CLIENT_COMMAND, KEEPER
 from coding_harness.runtime.symbol_search_worker import symbol_command, uses_symbol_search
@@ -85,7 +86,14 @@ _EDIT_SYNTAX_COMMAND = [
 ]
 
 
-def _worker_command(request: ExecutionRequest) -> list[str]:
+def _library_path(request: ExecutionRequest) -> bool:
+    path = request.action.arguments.get("path")
+    return isinstance(path, str) and (
+        path.startswith(GLOBAL_PREFIX) or path == GLOBAL_PREFIX.rstrip("/")
+    )
+
+
+def _worker_command(request: ExecutionRequest, *, global_skills: bool = False) -> list[str]:
     if request.action.tool_name in {"repo_map", "diagnostics"}:
         return static_command()
     if request.action.tool_name == "workspace_diff":
@@ -93,7 +101,9 @@ def _worker_command(request: ExecutionRequest) -> list[str]:
     if request.action.tool_name == "edit_file":
         return edit_command()
     if request.action.tool_name == "read_file":
-        return READ_WORKER
+        return (
+            [*READ_WORKER, "library"] if global_skills and _library_path(request) else READ_WORKER
+        )
     if uses_symbol_search(request):
         return symbol_command()
     if uses_extended_text_search(request):
@@ -144,6 +154,7 @@ class DockerRunner:
         self.uncertain_launches = False
         self.cancelled_attempts: set[str] = set()
         self.baseline_snapshot_dir: Path | None = None
+        self.global_skills = False
 
     @property
     def managed_processes(self) -> bool:
@@ -165,7 +176,7 @@ class DockerRunner:
             params = DesktopCheckCommand.model_validate(request.action.arguments)
             command, cwd = params.argv, params.cwd
         else:
-            command, cwd = _worker_command(request), "."
+            command, cwd = _worker_command(request, global_skills=self.global_skills), "."
         if self.task_mode:
             is_readonly = request.action.tool_name in _READ_ONLY_TOOLS
             has_conflict = (
@@ -211,6 +222,7 @@ class DockerRunner:
                 cwd=cwd,
                 readonly=self.readonly,
                 project_subpath=layout == "project" and not import_volume_root,
+                global_skills=self.global_skills,
             )
         except SandboxUnavailable as exc:
             raise HarnessError(
@@ -450,6 +462,20 @@ class DockerRunner:
             if state.get("Status") != "created":
                 raise ExecutionUncertain("Refusing to replay an existing execution")
         self.cancel_checkpoint()
+        if (
+            self.global_skills
+            and request.action.tool_name == "edit_file"
+            and _library_path(request)
+        ):
+            return ToolResult(
+                tool_call_id=request.tool_call_id,
+                status="failed",
+                error=ErrorInfo(
+                    code="GLOBAL_SKILL_READ_ONLY",
+                    layer="tool",
+                    message="Global skills are read-only and outside the project.",
+                ),
+            )
         command = request.action.tool_name == "run_command"
         reading = request.action.tool_name == "read_file"
         diffing = request.action.tool_name == "workspace_diff"
@@ -498,7 +524,12 @@ class DockerRunner:
                     ]
                 )
             else:
-                arguments.extend([identity.execution_id, *_worker_command(request)])
+                arguments.extend(
+                    [
+                        identity.execution_id,
+                        *_worker_command(request, global_skills=self.global_skills),
+                    ]
+                )
         worker_input: bytes | None
         if command and not managed:
             worker_input = None

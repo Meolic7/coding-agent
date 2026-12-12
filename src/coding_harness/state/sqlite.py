@@ -1132,7 +1132,7 @@ class SQLiteStore:
             attempt.action.tool_name == "read_file"
             and result.status == "succeeded"
             and isinstance(path, str)
-            and path.startswith(".agents/skills/")
+            and path.startswith((".agents/skills/", ".global-skills/"))
             and path.endswith("/SKILL.md")
         ):
             self._record_skill_read(attempt, result, path)
@@ -1181,6 +1181,7 @@ class SQLiteStore:
                 "path": path,
                 "tool_call_id": attempt.tool_call_id,
                 "source": "explicit" if skill["name"] in catalog["explicit"] else "implicit",
+                **({"scope": "global"} if skill["name"] in catalog.get("global_names", []) else {}),
                 "content_hash": result.data.get("content_hash"),
             },
         )

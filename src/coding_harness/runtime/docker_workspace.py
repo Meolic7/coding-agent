@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Iterator
@@ -39,9 +40,10 @@ from coding_harness.runtime.export_recovery import (
     preserve_export,
     publish_export,
 )
+from coding_harness.runtime.global_skills import prepare_catalog
 from coding_harness.runtime.project_environment import ProjectEnvironment
 from coding_harness.runtime.project_rules import bind_rules
-from coding_harness.runtime.project_skills import discover_workspace, publish
+from coding_harness.runtime.project_skills import GLOBAL_PREFIX, publish
 from coding_harness.runtime.run_setup import SetupRejected, validate_snapshot
 from coding_harness.runtime.run_summary import completed_summary
 from coding_harness.runtime.workspace_jobs import checkpoint_directory, checkpoint_snapshot, run_job
@@ -66,6 +68,7 @@ class DockerWorkspace:
         self.root = state_root / "runs" / runner.run_id
         self.runner.baseline_snapshot_dir = self.root / "snapshot"
         self.project_environment: ProjectEnvironment | None = None
+        self.skill_library: Path | None = None
         self.volume_name = f"harness-{runner.run_id}"
         self.ready = False
         self.cancel_requested = False
@@ -103,6 +106,11 @@ class DockerWorkspace:
         control = self.root.resolve()
         if control.is_relative_to(source) or source.is_relative_to(control):
             raise WorkspaceError("CONTROL_DIRECTORY_OVERLAPS_PROJECT")
+        # Even an empty or excluded directory may occupy the alias on the host.
+        if self.skill_library is not None and await asyncio.to_thread(
+            os.path.lexists, source / GLOBAL_PREFIX
+        ):
+            self.skill_library = None
         self._prepare_intent(request, {"source_root_ref": str(project_reference)})
         with self._prep_stage("生成项目快照"):
             snapshot = await run_job("snapshot", project, self.root / "snapshot")
@@ -172,6 +180,15 @@ class DockerWorkspace:
             else:
                 await run_job("volume-archive", self.root / "snapshot", self.root / "import.tar")
         self.cancel_checkpoint()
+        archive = self.root / "import.tar"
+        with self._prep_stage("核对任务技能"):
+            skills, skipped, rules, notice = await asyncio.to_thread(
+                prepare_catalog,
+                archive,
+                self.skill_library,
+                self.store.read_run(self.runner.run_id).task_text,
+            )
+        self.cancel_checkpoint()
         await self._provision_volume(request.attempt_id)
         self.volume_created = True
         self.control_uncertain = False
@@ -227,8 +244,7 @@ class DockerWorkspace:
         self.ready = True
         with self._prep_stage("释放验证容器"):
             await self.runner.result_committed(identity)
-        archive = self.root / "import.tar"
-        skills, skipped, rules, notice = await asyncio.to_thread(discover_workspace, archive)
+        self.runner.global_skills = any(skill.path.startswith(GLOBAL_PREFIX) for skill in skills)
         if self.store.read_run(self.runner.run_id).purpose == "agent":
             bind_rules(self.store, self.runner.run_id, rules, notice)
         publish(self.store, self.runner.run_id, skills, skipped)
@@ -340,6 +356,11 @@ class DockerWorkspace:
 
     def _reopened(self) -> None:
         self.cancel_checkpoint()
+        # Resume the frozen library that travelled with this task, never today's host files.
+        self.runner.global_skills = any(
+            e.kind == "skills.discovered" and bool(e.payload.get("global_names"))
+            for e in self.store.events(self.runner.run_id)
+        )
         self.store.event(
             self.runner.run_id,
             "workspace.reopened",

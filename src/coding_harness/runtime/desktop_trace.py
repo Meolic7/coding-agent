@@ -476,7 +476,13 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
             if notice := data.get("notice"):
                 steps.append(Step(event.event_id, "", "项目规则读取提示", when, str(notice)))
         if event.kind == "skills.discovered":
-            steps.append(Step(event.event_id, "", "发现项目技能", when, pretty(data)))
+            title = "发现项目技能"
+            global_names, all_skills = data.get("global_names"), data.get("skills")
+            if isinstance(global_names, list) and global_names and isinstance(all_skills, list):
+                title = (
+                    "发现全局技能" if len(global_names) == len(all_skills) else "发现项目与全局技能"
+                )
+            steps.append(Step(event.event_id, "", title, when, pretty(data)))
         if event.kind.startswith("environment."):
             titles = {
                 "detected": "已识别项目环境",
@@ -708,7 +714,8 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                     Step(
                         loaded.event_id,
                         tid,
-                        f"读取技能 · {skill['name']}",
+                        ("读取全局技能 · " if skill.get("scope") == "global" else "读取技能 · ")
+                        + str(skill["name"]),
                         mode,
                         f"{mode}\n{skill['path']}\n\n正文见同轮 read_file 的工具结果。",
                     )

@@ -20,7 +20,7 @@ from coding_harness.runtime.sandbox_worker import WorkspaceTools, WorkerError
 
 request = ExecutionRequest.model_validate_json(sys.stdin.buffer.read(131073))
 action = request.action
-root = Path("/workspace")
+root = Path("/coding-agent" if sys.argv[1:] == ["library"] else "/workspace")
 info = root.lstat()
 if (os.environ.get("HARNESS_EXECUTION_PROTOCOL") != "1" or os.getuid() != 10001
     or not stat.S_ISDIR(info.st_mode) or info.st_uid != 10001 or action.tool_name != "read_file"
