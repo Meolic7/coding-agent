@@ -167,12 +167,14 @@ def read_frozen_export(
         return snapshot, changes, [files[path] for path in sorted(files)]
 
 
-def write_conversation_import(root: Path, parent: Path, destination: Path) -> None:
+def conversation_files(
+    baseline: WorkspaceSnapshot, parent: Path
+) -> tuple[list[FileEntry], set[str]]:
+    """Resolve the same pending changes for Docker import and historical evidence checks."""
     from coding_harness.contracts.errors import HarnessError
     from coding_harness.contracts.types import ErrorInfo
-    from coding_harness.runtime.workspaces import WorkspaceError, _write_import, load_snapshot
+    from coding_harness.runtime.workspaces import WorkspaceError
 
-    baseline = load_snapshot(root / "snapshot")
     previous, changes, final = read_frozen_export(parent, require_default_exclusions=False)
     if previous.source_root_ref != baseline.source_root_ref:
         raise WorkspaceError("SESSION_PROJECT_MISMATCH")
@@ -200,6 +202,13 @@ def write_conversation_import(root: Path, parent: Path, destination: Path) -> No
         else:
             files[path] = desired
             inherited.add(path)
+    return [files[p] for p in sorted(files)], inherited
+
+
+def write_conversation_import(root: Path, parent: Path, destination: Path) -> None:
+    from coding_harness.runtime.workspaces import _write_import, load_snapshot
+
+    files, inherited = conversation_files(load_snapshot(root / "snapshot"), parent)
     limits = WorkspaceLimits()
     with (
         EvaluationDirectory(root / "snapshot/blobs") as original,
@@ -207,7 +216,7 @@ def write_conversation_import(root: Path, parent: Path, destination: Path) -> No
         destination.open("xb") as stream,
     ):
         _write_import(
-            [files[p] for p in sorted(files)],
+            files,
             stream,
             limits,
             True,

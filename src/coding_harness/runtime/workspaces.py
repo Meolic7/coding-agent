@@ -306,7 +306,13 @@ def write_snapshot_archive(
     )
 
 
-def _write_import(files, destination, limits, for_task_volume, read_blob):
+def _write_import(
+    files: list[FileEntry],
+    destination: BinaryIO,
+    limits: WorkspaceLimits,
+    for_task_volume: bool,
+    read_blob: Callable[[FileEntry], bytes],
+) -> None:
     if len(files) > limits.max_entries or sum(item.size for item in files) > limits.max_total_bytes:
         raise WorkspaceError("BASELINE_SIZE_LIMIT")
     inventory = PathInventory()

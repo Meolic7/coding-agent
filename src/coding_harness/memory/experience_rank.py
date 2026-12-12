@@ -162,7 +162,7 @@ def _unit(vector: Sequence[float]) -> list[float]:
     return [x / norm for x in values]
 
 
-def _dense(query: str, docs: list[str], embed: Encoder | None) -> list[float]:
+def _dense(query: str, docs: list[str], embed: Encoder | None) -> list[float] | None:
     if embed is not None:
         try:
             rows = embed([query[:1024], *(text[:1024] for text in docs)])
@@ -175,7 +175,7 @@ def _dense(query: str, docs: list[str], embed: Encoder | None) -> list[float]:
         except Exception:
             # A local inference failure must not block a task or disable keyword retrieval.
             pass
-    return [0.0] * len(docs)
+    return None
 
 
 def rank(
@@ -186,19 +186,32 @@ def rank(
     embed: Encoder | None = None,
     limit: int = 3,
 ) -> list[Ranked]:
+    return rank_with_method(query, candidates, now, embed=embed, limit=limit)[0]
+
+
+def rank_with_method(
+    query: str,
+    candidates: list[Candidate],
+    now: datetime,
+    *,
+    embed: Encoder | None = None,
+    limit: int = 3,
+) -> tuple[list[Ranked], bool]:
+    """Return hits and whether dense inference actually contributed to ranking."""
     query = _normalized(query[:4096])
     if limit <= 0 or not query or _GREETING.fullmatch(query):
-        return []
+        return [], False
     items = [item for item in candidates if not expired(item, now)]
     if not items:
-        return []
+        return [], False
     terms = [_terms(item) for item in items]
     docs = [
         f"{_LABEL[item.kind]} {item.summary[:512]} {text}"
         for item, text in zip(items, terms, strict=True)
     ]
     lexical = _overlap(query, terms)
-    cosine = _dense(query, docs, embed)
+    vectors = _dense(query, docs, embed)
+    cosine = vectors if vectors is not None else [0.0] * len(docs)
     intent = _signals(query)
     has_identifier = any(lexical)
     diagnostics = intent & _DIAGNOSTICS
@@ -238,4 +251,4 @@ def rank(
         score = relevance * (0.82 + 0.18 * utility)
         result.append(Ranked(item.id, score, relevance, utility))
     result.sort(key=lambda row: (-row.score, -row.relevance, row.id))
-    return result[:limit]
+    return result[:limit], vectors is not None
