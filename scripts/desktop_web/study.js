@@ -1,18 +1,19 @@
 'use strict';
 
 (() => {
-  let notebook, busy = false, reading = null, askToken = null;
-  let readVersion = 0, output = '';
-  const notes = new Map();
-  const zoomBySource = new Map();
-  const zoomSteps = [50,75,100,125,150,200,250,300];
-  let rasterTimer, rasterBusy = false;
-  const draft = new Map();
+  let notebook, busy = false, askToken = null, output = '';
+  const draft = new Map(), quotes = new Map();
   const get = id => document.getElementById(id);
   const unit = kind => ['pdf','pptx'].includes(kind) ? '页' : '段';
+  const reader=studyReader({
+    get,api,unit,currentBook:()=>notebook.book,isBusy:()=>busy,
+    quote:item=>{ setQuote(item); get('lesson-question').focus(); },
+    translate:item=>sendLesson('翻译为中文',item,true),
+  });
+  const {read,previewTab}=reader;
   const divider=get('preview-divider');
   function resizePreview(value) {
-    const width=Math.min(49,Math.max(27,Math.round(value)));
+    const width=Math.min(56,Math.max(27,Math.round(value)));
     get('study').style.setProperty('--preview-width',width+'%');
     divider.setAttribute('aria-valuenow',String(width));
   }
@@ -39,15 +40,18 @@
   async function perform(label, action) {
     if (busy) return;
     busy = true;
+    reader.closeMenu();
     const controls = [...document.querySelectorAll('#study button,#study select,#papers button,#study-back')]
-      .filter(b => !b.disabled && !b.closest('#reader') && !b.matches('.source-row,.preview-link'));
+      .filter(b => !b.disabled && !b.closest('#reader,#selection-menu') && !b.matches('.source-row,.preview-link'));
     controls.forEach(b => b.disabled = true);
+    get('paper-query').readOnly=true;
     feedback(label);
     try { await action(); feedback(''); }
     catch (error) { feedback(error.message || String(error)); }
     finally {
       busy = false;
       controls.forEach(b => b.disabled = false);
+      get('paper-query').readOnly=false;
     }
   }
   function show(on) {
@@ -61,7 +65,7 @@
     show(true);
     perform('正在打开笔记本…',async () => render(await api('open',{book:notebook?.book})));
   };
-  get('study-back').onclick = () => { show(false); get('study-open').focus(); };
+  get('study-back').onclick = () => { reader.closeMenu(); show(false); get('study-open').focus(); };
   get('book-create').onsubmit = e => {
     e.preventDefault();
     perform('创建中…',async () => {
@@ -107,12 +111,17 @@
     }));
     if (previous !== notebook.book) {
       get('lesson-question').value = draft.get(notebook.book) || '';
-      readVersion++; reading=null;
-      get('reader-title').textContent='资料原文'; get('page-body').textContent='选择资料即可预览。';
-      get('pdf-zoom').hidden=get('paging').hidden=get('annotation').hidden=true; message(get('passage'),'');
-      setOutput(''); previewTab(false);
+      reader.reset();
+      setOutput('');
+      get('paper-query').value='';
+      clearPapers();
+      setQuote(quotes.get(notebook.book));
     }
-    if (!book) { get('lessons').replaceChildren(); return; }
+    if (!book) {
+      get('lessons').replaceChildren(el('p','study-empty','在左侧输入学习主题，创建笔记本后就能查找论文或上传资料。'));
+      return;
+    }
+    get('source-count').textContent=notebook.sources.length+' 份';
     get('study-chunking').value=book.chunking;
     get('teach-mode').replaceChildren(...[['教学',notebook.modes],['科研',notebook.research]].map(([label,modes])=>{
       const group=el('optgroup'); group.label=label;
@@ -132,13 +141,13 @@
     const selected = previous===book.id ? get('teach-source').value : '';
     get('teach-source').replaceChildren(new Option('全部资料',''),...notebook.sources.map(s=>new Option(s.title,s.id)));
     if (notebook.sources.some(s=>String(s.id)===selected)) get('teach-source').value=selected;
-    if (book.mode==='单篇精读' && !get('teach-source').value && notebook.sources.length) get('teach-source').value=String(reading?.source || notebook.sources[0].id);
+    if (book.mode==='单篇精读' && !get('teach-source').value && notebook.sources.length) get('teach-source').value=String(reader.source || notebook.sources[0].id);
     get('study-sources').replaceChildren(...notebook.sources.map(s=>{
       const node=button(s.title,'source-row',()=>{
         if (book.mode==='单篇精读') get('teach-source').value=String(s.id);
-        read(s.id,1); if (matchMedia('(max-width:900px)').matches) get('reader').scrollIntoView();
+        read(s.id);
       });
-      node.dataset.source=s.id; node.setAttribute('aria-current',String(reading?.source===s.id));
+      node.dataset.source=s.id; node.setAttribute('aria-current',String(reader.source===s.id));
       node.append(el('small','',(s.origin || s.kind.toUpperCase())+' · '+s.pages+' '+unit(s.kind)+(s.searchable?'':' · 仅预览，无文字层')));
       return node;
     }));
@@ -147,7 +156,11 @@
     if (!notebook.lessons.length) lessons.append(el('p','muted',notebook.sources.length ?
       '输入学习目标，开始第一课。' : '上传一份资料，或从 arXiv 加入论文，即可开始学习。'));
     for (const turn of notebook.lessons) {
-      const card=el('article','answer'); card.append(el('small','',turn.mode),el('h2','',turn.question),formatAnswer(turn.answer));
+      const card=el('article','answer');
+      card.append(el('small','',turn.mode),el('h2','',turn.question));
+      const citation=turn.refs.find(r=>r.selected);
+      if (citation) card.append(el('blockquote','selected-passage',citation.excerpt));
+      card.append(formatAnswer(turn.answer));
       const actions=el('div','lesson-actions');
       if (!turn.refs.length) card.append(el('small','muted','本次回答没有标注可核对的资料片段。'));
       for (const ref of turn.refs) {
@@ -161,7 +174,7 @@
     }
     if (previous!==book.id) lessons.scrollTop=lessons.scrollHeight;
     if (previous!==book.id || !output) setOutput(notebook.lessons.at(-1)?.answer || '');
-    if (added || (!reading && notebook.sources.length)) read((added || notebook.sources[0]).id,1);
+    if (added || (!reader.source && notebook.sources.length)) read((added || notebook.sources[0]).id);
   }
   get('study-chunking').onchange = () => perform('正在重建本笔记本的资料索引…',async()=>{
     const box=get('study-chunking'), value=box.value;
@@ -174,174 +187,108 @@
     catch (e) { get('teach-mode').value=old; throw e; }
   });
   get('source-upload').onclick = () => perform('正在导入并建立索引…',async()=>render(await api('upload',{book:notebook.book})));
+  function clearPapers() {
+    get('paper-results').replaceChildren();
+    get('paper-summary').hidden=true;
+    get('paper-status').textContent='';
+  }
   get('papers-open').onclick = () => {
-    get('paper-status').textContent=''; get('paper-results').replaceChildren();
-    get('papers').showModal(); get('paper-query').focus();
+    get('papers').showModal();
+    get('paper-query').focus();
   };
   get('papers-close').onclick = () => get('papers').close();
   get('papers').addEventListener('cancel',e=>{if (busy) e.preventDefault();});
+  for (const option of get('paper-examples').children) {
+    option.onclick=()=>{
+      clearPapers();
+      get('paper-query').value=option.textContent;
+      get('paper-query').focus();
+    };
+  }
+  function showPapers({papers,plan,notice}) {
+    const summary=get('paper-summary'), list=get('paper-results');
+    summary.replaceChildren();
+    const info=[plan?.query,plan?.order,plan?.organization].filter(Boolean);
+    summary.append(el('strong','',papers.length+' 篇'),el('span','',info.join(' · ')));
+    if (notice) summary.append(el('p','',notice));
+    summary.hidden=false;
+    if (!papers.length) list.append(el('p','muted','未找到符合条件的论文。试试放宽时间或机构要求，或改用英文关键词。'));
+    for (const p of papers) {
+      const row=el('article'), details=el('details');
+      const meta=[p.published ? '首次提交 '+p.published : '', 'arXiv '+p.id].filter(Boolean);
+      row.append(el('small','',meta.join('   ·   ')),el('h3','',p.title));
+      if (p.author) row.append(el('div','paper-authors',p.author));
+      if (p.affiliations || plan?.organization) {
+        row.append(el('div','paper-authors','作者单位 · '+(p.affiliations || '未提供，请核对原文')));
+      }
+      if (p.reason) row.append(el('p','paper-reason',p.reason));
+      details.append(el('summary','','摘要'),el('p','',p.abstract || '未提供摘要'));
+      const add=button('加入资料库','',()=>perform('正在下载并建立索引…',async()=>{
+        render(await api('import',{book:notebook.book,id:p.id,title:p.title}));
+        add.replaceWith(el('small','imported','已加入'));
+      }));
+      const footer=el('div','paper-actions');
+      footer.append(details,notebook.sources.some(s=>s.origin==='arXiv:'+p.id)?el('small','imported','已加入'):add);
+      row.append(footer); list.append(row);
+    }
+    list.scrollTop=0;
+  }
+  get('paper-query').addEventListener('input',clearPapers);
+  get('paper-query').onkeydown=e=>{
+    if (e.key==='Enter' && !e.isComposing && !e.shiftKey) {
+      e.preventDefault();
+      const type=e.ctrlKey?'recommend':'search';
+      get('paper-form').querySelector('button[value='+type+']').click();
+    }
+  };
   get('paper-form').onsubmit = e => {
     e.preventDefault();
     const type=e.submitter?.value || 'search', query=get('paper-query').value.trim();
-    perform(type==='direct'?'正在下载并建立索引…':'正在查找论文…',async()=>{
+    if (!query) { get('paper-status').textContent='请输入研究主题、要求或论文编号。'; return; }
+    const status={direct:'正在下载并建立索引…',search:'正在检索 arXiv…',recommend:'正在解析要求、查询 arXiv 并筛选论文…'};
+    perform(status[type],async()=>{
       if (type==='direct') {
-        render(await api('import',{book:notebook.book,id:query})); get('papers').close(); return;
+        render(await api('import',{book:notebook.book,id:query})); clearPapers(); get('papers').close(); return;
       }
-      const {papers}=await api(type,{query});
-      const list=get('paper-results'); list.replaceChildren();
-      if (!papers.length) list.append(el('p','muted','未找到论文，可以改用英文关键词或直接输入编号。'));
-      for (const p of papers) {
-        const row=el('article'), details=el('details');
-        details.append(el('summary','','摘要'),el('p','',p.abstract));
-        const add=button('加入资料库','',()=>perform('正在下载并建立索引…',async()=>{
-          render(await api('import',{book:notebook.book,id:p.id,title:p.title}));
-          add.replaceWith(el('small','muted','已加入'));
-        }));
-        row.append(el('h3','',p.title),el('small','',p.id+' · '+p.author),details);
-        if (p.reason) row.append(el('p','',p.reason));
-        row.append(notebook.sources.some(s=>s.origin==='arXiv:'+p.id)?el('small','muted','已加入'):add);
-        list.append(row);
-      }
+      const result=await api(type,{query,book:notebook.book});
+      clearPapers();
+      showPapers(result);
     });
   };
-  function previewTab(result, reveal=false) {
-    get('source-preview').hidden=result; get('output-preview').hidden=!result;
-    get('source-tab').setAttribute('aria-pressed',String(!result));
-    get('output-tab').setAttribute('aria-pressed',String(result));
-    get('reader').scrollTop=0;
-    if (reveal && matchMedia('(max-width:900px)').matches) get('reader').scrollIntoView();
-  }
   function setOutput(text) {
     output=text;
     get('output-preview').replaceChildren(text ? formatAnswer(text) : el('p','muted','生成的内容会在这里实时排版。'));
   }
-  get('source-tab').onclick=()=>previewTab(false);
-  get('output-tab').onclick=()=>previewTab(true);
-  function pixelWidth(source) {
-    const width=get('page-body').clientWidth;
-    return Math.min(4096, Math.ceil(width * (zoomBySource.get(source) || 100) / 100 * window.devicePixelRatio));
+  get('teach-source').onchange=()=>{if (get('teach-source').value) read(Number(get('teach-source').value));};
+  function setQuote(item) {
+    if (item) quotes.set(notebook.book,item);
+    else quotes.delete(notebook.book);
+    get('lesson-quote').hidden=!item;
+    get('quote-source').textContent=item ? item.title+' · 第 '+item.page+' '+unit(item.kind) : '';
+    get('quote-text').textContent=item?.text || '';
+    get('study-disclosure').textContent=item ? '仅将选段和问题发送给 ' : '问题、近期对话和相关片段将发送给 ';
+    get('study-retrieval').hidden=!!item;
   }
-  function queueRaster() {
-    clearTimeout(rasterTimer);
-    rasterTimer=setTimeout(refreshRaster,160);
-  }
-  async function refreshRaster() {
-    const page=reading;
-    if (!page?.pdf || rasterBusy) return;
-    const width=pixelWidth(page.source);
-    if (!width || width===page.pixelWidth) return;
-    rasterBusy=true;
-    try {
-      const data=await api('read',{book:notebook.book,source:page.source,page:page.page,pixelWidth:width});
-      if (page===reading && width===pixelWidth(page.source)) {
-        get('page-body').querySelector('img').src='data:image/png;base64,'+data.image;
-        get('zoom-error').textContent='';
-        page.pixelWidth=width;
-      }
-    } catch(error) { if (page===reading) get('zoom-error').textContent=error.message; }
-    finally {
-      rasterBusy=false;
-      if (page!==reading || width!==pixelWidth(page.source)) queueRaster();
-    }
-  }
-  function displayZoom(source) {
-    const zoom=zoomBySource.get(source) || 100;
-    get('page-body').style.setProperty('--pdf-width',zoom+'%');
-    get('zoom-level').value=zoom+'%';
-    get('zoom-out').disabled=zoom===zoomSteps[0];
-    get('zoom-in').disabled=zoom===zoomSteps.at(-1);
-  }
-  function changeZoom(step) {
-    if (!reading?.pdf) return;
-    const old=zoomBySource.get(reading.source) || 100;
-    const zoom=step ? zoomSteps[zoomSteps.indexOf(old)+step] : 100;
-    if (!zoom) return;
-    const pane=get('page-body');
-    const centerY=(pane.scrollTop+pane.clientHeight/2)/Math.max(1,pane.scrollHeight);
-    const centerX=(pane.scrollLeft+pane.clientWidth/2)/Math.max(1,pane.scrollWidth);
-    zoomBySource.set(reading.source,zoom);
-    displayZoom(reading.source);
-    pane.scrollTop=centerY*pane.scrollHeight-pane.clientHeight/2;
-    pane.scrollLeft=centerX*pane.scrollWidth-pane.clientWidth/2;
-    queueRaster();
-  }
-  get('zoom-out').onclick=()=>changeZoom(-1);
-  get('zoom-in').onclick=()=>changeZoom(1);
-  get('zoom-fit').onclick=()=>changeZoom(0);
-  new ResizeObserver(queueRaster).observe(get('page-body'));
-  async function read(source,page,excerpt='') {
-    const version=++readVersion;
-    previewTab(false,!!excerpt);
-    reading=null;
-    get('pdf-zoom').hidden=get('paging').hidden=get('annotation').hidden=true;
-    get('page-body').textContent='正在加载…'; message(get('passage'),'');
-    get('reader-title').textContent=notebook.sources.find(s=>s.id===source)?.title || '资料原文';
-    try {
-      const width=pixelWidth(source) || 1024;
-      const data=await api('read',{book:notebook.book,source,page,pixelWidth:width});
-      if (version!==readVersion) return;
-      reading={source,page,pages:data.pages,pdf:!!data.image,pixelWidth:width};
-      get('paging').hidden=get('annotation').hidden=false;
-      const pageUnit=unit(data.kind);
-      for (const btn of get('paging').querySelectorAll('[data-offset]')) {
-        const offset=Number(btn.dataset.offset);
-        btn.disabled=offset<0 ? page<=1 : page>=data.pages;
-        btn.title=(offset<0?'后退':'前进')+Math.abs(offset)+pageUnit;
-        btn.setAttribute('aria-label',btn.title);
-      }
-      const key=source+'/'+page;
-      get('page-note').value=notes.get(key) ?? data.note ?? '';
-      get('note-status').textContent=notes.has(key)?'草稿':'';
-      for (const node of get('study-sources').children) node.setAttribute('aria-current',String(Number(node.dataset.source)===source));
-      get('reader-title').textContent=data.title;
-      get('page-number').max=data.pages;
-      get('page-number').value=page;
-      get('page-number').setAttribute('aria-label',pageUnit==='页'?'页码':'段号');
-      get('page-count').textContent='/ '+data.pages+' '+pageUnit;
-      const node=data.image?el('img'):el('pre','',data.text || '此页无可提取的文字。');
-      if (data.image) {
-        displayZoom(source); get('pdf-zoom').hidden=false; get('zoom-error').textContent='';
-        node.src='data:image/png;base64,'+data.image; node.alt=data.title+' 第 '+page+' 页';
-      }
-      get('page-body').replaceChildren(node);
-      get('page-body').scrollTo(0,0);
-      message(get('passage'),excerpt);
-    } catch (error) { if (version===readVersion) get('page-body').textContent=error.message; }
-  }
-  get('teach-source').onchange=()=>{if (get('teach-source').value) read(Number(get('teach-source').value),1);};
-  get('page-note').oninput=()=>{if (reading) { notes.set(reading.source+'/'+reading.page,get('page-note').value); get('note-status').textContent='草稿'; }};
-  get('annotation').onsubmit=async e=>{
-    e.preventDefault(); if (!reading) return;
-    const version=readVersion, {source,page}=reading, note=get('page-note').value;
-    const key=source+'/'+page;
-    try {
-      await api('annotate',{book:notebook.book,source,page,note});
-      if (notes.get(key)===note) notes.delete(key);
-      if (version===readVersion && get('page-note').value===note) get('note-status').textContent='已保存';
-    } catch(error) { if (version===readVersion) get('note-status').textContent=error.message; }
-  };
-  get('paging').onsubmit=e=>{
-    e.preventDefault();
-    if (reading && get('paging').reportValidity()) read(reading.source,get('page-number').valueAsNumber);
-  };
-  for (const btn of get('paging').querySelectorAll('[data-offset]')) {
-    btn.onclick=()=>{
-      if (!reading) return;
-      const target=Math.max(1,Math.min(reading.pages,reading.page+Number(btn.dataset.offset)));
-      read(reading.source,target);
-    };
-  }
+  get('quote-clear').onclick=()=>{ setQuote(null); get('lesson-question').focus(); };
   get('lesson-question').oninput=()=>draft.set(notebook.book,get('lesson-question').value);
   get('lesson-form').onsubmit=e=>{
     e.preventDefault();
     const question=get('lesson-question').value.trim();
-    if (!question) return;
-    perform('正在检索资料并生成回复…',async()=>{
+    if (question) sendLesson(question,quotes.get(notebook.book));
+  };
+  function sendLesson(question,item,translating=false) {
+    const status=translating?'正在翻译选段…':item?'正在解读选段…':'正在检索资料并生成回复…';
+    return perform(status,async()=>{
       const card=el('article','answer'), body=el('div'); body.id='lesson-preview';
-      card.append(el('h2','',question),body); const lessons=get('lessons'); lessons.append(card);
+      card.append(el('h2','',question));
+      if (item) card.append(el('blockquote','selected-passage',item.text));
+      card.append(body);
+      const lessons=get('lessons'); lessons.append(card);
       lessons.scrollTop=lessons.scrollHeight;
+      if (item && matchMedia('(max-width:900px)').matches) lessons.scrollIntoView({block:'center'});
       const token={}; askToken=token;
-      const priorOutput=output; setOutput(''); previewTab(true);
+      const priorOutput=output; setOutput('');
+      if (!item) previewTab(true);
       async function preview() {
         try {
           const {text}=await api('progress');
@@ -353,16 +300,23 @@
         } catch { /* The actual request reports its own errors. */ }
         if (token===askToken) setTimeout(preview,350);
       }
-      const source=Number(get('teach-source').value) || null;
       try {
+        const source=Number(get('teach-source').value) || null;
         const sources=[...get('compare-list').querySelectorAll(':checked')].map(n=>Number(n.value));
-        const result=api('ask',{book:notebook.book,question,source,sources});
+        const result=item ? api('selection',{
+          book:item.book, source:item.source, page:item.page, text:item.text,
+          action:translating?'translate':'ask', question:translating?'':question,
+        }) : api('ask',{book:notebook.book,question,source,sources});
         setTimeout(()=>{if (token===askToken) preview();},400);
         const next=await result;
-        if (get('lesson-question').value.trim()===question) { get('lesson-question').value=''; draft.delete(notebook.book); }
-        render(next); setOutput(next.lessons.at(-1).answer); lessons.scrollTop=lessons.scrollHeight;
+        if (!translating && get('lesson-question').value.trim()===question) {
+          get('lesson-question').value=''; draft.delete(notebook.book); setQuote(null);
+        }
+        const follow=lessons.scrollHeight-lessons.clientHeight-lessons.scrollTop<24;
+        render(next); setOutput(next.lessons.at(-1).answer);
+        if (follow) lessons.scrollTop=lessons.scrollHeight;
       } catch (error) { setOutput(priorOutput); throw error;
       } finally { askToken=null; card.remove(); }
     });
-  };
+  }
 })();

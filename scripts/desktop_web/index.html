@@ -7,7 +7,7 @@
   <link rel="icon" href="agent.svg" type="image/svg+xml">
   <link rel="stylesheet" href="console.css"><link rel="stylesheet" href="desktop.css">
   <link rel="stylesheet" href="study.css">
-  <script defer src="desktop.js"></script><script defer src="rules.js"></script><script defer src="study.js"></script>
+  <script defer src="desktop.js"></script><script defer src="rules.js"></script><script defer src="study_reader.js"></script><script defer src="study.js"></script>
 </head>
 <body>
 <a class="skip" href="#conversation">跳到对话</a>
@@ -113,36 +113,50 @@
 <main id="study" hidden>
   <aside class="book-rail">
     <h2>学习笔记本</h2>
-    <form id="book-create"><label for="book-name">新笔记本</label>
-      <input id="book-name" placeholder="学习主题" required maxlength="180"><button>创建</button>
+    <form id="book-create"><label for="book-name" class="sr-only">新笔记本名称</label>
+      <input id="book-name" placeholder="新笔记本主题" required maxlength="180">
+      <button title="创建笔记本" aria-label="创建笔记本">＋</button>
     </form>
     <nav id="book-list" aria-label="笔记本列表"></nav>
-      <section id="library" hidden><h2>资料库</h2>
-        <div class="study-actions"><button id="source-upload">上传资料</button><button id="papers-open">查找 arXiv 论文</button></div>
-        <div id="study-sources"></div>
-      </section>
+    <section id="library" hidden>
+      <div class="row"><h2>资料库</h2><small id="source-count"></small></div>
+      <div class="study-actions">
+        <button id="papers-open"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>查找 arXiv 论文</button>
+        <button id="source-upload"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>上传资料</button>
+      </div>
+      <div id="study-sources"></div>
+    </section>
   </aside>
   <section class="lesson-pane">
-    <header><h1 id="book-title">学习笔记本</h1>
+    <header><h1 id="book-title" tabindex="-1">学习笔记本</h1>
       <div class="study-fields" id="lesson-options" hidden>
-          <label>工作方式 <select id="teach-mode"></select></label>
-          <label>资料切分 <select id="study-chunking"><option value="fixed">固定窗口</option><option value="page_sentence">页内句段（超长滑窗）</option></select></label>
-          <label id="source-choice">来源 <select id="teach-source"></select></label>
-          <fieldset id="compare-list" hidden><legend>对照文献（选 2 至 8 篇）</legend></fieldset>
+        <label>工作方式<select id="teach-mode"></select></label>
+        <label id="source-choice">来源<select id="teach-source"></select></label>
+        <label>资料切分<select id="study-chunking"><option value="fixed">固定窗口</option><option value="page_sentence">页内句段（超长滑窗）</option></select></label>
+        <fieldset id="compare-list" hidden><legend>对照文献（选 2 至 8 篇）</legend></fieldset>
       </div>
     </header>
-    <div id="lessons"></div>
+    <div id="lessons" tabindex="0" aria-label="学习对话"></div>
     <form id="lesson-form" hidden>
-      <label for="lesson-question" id="question-label">向家教提问</label>
-      <textarea id="lesson-question" rows="2" maxlength="6000" required placeholder="想先学什么？也可以请家教出题或整理比较表。"></textarea>
-      <div class="row"><small><span id="study-retrieval"></span>提问会将问题、近期对话和检索片段发送给 <span id="study-model">当前模型</span>。</small><button class="send">发送</button></div>
+      <label for="lesson-question" id="question-label" class="sr-only">向家教提问</label>
+      <div id="lesson-quote" hidden>
+        <div><small id="quote-source"></small><p id="quote-text"></p></div>
+        <button type="button" id="quote-clear" class="icon-button" title="移除选段" aria-label="移除选段"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <textarea id="lesson-question" rows="2" maxlength="6000" required placeholder="想先学什么？"></textarea>
+      <div class="row"><small><span id="study-retrieval"></span><span id="study-disclosure">问题、近期对话和相关片段将发送给 </span><span id="study-model">当前模型</span></small><button class="send">发送</button></div>
     </form>
     <p id="study-status" role="status"></p>
   </section>
-    <div id="preview-divider" role="separator" aria-label="预览栏宽度" aria-orientation="vertical" aria-controls="reader" aria-valuemin="27" aria-valuemax="49" aria-valuenow="40" tabindex="0"></div>
-    <aside class="source-rail" id="reader" aria-label="预览">
-      <nav class="tabs" aria-label="预览内容"><button id="source-tab" aria-pressed="true">资料原文</button><button id="output-tab" aria-pressed="false">输出预览</button></nav>
-      <section id="source-preview"><h2 id="reader-title">资料原文</h2>
+  <div id="preview-divider" role="separator" aria-label="预览栏宽度" aria-orientation="vertical" aria-controls="reader" aria-valuemin="27" aria-valuemax="56" aria-valuenow="43" tabindex="0"></div>
+  <aside class="source-rail" id="reader" aria-label="预览">
+    <nav class="tabs" aria-label="预览内容">
+      <button id="source-tab" aria-pressed="true">资料原文</button><button id="output-tab" aria-pressed="false">输出预览</button>
+      <button id="reader-focus" aria-pressed="false" title="切换专注阅读"><svg class="icon" aria-hidden="true"><use href="#i-panelRight"/></svg><span>专注阅读</span></button>
+    </nav>
+    <section id="source-preview">
+      <h2 id="reader-title">资料原文</h2>
+      <div class="reading-tools">
         <form class="study-actions" id="paging" aria-label="预览导航" hidden>
           <button type="button" data-offset="-10">−10</button><button type="button" data-offset="-1">−1</button>
           <label><input id="page-number" type="number" min="1" step="1" required inputmode="numeric" aria-label="页码"> <span id="page-count"></span></label>
@@ -152,21 +166,49 @@
         <div id="pdf-zoom" class="study-actions" role="group" aria-label="PDF 缩放" hidden>
           <button id="zoom-out" type="button" aria-label="缩小">−</button><output id="zoom-level">100%</output>
           <button id="zoom-in" type="button" aria-label="放大">+</button><button id="zoom-fit" type="button">适应宽度</button>
-          <small id="zoom-error" role="status"></small>
+          <button id="text-mode" type="button" aria-pressed="false">文字视图</button>
         </div>
-        <blockquote id="passage" hidden></blockquote><div id="page-body">选择资料即可预览。</div>
-        <form id="annotation" hidden><label for="page-note">本页阅读笔记</label><textarea id="page-note" rows="3" maxlength="16000"></textarea><button>保存笔记</button><small id="note-status" role="status"></small></form>
-      </section>
-      <article class="answer" id="output-preview" hidden></article>
+      </div>
+      <small id="zoom-error" role="status"></small>
+      <blockquote id="passage" hidden></blockquote>
+      <div id="page-body" tabindex="0" aria-label="资料原文预览">选择资料即可预览。</div>
+      <div id="reading-actions" hidden>
+        <button id="selection-open" type="button" aria-controls="selection-menu">选段操作</button>
+        <small id="selection-tip" role="status"></small>
+        <button id="note-toggle" type="button" aria-expanded="false" aria-controls="annotation"><svg class="icon" aria-hidden="true"><use href="#i-pen"/></svg>页笔记</button>
+      </div>
+      <form id="annotation" hidden>
+        <label for="page-note" class="sr-only">本页阅读笔记</label>
+        <textarea id="page-note" rows="3" maxlength="16000" placeholder="记录这一页的想法…"></textarea>
+        <div class="row"><small id="note-status" role="status"></small><button>保存笔记</button></div>
+      </form>
+    </section>
+    <article class="answer" id="output-preview" tabindex="0" hidden></article>
   </aside>
+  <div id="selection-menu" role="group" aria-label="选段操作" hidden>
+    <small id="selection-info"></small>
+    <button id="selection-translate" type="button"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h12M9 2v3m4 0c-1 6-5 10-10 12M5 8c1 3 4 6 7 7m1 6 4-11 4 11m-6-4h4"/></svg>翻译为中文</button>
+    <button id="selection-ask" type="button"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>询问模型</button>
+    <button id="selection-copy" type="button"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></svg>复制原文</button>
+  </div>
 </main>
 <dialog id="papers" aria-labelledby="papers-title">
-  <div class="row"><h2 id="papers-title">查找 arXiv 论文</h2><button id="papers-close">关闭</button></div>
-  <form id="paper-form"><label for="paper-query">关键词、arXiv 编号、链接或学习目标</label>
-    <input id="paper-query" required maxlength="400" placeholder="例如 attention mechanism">
-    <div class="study-actions"><button value="search">搜索</button><button value="recommend">使用当前模型推荐</button><button value="direct">按编号直接加入</button></div>
+  <div class="row"><h2 id="papers-title">查找 arXiv 论文</h2><button id="papers-close" class="icon-button" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <form id="paper-form">
+    <label for="paper-query">研究主题或选论文的要求</label>
+    <textarea id="paper-query" rows="2" required maxlength="400" placeholder="例如，想读最近三个月大公司发表的智能体研究，优先有开源代码的论文"></textarea>
+    <div id="paper-examples" aria-label="示例要求">
+      <button type="button">想读近期大公司出的新论文</button><button type="button">找近半年适合入门的综述</button>
+    </div>
+    <div class="study-actions">
+      <button value="search">关键词搜索</button><button value="direct">按编号或链接加入</button>
+      <button class="send" value="recommend" title="Ctrl + Enter" aria-keyshortcuts="Control+Enter">用模型推荐</button>
+    </div>
+    <small>推荐会将要求、笔记本标题和候选标题、摘要片段发送给当前模型。关键词搜索和直接加入不调用模型。</small>
   </form>
-  <p id="paper-status" role="status"></p><div id="paper-results"></div>
+  <p id="paper-status" role="status"></p>
+  <div id="paper-summary" hidden></div>
+  <div id="paper-results" tabindex="0" aria-label="论文搜索结果"></div>
 </dialog>
 <dialog id="approval" aria-labelledby="confirmation-title">
   <h2 id="confirmation-title"></h2><p id="confirmation-body"></p>

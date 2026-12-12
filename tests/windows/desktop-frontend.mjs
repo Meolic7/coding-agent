@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { testStudyNotebook } from './study-frontend.mjs';
 
 const pageURL = new URL('../../scripts/desktop_web/index.html', import.meta.url).href;
 const screenshotDirectory = process.argv[2];
@@ -986,6 +987,7 @@ try {
   await resize(1340,820);
   assert.ok(!await visible('#inspector') && !await visible('#sessions') && await visible('#message'));
   console.log('Approval, layout, search and navigation passed.');
+  await testStudyNotebook({ evaluate, eventually, click, visible, resize, send, screenshotDirectory });
 } finally {
   if (browser) {
     await browser('Browser.close');
