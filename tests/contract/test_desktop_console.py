@@ -20,7 +20,9 @@ def test_desktop_console(tmp_path, monkeypatch):
     monkeypatch.setattr(ui, "ROOT", tmp_path)
     (tmp_path / "model.deepseek.toml").write_text(
         "[run]\nmax_model_turns=60\nmax_tool_calls=120\nmax_total_tokens=1000000\n"
+        '[context]\nstrategy="evidence_summary"\nmax_input_tokens=100000\n'
         "[model]\ncontext_window_tokens=1000000\nmax_input_tokens=100000\nmax_output_tokens=32768\n"
+        'provider="openai_compatible"\noutput_token_field="max_tokens"\nsupports_tools=true\n'
     )
     app = ui.DesktopController()
 
@@ -64,7 +66,8 @@ def test_desktop_console(tmp_path, monkeypatch):
             "connect_timeout_seconds": 27,
             "read_timeout_seconds": 78,
         }
-        assert app.action("settings", settings)["ok"]
+        result = app.action("settings", settings)
+        assert result["ok"], result.get("error")
         assert app.state()["settings"]["max_model_turns"] == 70
         reopened = ui.DesktopController()
         try:
