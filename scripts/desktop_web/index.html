@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-src 'none'">
-  <title>Coding Agent · 轨迹控制台</title>
+  <title>Coding Agent</title>
+  <link rel="icon" href="agent.svg" type="image/svg+xml">
   <link rel="stylesheet" href="console.css"><link rel="stylesheet" href="desktop.css">
   <link rel="stylesheet" href="study.css">
   <script defer src="desktop.js"></script><script defer src="rules.js"></script><script defer src="study.js"></script>
@@ -11,7 +12,7 @@
 <body>
 <a class="skip" href="#conversation">跳到对话</a>
 <header class="bar">
-  <div class="brand"><b class="mark" aria-hidden="true">›_</b> Coding Agent</div>
+  <div class="brand"><img class="mark" src="agent.svg" alt=""> Coding Agent</div>
   <div class="crumb"><i aria-hidden="true">/</i><b id="folder">未选择项目</b></div>
   <button type="button" id="project" class="quiet">选择项目…</button>
   <span class="study-crumb" hidden>学习笔记本</span>
@@ -27,7 +28,7 @@
     <h2 class="section-label">会话记录</h2><div id="sessions"></div>
     <div class="side-bottom"><h2 class="section-label">工作区设置</h2>
       <button class="setting" id="rules-open">已记住的规则</button>
-      <button class="setting" id="settings-open"><span>模型设置</span><strong id="model-name">DeepSeek</strong></button>
+      <button class="setting" id="settings-open"><span>模型设置</span><strong id="model-name"></strong></button>
       <button class="setting" id="mode-open"><span>写回审批</span><strong id="mode-name">手动审批</strong></button>
     </div>
   </aside>

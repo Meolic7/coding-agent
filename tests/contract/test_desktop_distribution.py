@@ -17,7 +17,13 @@ def test_desktop_distribution(tmp_path, monkeypatch):
         assert (root / name).is_file(), name
     scripts = root / "scripts"
     monkeypatch.syspath_prepend(str(scripts))
-    desktop = importlib.import_module("deepseek_desktop")
+    desktop = importlib.import_module("coding_agent_desktop")
+    assert importlib.import_module("deepseek_desktop") is desktop
+    assert "coding_agent_desktop.py" in (root / "启动 Coding Agent.cmd").read_text(encoding="utf-8")
+    from PIL import Image
+
+    with Image.open(scripts / "desktop_web" / "agent.ico") as icon:
+        assert {(16, 16), (32, 32), (48, 48), (256, 256)} <= icon.ico.sizes()
     monkeypatch.setattr(desktop, "STATE", tmp_path)
     profile = load_config(root / "model.deepseek.toml", tmp_path / "unused.toml")
     app = desktop.DesktopController()

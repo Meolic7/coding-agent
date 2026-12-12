@@ -52,9 +52,9 @@ Docker 镜像，模型与工具调用上限取自配置文件。加上 `-Json` �
 
 ## 添加模型服务
 
-双击桌面入口，打开「模型设置 → 模型 → 添加自定义模型…」。填写配置名称、Base URL、模型 ID 和该服务的 API Key。Base URL 填到 API 前缀，例如 `https://example.com/v1` 或 `http://127.0.0.1:1234/v1`。客户端会追加 `/chat/completions`。远程地址使用 HTTPS，本机回环服务可以留空密钥。
+双击「Coding Agent」，打开「模型设置 → 模型 → 添加自定义模型…」。选择 OpenAI Chat Completions 兼容协议或原生 Anthropic Messages，填写配置名称、Base URL、模型 ID 和该服务的 API Key。Base URL 填到 API 前缀，例如 `https://example.com/v1` 或 `http://127.0.0.1:1234/v1`。客户端按协议追加对应的接口路径。远程地址使用 HTTPS。OpenAI 兼容的本机回环服务可以留空密钥。
 
-模型服务需要支持 OpenAI Chat Completions 的流式响应和工具调用。按服务商规格填写上下文窗口及单轮输入、输出上限，选择对应的输出参数。对不接受 `stream_options.include_usage` 的服务可取消「请求流式用量」。
+模型服务需要支持所选协议的流式响应和工具调用。按服务商规格填写上下文窗口及单轮输入、输出上限，选择对应的输出参数。对不接受 `stream_options.include_usage` 的服务可取消「请求流式用量」。
 
 如果手头只有 Base URL 和 API Key，填完点「保存连接」即可。配置名称可选，模型 ID 可以稍后再填。下次添加模型时，在「已保存的连接」中选一项就能用对应的地址和密钥。同一地址有多把密钥时，可在保存前填写不同的配置名称，例如「个人」和「实验室」。
 

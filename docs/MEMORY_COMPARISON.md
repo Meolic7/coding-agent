@@ -6,7 +6,7 @@
 
 | 情形 | 下一次请求能拿到什么 |
 | --- | --- |
-| 在同一对话里继续 | 桌面传入上次运行 ID。系统沿当前分支读取 SQLite 中的用户要求、助手回复、工具调用和已有结果。默认 `evidence_summary` 在输入超限时保留用户要求、近期完整的调用与结果，并尽量给早期工具证据留出摘要空间。原始历史仍在库中。[桌面发送入口](../scripts/deepseek_desktop.py) · [会话历史](../src/coding_harness/context/history.py) · [上下文构建](../src/coding_harness/context/views.py) |
+| 在同一对话里继续 | 桌面传入上次运行 ID。系统沿当前分支读取 SQLite 中的用户要求、助手回复、工具调用和已有结果。默认 `evidence_summary` 在输入超限时保留用户要求、近期完整的调用与结果，并尽量给早期工具证据留出摘要空间。原始历史仍在库中。[桌面发送入口](../scripts/coding_agent_desktop.py) · [会话历史](../src/coding_harness/context/history.py) · [上下文构建](../src/coding_harness/context/views.py) |
 | 点「新对话」，选回同一项目 | 桌面从新的会话开始。当前 DeepSeek 配置没有启用项目记忆，模型设置也没有记忆管理入口。在一次聊天里说“每次改完先测试，再单独提交”只会作为该会话的用户消息保存。[桌面配置](../model.deepseek.toml) · [运行时装配](../src/coding_harness/bootstrap.py) |
 | 显式登记并启用项目记忆 | CLI 可把已有工具证据登记到本机 SQLite。支持指定格式的 pytest 或 Python 构建命令、对应的历史非零退出、已观察到的目录结构，以及用户确认保留的具体文件。可检查、禁用和删除。普通偏好、自由文本项目约定尚无可保存的条目类型。[记忆说明](MEMORY.md) · [登记及管理](../src/coding_harness/memory/service.py) · [配置示例](../examples/project-memory.toml) |
 

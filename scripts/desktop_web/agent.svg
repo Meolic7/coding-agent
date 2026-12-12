@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="256" height="256" viewBox="0 0 128 128">
+  <title>Coding Agent</title>
+  <defs>
+    <linearGradient id="tile" x1=".2" y1="0" x2=".85" y2="1">
+      <stop stop-color="#6688ff"/>
+      <stop offset=".52" stop-color="#4359e4"/>
+      <stop offset="1" stop-color="#3233ac"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="0" y1="1" x2=".75" y2=".05">
+      <stop stop-color="#b8d8ff"/>
+      <stop offset=".72" stop-color="#fff"/>
+    </linearGradient>
+    <path id="blade" d="M-11-13 6-40Q8-44 12-43C19-41 26-37 30-33Q32-31 29-30L3-13Q1-12-2-12Z"/>
+  </defs>
+  <path fill="url(#tile)" d="M64 2C90 2 104 2 115 13S126 38 126 64 126 104 115 115 90 126 64 126 24 126 13 115 2 90 2 64 2 24 13 13 38 2 64 2Z"/>
+  <g transform="translate(61 64) rotate(5)" fill="url(#fold)">
+    <use xlink:href="#blade"/>
+    <use xlink:href="#blade" transform="rotate(-45)"/>
+    <use xlink:href="#blade" transform="rotate(-90)"/>
+    <use xlink:href="#blade" transform="rotate(-135)"/>
+    <use xlink:href="#blade" transform="rotate(-180)"/>
+    <use xlink:href="#blade" transform="rotate(-225)"/>
+    <use xlink:href="#blade" transform="rotate(-270)"/>
+  </g>
+  <path fill="#fff" d="M98 37Q101 49 112 51Q115 52 112 53Q101 55 98 67Q97 70 96 67Q93 55 82 53Q79 52 82 51Q93 49 96 37Q97 34 98 37Z"/>
+</svg>

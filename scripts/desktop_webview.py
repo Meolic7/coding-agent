@@ -107,6 +107,8 @@ def run_webview(controller, page_dir):
 
     page_dir = Path(page_dir).resolve(strict=True)
     for asset in (
+        "agent.ico",
+        "agent.svg",
         "index.html",
         "console.css",
         "desktop.css",
@@ -121,7 +123,7 @@ def run_webview(controller, page_dir):
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
     bridge = _ConsoleBridge(controller)
     window = webview.create_window(
-        "Coding Agent · 轨迹控制台",
+        "Coding Agent",
         # Begin with no URL. WebView2 must install the virtual origin before the first
         # navigation, otherwise its default handler may send a real DNS request.
         html="<!doctype html><title>Coding Agent</title>",
@@ -192,7 +194,7 @@ def run_webview(controller, page_dir):
     window.events.loaded += load_console
     window.events.closing += closing
     try:
-        webview.start(gui="edgechromium", private_mode=True)
+        webview.start(gui="edgechromium", private_mode=True, icon=str(page_dir / "agent.ico"))
         if webview.renderer != "edgechromium":
             raise RuntimeError(
                 "请安装或修复 Microsoft Edge WebView2 Runtime，再打开 Coding Agent。"

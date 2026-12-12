@@ -185,7 +185,7 @@ function chat() {
     const entry = el('article',user ? 'user-message' : 'answer');
     const head = el('div',user ? 'row' : 'by');
     if (!user) {
-      const mark = el('b','mark small-mark','›_'); mark.setAttribute('aria-hidden','true'); head.append(mark);
+      const mark = el('img','mark small-mark'); mark.src='agent.svg'; mark.alt=''; head.append(mark);
     }
     head.append(el('strong','',user ? '你' : 'Coding Agent'));
     if (!user && state.live && index === state.messages.length - 1) {

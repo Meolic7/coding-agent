@@ -34,7 +34,7 @@ button:disabled { cursor: default; color: var(--muted); background: var(--wash) 
 .bar,.brand,.crumb,.by,.row,.setting,.file,.tabs,.review,.step>summary,.tool>summary { display: flex; align-items: center; gap: 8px }
 .bar { height: 56px; padding: 0 24px; gap: 16px; border-bottom: 1px solid var(--line) }
 .brand { font-size: 18px; font-weight: 650; letter-spacing: -.03em }
-.mark { display: inline-grid; place-items: center; background: var(--ink); color: var(--on-ink); width: 25px; height: 25px; font: bold 17px/1 var(--mono); border-radius: 3px }
+.mark { display:block; width:28px; height:28px }
 .crumb { gap: 16px; color: var(--muted) }
 .crumb i { font-style: normal } .crumb b { font: 13px var(--mono) } .preview,.by time { margin-left: auto }
 .app-frame { height: calc(100dvh - 56px); display: grid; grid-template-columns: clamp(175px,16vw,240px) minmax(0,1fr) clamp(300px,25vw,420px) }
