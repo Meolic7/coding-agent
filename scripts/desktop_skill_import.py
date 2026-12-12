@@ -24,8 +24,8 @@ from coding_harness.tools.schema import relative_path
 
 _LIMITS = WorkspaceLimits(max_entries=256, max_total_bytes=16 * 1024 * 1024)
 _POLICY = "agents/openai.yaml"
-_EXISTS = "项目已有同名技能或目录，未覆盖。请先处理同名目录。"
-_CHANGED = "技能文件或项目目录在预览后发生变化，请重新选择并确认。"
+_EXISTS = "目标位置已有同名技能或目录，未覆盖。请先处理同名目录。"
+_CHANGED = "技能文件或目标目录在预览后发生变化，请重新选择并确认。"
 
 
 def _bundle(source: Path, kind: str) -> dict[str, bytes]:
@@ -196,7 +196,7 @@ def _inspect(
     except FileExistsError:
         raise ValueError(_EXISTS) from None
     except BlockingIOError:
-        raise ValueError("项目正在写入，稍后请重试。") from None
+        raise ValueError("目标位置正在写入，稍后请重试。") from None
     except WorkspaceError:
         raise ValueError(
             "无法读取技能文件夹，请检查目录和文件名。最多 256 个条目、总计 16 MiB。"

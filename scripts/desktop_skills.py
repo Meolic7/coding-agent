@@ -1,4 +1,4 @@
-"""Display project skills as they will appear in the next desktop task."""
+"""Merge project and global skills for the next desktop task."""
 
 from __future__ import annotations
 
@@ -16,7 +16,13 @@ import yaml
 from coding_harness.contracts.workspace import ChangeSet, FileChange, WorkspaceLimits
 from coding_harness.evaluation.files import EvaluationDirectory
 from coding_harness.runtime.frozen_export import read_frozen_export
-from coding_harness.runtime.project_skills import NAME, Skill, parse_header, parse_policy
+from coding_harness.runtime.project_skills import (
+    GLOBAL_PREFIX,
+    NAME,
+    Skill,
+    parse_header,
+    parse_policy,
+)
 from coding_harness.runtime.windows_files import WindowsFiles
 from coding_harness.runtime.workspaces import excluded
 
@@ -29,18 +35,67 @@ class SkillList:
     items: list[Skill]
     skipped: dict[str, str]
     pending: frozenset[str]
+    alias_conflict: bool = False
 
     def check_available(self, name: str) -> None:
         if name in self.pending:
             raise ValueError("本次会话的补丁已涉及同名技能，请先处理补丁或选择其他名称。")
         if name in self.skipped or any(item.name == name for item in self.items):
-            raise ValueError("项目已存在同名技能，未覆盖。")
+            raise ValueError("目标位置已存在同名技能，未覆盖。")
+
+
+@dataclass(frozen=True)
+class SkillCatalog:
+    project: SkillList
+    shared: SkillList
+
+    @classmethod
+    def read(cls, state: Path, project: Path | None, parent: Path | None) -> SkillCatalog:
+        # A list operation must never create the application data directory.
+        empty = SkillList([], {}, frozenset())
+        try:
+            shared = list_skills(state) if state.exists() else empty
+        except (OSError, ValueError):
+            # The runtime also skips an unsafe library without disabling project skills.
+            shared = SkillList(
+                [], {"全局技能库": "无法安全读取，请检查链接和访问权限。"}, frozenset()
+            )
+        return cls(list_skills(project, parent) if project else empty, shared)
+
+    def check_import(self, scope: str, name: str) -> bool:
+        """Reject duplicates in the target, report shadowing across the two scopes."""
+        target, other = (
+            (self.shared, self.project) if scope == "global" else (self.project, self.shared)
+        )
+        target.check_available(name)
+        return any(item.name == name for item in other.items)
 
     def response(self) -> dict[str, object]:
+        local = {item.name for item in self.project.items}
+        shared = {item.name for item in self.shared.items}
+        items = [
+            dict(asdict(item), scope="project", shadows_global=item.name in shared)
+            for item in self.project.items
+        ]
+        notices = []
+        if self.project.pending:
+            notices.append("已合并当前会话补丁中的技能变更。")
+        if self.project.alias_conflict:
+            notices.append(f"当前项目占用了 {GLOBAL_PREFIX} 路径，全局技能在此项目中已暂停。")
+        else:
+            items.extend(
+                dict(asdict(item), scope="global", path=f"{GLOBAL_PREFIX}{item.name}/SKILL.md")
+                for item in self.shared.items
+                if item.name not in local
+            )
         return {
-            "items": [asdict(skill) for skill in self.items],
-            "skipped": [{"name": name, "reason": reason} for name, reason in self.skipped.items()],
-            "notice": "已合并当前会话补丁中的技能变更。" if self.pending else "",
+            "items": items,
+            "skipped": [
+                {"name": name, "reason": reason, "scope": scope}
+                for scope, skills in (("project", self.project), ("global", self.shared))
+                for name, reason in skills.skipped.items()
+            ],
+            "notice": "\n".join(notices),
         }
 
 
@@ -72,22 +127,26 @@ def _directories(project: Path) -> set[str]:
     except FileNotFoundError:
         return set()
     except OSError as exc:
-        raise ValueError("无法安全读取项目的 .agents/skills 目录，请检查链接和访问权限。") from exc
+        raise ValueError("无法安全读取 .agents/skills 目录，请检查链接和访问权限。") from exc
     return names
 
 
-def _overlay(parent: Path | None, project: Path) -> dict[str, FileChange]:
+def _overlay(parent: Path | None, project: Path) -> tuple[dict[str, FileChange], bool]:
     if not parent:
-        return {}
+        return {}, False
     # Most tasks have no skill edits. Do not read the whole repository on every '$'.
     with EvaluationDirectory(parent / "changes") as directory:
         metadata = ChangeSet.model_validate(directory.read_json("changes.json", 8 << 20))
+    added_alias = any(
+        c.new_hash is not None and c.path.split("/", 1)[0].casefold() == GLOBAL_PREFIX.rstrip("/")
+        for c in metadata.changes
+    )
     if not any(c.path.casefold().startswith(_ROOT) for c in metadata.changes):
-        return {}
+        return {}, added_alias
     baseline, patch, _ = read_frozen_export(parent, require_default_exclusions=False)
     if Path(baseline.source_root_ref) != project:
         raise ValueError("会话补丁与当前项目不匹配。")
-    return {c.path: c for c in patch.changes if c.path.startswith(_ROOT)}
+    return {c.path: c for c in patch.changes if c.path.startswith(_ROOT)}, added_alias
 
 
 def _read(
@@ -114,7 +173,7 @@ def _read(
 
 
 def list_skills(project: Path, parent: Path | None = None) -> SkillList:
-    changes = _overlay(parent, project)
+    changes, added_alias = _overlay(parent, project)
     pending = frozenset(path.split("/")[2] for path in changes)
     names = _directories(project) | pending
     found = []
@@ -143,4 +202,6 @@ def list_skills(project: Path, parent: Path | None = None) -> SkillList:
                     if type(exc) is ValueError
                     else "请检查文件类型、大小和 UTF-8 YAML 格式。"
                 )
-    return SkillList(found, skipped, pending)
+    return SkillList(
+        found, skipped, pending, added_alias or os.path.lexists(project / GLOBAL_PREFIX)
+    )

@@ -108,6 +108,7 @@ def launch_task(project, task, budget, announce, *, model_options=None):
         "HARNESS_DESKTOP_ENVIRONMENT": "1",
         "HARNESS_DESKTOP_STREAM": "1",
         "HARNESS_DESKTOP_RULES": "1",
+        "HARNESS_DESKTOP_SKILLS": "1",
         "HARNESS_DESKTOP_EXPERIENCE": "1",
         "PSModulePath": str(powershell.parent / "Modules"),
     }
@@ -1228,8 +1229,13 @@ class DesktopController:
             raise ValueError("项目或会话已切换，请重新打开技能面板。")
         if data.get("operation") != "list" and (self._job or self._environment_busy):
             raise ValueError("请等待当前操作完成后再导入技能。")
+        scope = data.get("scope", "project")
+        if scope not in ("project", "global"):
+            raise ValueError("请选择仅当前项目或所有项目。")
         if not self.project:
-            raise ValueError("请先选择项目。")
+            if data.get("operation") != "list" and scope != "global":
+                raise ValueError("请先选择项目，或将导入范围设为所有项目。")
+            return None, self.sid, None, scope
         project = Path(self.project)
         if project.resolve(strict=True) != project or not project.is_dir():
             raise ValueError("项目目录已变化，请重新选择。")
@@ -1244,52 +1250,58 @@ class DesktopController:
             head = STATE / "runs" / self.sessions[self.sid][0][0]
             if (head / "changes/changes.json").exists():
                 parent = head
-        return project, self.sid, parent
+        return project, self.sid, parent, scope
 
     def _skills(self, data):
         from desktop_skill_import import prepare_import
-        from desktop_skills import list_skills
+        from desktop_skills import SkillCatalog
 
         op = data.get("operation")
         if op not in {"list", "choose", "import"}:
             raise ValueError("未知技能操作。")
         with self._lock:
-            if not self.project and op == "list":
-                return dict(ok=True, skills=dict(items=[], skipped=[], notice="请先选择项目。"))
-            scope = self._skill_scope(data)
-            project, _, parent = scope
+            if op != "list":
+                pending, self._skill_import = self._skill_import, None
+            binding = self._skill_scope(data)
+            project, _, parent, scope = binding
             if op == "choose":
-                self._skill_import = None
                 kind = data.get("kind")
                 if kind not in {"file", "folder"}:
                     raise ValueError("请选择导入方式。")
                 picker = self.choose_skill_file if kind == "file" else self.choose_directory
             elif op == "import":
-                pending, self._skill_import = self._skill_import, None
-                if not pending or pending[:2] != (scope, data.get("token")):
+                if not pending:
                     raise ValueError("预览已失效，请重新选择技能并确认。")
-                plan = pending[2]
+                expected, token, plan, prior_visibility = pending
+                if expected != binding or token != data.get("token"):
+                    raise ValueError("预览已失效，请重新选择技能并确认。")
 
         # Only the native picker supplies host paths. Never accept a path from WebView JSON.
         if op == "choose":
             if picker is None:
                 raise ValueError("当前窗口无法选择技能。")
-            path = picker() if kind == "file" else picker(str(project))
+            path = picker() if kind == "file" else picker(str(project or ""))
             if not path:
                 return dict(ok=True, cancelled=True)
-            plan = prepare_import(project, Path(path), kind)
-        skills = list_skills(project, parent)
+            if scope == "global":
+                STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+            plan = prepare_import(STATE if scope == "global" else project, Path(path), kind)
+        skills = SkillCatalog.read(STATE, project, parent)
         with self._lock:
-            if self._skill_scope(data) != scope:
+            if self._skill_scope(data) != binding:
                 raise ValueError("会话已变化，请刷新后重试。")
             if op == "list":
                 return dict(ok=True, skills=skills.response())
-            skills.check_available(plan.name)
+            shadowed = skills.check_import(scope, plan.name)
+            visibility = shadowed, skills.project.alias_conflict
             if op == "choose":
                 token = new_id("skill")
-                self._skill_import = scope, token, plan
+                self._skill_import = binding, token, plan, visibility
                 preview = dict(
                     token=token,
+                    scope=scope,
+                    shadowed=shadowed,
+                    alias_conflict=skills.project.alias_conflict,
                     name=plan.name,
                     description=plan.description,
                     implicit=plan.implicit,
@@ -1299,9 +1311,16 @@ class DesktopController:
                     destination=str(plan.destination),
                 )
                 return dict(ok=True, skills=skills.response(), preview=preview)
+            if visibility != prior_visibility:
+                raise ValueError("当前项目的技能可用性已变化，请重新选择并确认。")
             plan.install()
             self.revision += 1
-        return dict(ok=True, skills=list_skills(project, parent).response(), imported=plan.name)
+        return dict(
+            ok=True,
+            skills=SkillCatalog.read(STATE, project, parent).response(),
+            imported=plan.name,
+            scope=scope,
+        )
 
     def _environment(self, data):
         from desktop_environment import environment_action
