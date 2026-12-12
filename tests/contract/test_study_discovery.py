@@ -121,6 +121,24 @@ def test_bad_dates_do_not_silently_disable_filter(discovery: Any) -> None:
     assert not requests
 
 
+def test_arxiv_throttle_is_distinct_from_a_model_error(
+    discovery: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    services, _, prompts, _ = discovery
+    study = importlib.import_module("study_desktop")
+    app = study.StudyDesktop(tmp_path / "library.db", lambda: "mock", lambda: None, lambda: None)
+
+    def throttled(*_args: Any) -> bytes:
+        req = httpx.Request("GET", "https://export.arxiv.org/api/query")
+        httpx.Response(429, request=req).raise_for_status()
+        raise AssertionError
+
+    monkeypatch.setattr(services, "arxiv_get", throttled)
+    with pytest.raises(ValueError, match="arXiv.*429.*稍后"):
+        app.action("search", {"query": "language models"})
+    assert not prompts and not app.busy
+
+
 def test_direct_search_stays_model_free(discovery: Any) -> None:
     services, requests, prompts, _ = discovery
     papers = services.search("https://arxiv.org/abs/2502.00002v2")

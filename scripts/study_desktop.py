@@ -57,6 +57,8 @@ class StudyDesktop:
             return self._dispatch(self._library, name, data)
         except httpx.HTTPStatusError as exc:
             site = exc.request.url.host
+            if site in {"export.arxiv.org", "arxiv.org"} and exc.response.status_code == 429:
+                raise ValueError("arXiv 暂时限制了请求频率（429），请稍后重试。") from None
             raise ValueError(
                 f"{site} 返回 HTTP {exc.response.status_code}，请检查服务或凭据后重试。"
             ) from None
