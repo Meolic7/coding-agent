@@ -597,13 +597,17 @@ def _assemble_docker(
 ) -> tuple[Application, Run, DockerWorkspace]:
     runner = DockerRunner(config.sandbox, report, run.run_id, client or DockerCLI(), artifacts)
     workspace = DockerWorkspace(runner, state_dir, store)
-    if (
-        os.environ.get("HARNESS_DESKTOP_RULES") == "1"
+    desktop_run = (
+        any(
+            os.environ.get("HARNESS_DESKTOP_" + feature) == "1"
+            for feature in ("RULES", "ENVIRONMENT", "EXPERIENCE")
+        )
         and isinstance(project, Path)
         and run.purpose == "agent"
         and expected_baseline is None
         and not any(e.kind == "run.registered_trial" for e in store.events(run.run_id))
-    ):
+    )
+    if desktop_run and os.environ.get("HARNESS_DESKTOP_RULES") == "1":
         project_id = store.read_session(run.session_id).project_id
         store.publish_task_context(
             run.run_id,
@@ -618,13 +622,7 @@ def _assemble_docker(
         )
         rules, notice = load_saved_rules(state_dir, project_id)
         bind_rules(store, run.run_id, rules, notice)
-    desktop_environment = (
-        os.environ.get("HARNESS_DESKTOP_ENVIRONMENT") == "1"
-        and isinstance(project, Path)
-        and run.purpose == "agent"
-        and expected_baseline is None
-        and not any(e.kind == "run.registered_trial" for e in store.events(run.run_id))
-    )
+    desktop_environment = desktop_run and os.environ.get("HARNESS_DESKTOP_ENVIRONMENT") == "1"
     dependencies = (
         DependencyApproval(store, runner, ImageCache(state_dir, report.image_id, runner.client))
         if desktop_enabled()
@@ -705,6 +703,7 @@ def _assemble_docker(
             context_window_tokens=context_window_tokens,
             max_output_tokens=max_output_tokens,
             state_dir=state_dir,
+            desktop_experience=desktop_run and os.environ.get("HARNESS_DESKTOP_EXPERIENCE") == "1",
             summarizer=StructuredSummarizer(store, config.context, model, model_budget)
             if config.context is not None
             and config.context.strategy == "structured_summary"
@@ -866,11 +865,17 @@ def _build_context(
     max_output_tokens: int = 0,
     state_dir: Path | None = None,
     summarizer: StructuredSummarizer | None = None,
+    desktop_experience: bool = False,
 ) -> ContextManager:
     if config.context is None:
         return HistoryContext(store)
     if config.memory is not None and state_dir is None:
         raise ValueError("Memory context requires its control directory")
+    provider = None
+    if desktop_experience and state_dir is not None and config.memory is None:
+        from coding_harness.memory.experience_context import ExperienceContext
+
+        provider = ExperienceContext(store, state_dir).for_run
     return BoundedHistoryContext(
         store,
         config.context,
@@ -895,6 +900,7 @@ def _build_context(
         )
         if config.memory is not None and state_dir is not None
         else None,
+        augmenter_provider=provider,
         summarizer=summarizer,
     )
 

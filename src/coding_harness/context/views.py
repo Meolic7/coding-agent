@@ -39,10 +39,12 @@ class BoundedHistoryContext:
         max_output_tokens: int = 0,
         max_input_tokens: int | None = None,
         augmenter: ContextAugmenter | None = None,
+        augmenter_provider: Callable[[str], ContextAugmenter | None] | None = None,
         summarizer: StructuredSummarizer | None = None,
     ) -> None:
         self.store, self.config = store, config
         self.augmenter = augmenter
+        self.augmenter_provider = augmenter_provider
         self.summarizer = summarizer
         self.limit = min(config.max_input_tokens, max_input_tokens or config.max_input_tokens)
         if context_window_tokens is not None:
@@ -136,6 +138,7 @@ class BoundedHistoryContext:
             self._set_envelope(tools)
             self.bound_tools = tools
             self._pinned.clear()
+        augmenter = self.augmenter_provider(run_id) if self.augmenter_provider else self.augmenter
         limit = self._turn_limit(run_id)
         original = session_prefix(self.store, self.store.read_run(run_id)) + self.store.messages(
             run_id
@@ -164,7 +167,7 @@ class BoundedHistoryContext:
 
         # Reuse a previously compacted evidence prefix while appending new turns keeps the KV cache
         # prefix stable instead of re-summarizing and invalidating the cache on every turn.
-        if compression and self.augmenter is None and run_id in self._pinned:
+        if compression and augmenter is None and run_id in self._pinned:
             pinned_source_ids, pinned_view = self._pinned[run_id]
             prefix_len = len(pinned_source_ids)
             if (
@@ -342,10 +345,10 @@ class BoundedHistoryContext:
                         run_id, "context.observations_masked", {"messages": dict(bindings)}
                     )
                     estimated = self.estimate(selected)
-            if self.augmenter is None:
+            if augmenter is None:
                 self._pinned[run_id] = ([m.message_id for m in original], list(selected))
-        if self.augmenter is not None:
-            selected = await self.augmenter.augment(run_id, selected, self.estimate, limit)
+        if augmenter is not None:
+            selected = await augmenter.augment(run_id, selected, self.estimate, limit)
             message_groups(selected, run_id)
             estimated = estimate_view(selected)
             if estimated > limit:

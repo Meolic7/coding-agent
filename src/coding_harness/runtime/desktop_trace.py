@@ -552,6 +552,33 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                 f"\n依据　{basis}"
             )
             steps.append(Step(event.event_id, "", "触发上下文压缩", "", detail))
+        elif event.kind == "experience.recorded":
+            count = data.get("count", 0)
+            title = f"已记录 {count} 条项目经验" if count else "没有可新增的项目经验"
+            steps.append(Step(event.event_id, "", title, when, pretty(data)))
+        elif event.kind == "context.experience_selected":
+            note = data.get("message")
+            if isinstance(note, dict):
+                try:
+                    observation = Message.model_validate_json(json.dumps(note))
+                    if observation.run_id == rid and observation.message_id.startswith(
+                        "experience_view_"
+                    ):
+                        by_id[observation.message_id] = observation
+                except ValueError:
+                    pass
+            items = data.get("items")
+            count = len(items) if isinstance(items, list) else 0
+            experience_reason = {
+                "SELECTED": f"引用 {count} 条",
+                "EMPTY": "尚无记录",
+                "NO_MATCH": "无相关经验",
+                "STALE": "文件、环境或证据已变化",
+                "BUDGET": "上下文空间不足",
+                "MUTATED": "工作区可能已变更，停止引用",
+            }.get(str(data.get("reason")), "暂不可用，已跳过")
+            detail = pretty({key: value for key, value in data.items() if key != "message"})
+            steps.append(Step(event.event_id, "", "项目经验 · " + experience_reason, when, detail))
         elif event.kind == "context.compacted":
             derived: Message | None
             encoded = json.dumps(data["record"])
