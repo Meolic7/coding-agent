@@ -1,0 +1,276 @@
+"""Optional desktop observations. Independent of manual rules and the execution ledger."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from collections.abc import Iterator, Sequence
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Literal
+
+from pydantic import AwareDatetime, Field
+
+from coding_harness.contracts.memory import Digest
+from coding_harness.contracts.types import Contract, content_hash, utc_now
+from coding_harness.memory.experience_rank import Candidate, expired, importance
+
+CAPACITY = 64
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS controls (
+    scope TEXT PRIMARY KEY, enabled INTEGER NOT NULL, revision INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS entries (
+    project TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY(project,id)
+);
+"""
+_STALE = "项目经验已变化，请重新打开面板后确认。"
+
+
+@dataclass(frozen=True)
+class Settings:
+    enabled: bool
+    project_enabled: bool
+    version: str
+    has_project: bool
+
+    @property
+    def active(self) -> bool:
+        return self.enabled and self.project_enabled and self.has_project
+
+
+class Entry(Contract):
+    project: Digest
+    kind: Literal["test", "build", "failure", "recovery", "change", "structure"]
+    summary: str = Field(min_length=1, max_length=512)
+    terms: tuple[str, ...] = Field(max_length=128)
+    source: str = Field(pattern=r"^run_[a-f0-9]{32}$")
+    attempt_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
+    manifest_hash: Digest
+    image_id: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+    policy_revision: str
+    environment: str
+    evidence_hash: Digest
+    created: AwareDatetime
+    occurrences: int = Field(default=1, ge=1)
+    uses: int = Field(default=0, ge=0)
+    last_use: str = ""
+
+    @property
+    def id(self) -> str:
+        return content_hash(
+            json.dumps(
+                [
+                    self.project,
+                    self.kind,
+                    self.summary,
+                    self.terms,
+                    self.manifest_hash,
+                    self.image_id,
+                    self.policy_revision,
+                    self.environment,
+                ]
+            )
+        )
+
+    def candidate(self) -> Candidate:
+        return Candidate(
+            self.id, self.kind, self.summary, self.terms, self.created, self.uses, self.occurrences
+        )
+
+    def matches(self, other: Entry) -> bool:
+        return self.model_dump(exclude={"occurrences", "uses", "last_use"}) == other.model_dump(
+            exclude={"occurrences", "uses", "last_use"}
+        )
+
+
+class ExperienceStore:
+    """A per-control-directory ledger. A stale confirmation can never re-enable a switch."""
+
+    def __init__(self, state: Path, project: str | None):
+        if project is not None and not re.fullmatch("[0-9a-f]{64}", project):
+            raise ValueError("无效的项目标识。")
+        self.project = project
+        self.path = state / "desktop-experience.sqlite3"
+
+    @contextmanager
+    def _db(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+        if self.path.is_symlink():
+            raise ValueError("项目经验库路径异常。")
+        if write:
+            self.path.parent.mkdir(exist_ok=True, parents=True, mode=0o700)
+        uri = self.path.absolute().as_uri() + ("?mode=rwc" if write else "?mode=ro")
+        with closing(sqlite3.connect(uri, uri=True, timeout=1, isolation_level=None)) as db:
+            if write:
+                db.executescript(_SCHEMA)
+                db.execute("BEGIN IMMEDIATE")
+            else:
+                db.execute("BEGIN")
+            with db:
+                yield db
+
+    def _settings(self, db: sqlite3.Connection | None) -> Settings:
+        controls = (
+            {}
+            if db is None
+            else {
+                key: (bool(value), rev)
+                for key, value, rev in db.execute(
+                    "SELECT scope,enabled,revision FROM controls WHERE scope IN ('*',?)",
+                    (self.project,),
+                )
+            }
+        )
+        enabled, global_rev = controls.get("*", (False, 0))
+        project_enabled, rev = controls.get(self.project, (True, 0))
+        version = content_hash(f"{self.project}:{global_rev}:{rev}")
+        return Settings(enabled, project_enabled, version, self.project is not None)
+
+    def settings(self) -> Settings:
+        if not self.path.exists():
+            return self._settings(None)
+        with self._db() as db:
+            return self._settings(db)
+
+    @staticmethod
+    def _bump(db: sqlite3.Connection, scope: str, enabled: bool) -> None:
+        db.execute(
+            "INSERT INTO controls VALUES(?,?,1) ON CONFLICT(scope) DO UPDATE SET "
+            "revision=revision+1, enabled=excluded.enabled",
+            (scope, int(enabled)),
+        )
+
+    def configure(self, version: str, enabled: bool, project_enabled: bool) -> None:
+        if type(enabled) is not bool or type(project_enabled) is not bool:
+            raise ValueError("请明确选择是否启用项目经验。")
+        with self._db(write=True) as db:
+            settings = self._settings(db)
+            if settings.version != version:
+                raise ValueError(_STALE)
+            if settings.enabled != enabled:
+                self._bump(db, "*", enabled)
+            if self.project and settings.project_enabled != project_enabled:
+                self._bump(db, self.project, project_enabled)
+
+    def forget(self, version: str, entry_id: str | None) -> None:
+        if not self.project:
+            raise ValueError("请先选择项目。")
+        with self._db(write=True) as db:
+            settings = self._settings(db)
+            if settings.version != version:
+                raise ValueError(_STALE)
+            if entry_id is None:
+                db.execute("DELETE FROM entries WHERE project=?", (self.project,))
+            elif (
+                db.execute(
+                    "DELETE FROM entries WHERE project=? AND id=?", (self.project, entry_id)
+                ).rowcount
+                != 1
+            ):
+                raise ValueError(_STALE)
+            self._bump(db, self.project, settings.project_enabled)
+
+    def _rows(self, db: sqlite3.Connection) -> list[Entry]:
+        rows = db.execute(
+            "SELECT id,data FROM entries WHERE project=? ORDER BY id LIMIT ?",
+            (self.project, CAPACITY + 1),
+        )
+        items = []
+        for key, raw in rows:
+            entry = Entry.model_validate_json(raw)
+            if entry.project != self.project or key != entry.id:
+                raise ValueError("项目经验校验失败。")
+            items.append(entry)
+        if len(items) > CAPACITY:
+            raise ValueError("项目经验条目超过容量。")
+        return items
+
+    def inspect(self, *, manage: bool = False) -> tuple[Settings, list[Entry]]:
+        if not self.path.exists():
+            return self._settings(None), []
+        with self._db() as db:
+            settings = self._settings(db)
+            if self.project and (manage or settings.active):
+                return settings, self._rows(db)
+            return settings, []
+
+    def record(
+        self, version: str, observations: Sequence[Entry], now: datetime | None = None
+    ) -> int:
+        """Atomic recheck after extraction. Published runs are idempotent."""
+        if not self.project or not self.path.exists():
+            return 0
+        now = now or utc_now()
+        with self._db(write=True) as db:
+            settings = self._settings(db)
+            if not settings.active or settings.version != version:
+                return 0
+            before = {row.id: row for row in self._rows(db)}
+            after = {k: v for k, v in before.items() if not expired(v.candidate(), now)}
+            changed = set()
+            for item in observations:
+                if item.project != self.project:
+                    raise ValueError("项目经验与当前项目不匹配。")
+                if expired(item.candidate(), now):
+                    continue
+                prior = after.get(item.id)
+                if prior:
+                    if prior.source == item.source or prior.created > item.created:
+                        continue
+                    item = item.model_copy(
+                        update={
+                            "occurrences": prior.occurrences + 1,
+                            "uses": prior.uses,
+                            "last_use": prior.last_use,
+                        }
+                    )
+                after[item.id] = item
+                changed.add(item.id)
+            if len(after) > CAPACITY:
+                top = sorted(
+                    after.values(),
+                    key=lambda v: (importance(v.candidate(), now), v.created, v.id),
+                    reverse=True,
+                )
+                after = {v.id: v for v in top[:CAPACITY]}
+            for key in before.keys() - after.keys():
+                db.execute("DELETE FROM entries WHERE project=? AND id=?", (self.project, key))
+            for key in changed & after.keys():
+                db.execute(
+                    "INSERT OR REPLACE INTO entries VALUES(?,?,?)",
+                    (self.project, key, after[key].model_dump_json()),
+                )
+            if before != after:
+                self._bump(db, self.project, True)
+            return len(changed & after.keys())
+
+    def confirm(self, version: str, entries: Sequence[Entry], run_id: str) -> bool:
+        """Check scope, freshness and revocation immediately before materializing a view."""
+        if not self.project or not self.path.exists() or not entries:
+            return False
+        with self._db(write=True) as db:
+            settings = self._settings(db)
+            if not settings.active or settings.version != version:
+                return False
+            rows = {v.id: v for v in self._rows(db)}
+            now = utc_now()
+            if any(
+                item.id not in rows
+                or not rows[item.id].matches(item)
+                or expired(rows[item.id].candidate(), now)
+                for item in entries
+            ):
+                return False
+            for item in entries:
+                prior = rows[item.id]
+                if prior.last_use != run_id:
+                    updated = prior.model_copy(update={"last_use": run_id, "uses": prior.uses + 1})
+                    db.execute(
+                        "UPDATE entries SET data=? WHERE project=? AND id=?",
+                        (updated.model_dump_json(), self.project, item.id),
+                    )
+            return True
