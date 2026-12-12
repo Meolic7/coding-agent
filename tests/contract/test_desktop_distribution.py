@@ -23,7 +23,14 @@ def test_desktop_distribution(tmp_path, monkeypatch):
     from PIL import Image
 
     with Image.open(scripts / "desktop_web" / "agent.ico") as icon:
-        assert {(16, 16), (32, 32), (48, 48), (256, 256)} <= icon.ico.sizes()
+        sizes = icon.ico.sizes()
+        assert {(16, 16), (32, 32), (48, 48), (256, 256)} <= sizes
+        for size in sizes:
+            # Antialiasing can add intermediate grays at the edges of the two-color mark.
+            pixels = icon.ico.getimage(size).convert("RGB")
+            red, green, blue = pixels.split()
+            assert red.tobytes() == green.tobytes() == blue.tobytes(), size
+            assert red.getextrema() == (0, 255), size
     monkeypatch.setattr(desktop, "STATE", tmp_path)
     profile = load_config(root / "model.deepseek.toml", tmp_path / "unused.toml")
     app = desktop.DesktopController()
