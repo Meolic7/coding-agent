@@ -19,6 +19,7 @@
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></symbol>
   <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6C9 4 6 4 2.5 4.5v15c3.5-.8 6.5-.5 9.5 1 3-1.5 6-1.8 9.5-1v-15C18 4 15 4 12 6Zm0 0v14"/></symbol>
   <symbol id="i-memory" viewBox="0 0 24 24"><path d="M6 5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16l-6-4-6 4V5Z"/><path d="M9.5 9h5"/></symbol>
+  <symbol id="i-experience" viewBox="0 0 24 24"><path d="m3 7 9-4 9 4-9 4-9-4Zm0 5 9 4 9-4M3 17l9 4 9-4"/></symbol>
   <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1m-1 11h1"/></symbol>
   <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3 6h5m5 0h8M3 12h10m5 0h3M3 18h2m5 0h11"/><circle cx="10.5" cy="6" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/><circle cx="7.5" cy="18" r="2.5"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
@@ -65,6 +66,7 @@
     <div id="sessions"></div>
     <nav class="side-bottom" aria-label="工作区设置">
       <button class="side-action" id="environment-open" title="项目环境" aria-label="项目环境" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg><span>项目环境</span></button>
+      <button class="side-action" id="experience-open" title="项目经验" aria-label="项目经验" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#i-experience"/></svg><span>项目经验</span></button>
       <button class="side-action" id="rules-open" title="已记住的规则" aria-label="已记住的规则"><svg class="icon" aria-hidden="true"><use href="#i-memory"/></svg><span>已记住的规则</span></button>
       <button class="side-action" id="settings-open" title="模型设置" aria-label="模型设置"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span>模型设置</span></button>
     </nav>
@@ -210,6 +212,34 @@
   </fieldset>
   <p id="env-status" role="status" hidden></p>
   <p id="env-error" role="alert" hidden></p>
+</dialog>
+<dialog id="experience" aria-labelledby="experience-title">
+  <header class="row">
+    <h2 id="experience-title">项目经验</h2>
+    <button class="icon-button" id="exp-close" aria-label="关闭项目经验"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+  </header>
+  <p id="exp-project" class="muted"></p>
+  <fieldset id="exp-controls" aria-label="自动记忆设置" disabled>
+    <label class="row">自动记忆总开关<input id="exp-enabled" type="checkbox" role="switch" aria-describedby="exp-help"></label>
+    <label class="row" id="exp-scope">允许当前项目使用经验<input id="exp-allowed" type="checkbox" role="switch" aria-describedby="exp-state"></label>
+    <p id="exp-state"></p>
+    <p id="exp-help" class="muted">提炼和检索在本机完成，不额外请求模型 API。相关经验会随任务发给所选模型。每次请求和记录前都会检查开关。关闭会保留已有经验，不影响「已记住的规则」。</p>
+    <section id="exp-history" aria-labelledby="exp-heading">
+      <header class="row">
+        <h3 id="exp-heading">当前项目的经验 <span id="exp-count" class="muted"></span></h3>
+        <button id="exp-clear" hidden>清空经验</button>
+      </header>
+      <ul id="exp-list"></ul>
+      <p id="exp-empty" class="muted" hidden>暂无记录。从编程任务中提炼出的经验会显示在这里。</p>
+    </section>
+  </fieldset>
+  <footer class="row">
+    <div>
+      <p id="exp-status" role="status" hidden></p>
+      <p id="exp-error" role="alert" hidden></p>
+    </div>
+    <button id="exp-refresh">刷新</button>
+  </footer>
 </dialog>
 <dialog id="rules" aria-labelledby="rules-title">
   <h2 id="rules-title">记住这条</h2>

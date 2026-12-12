@@ -107,6 +107,7 @@ def launch_task(project, task, budget, announce, *, model_options=None):
         "HARNESS_DESKTOP_ENVIRONMENT": "1",
         "HARNESS_DESKTOP_STREAM": "1",
         "HARNESS_DESKTOP_RULES": "1",
+        "HARNESS_DESKTOP_EXPERIENCE": "1",
         "PSModulePath": str(powershell.parent / "Modules"),
     }
     from desktop_harness import DesktopHarness
@@ -368,6 +369,15 @@ def run_desktop_task(project, task, budget, announce, mode, model_options=None):
                     notice = apply_to_project(patch)
         except Exception as exc:
             notice = f"自动写回未完成。{exc}"
+    if rid and created == [rid]:
+        from desktop_experience import collect_experience
+
+        warning = collect_experience(STATE, rid)
+        if warning:
+            if error:
+                error += "\n" + warning
+            else:
+                notice = "\n".join(filter(None, [notice, warning]))
     return rid, error, notice
 
 
@@ -1116,6 +1126,18 @@ class DesktopController:
                 return self._load_patch(data.get("id"))
             with self._lock:
                 self._poll()
+                if name == "experience":
+                    from desktop_experience import experience_action
+
+                    if data.get("project") != self.project or data.get("session") != self.sid:
+                        raise ValueError("项目或会话已切换，请刷新后确认。")
+                    project_id = project_identity(Path(self.project)) if self.project else None
+                    if self.sid:
+                        with closing(SQLiteStore.read_only(STATE / "state.sqlite3")) as store:
+                            if store.read_session(self.sid).project_id != project_id:
+                                raise ValueError("会话与原项目不匹配。")
+                    info = experience_action(STATE, project_id, data)
+                    return dict(ok=True, experience=info)
                 if name == "set_panel":
                     key, value = data.get("key"), data.get("value")
                     if key not in self.layout or type(value) is not bool:

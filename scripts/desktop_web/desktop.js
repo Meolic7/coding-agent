@@ -208,6 +208,7 @@ function controls() {
   $('#turn').disabled = busy;
   $('#environment-open').disabled = $('#environment-notice').disabled = busy || !state?.project;
   $('#environment-open').title = state?.project ? '项目环境' : '请先选择项目目录';
+  $('#experience-open').disabled = !state;
   $('#settings-open').disabled = busy;
   $('#mode-open').disabled = busy;
   $('#model-open').disabled = busy;
@@ -743,6 +744,105 @@ function confirmAction(title,body,confirm,callback) {
   $('#confirmation-title').textContent = title; $('#confirmation-body').textContent = body; $('#confirm').textContent = confirm;
   $('#approval').returnValue = 'cancel'; $('#approval').showModal();
 }
+
+// Automatic learning is managed independently of saved rules and the active job.
+(() => {
+  const dialog = $('#experience'), controls = $('#exp-controls');
+  const enabled = $('#exp-enabled'), allowed = $('#exp-allowed'), list = $('#exp-list');
+  const status = $('#exp-status'), error = $('#exp-error'), reload = $('#exp-refresh');
+  let context, current, serial = 0;
+
+  function entry(item) {
+    const row = el('li'), details = el('details');
+    const summary = el('summary','',item.summary);
+    const info = el('p','muted',[item.kind,item.status,'重要性 '+item.score+' / 100',
+      '引用 '+format.format(item.uses)+' 次'].filter(Boolean).join(' · '));
+    const created = new Date(item.created);
+    const when = Number.isNaN(created.getTime()) ? item.created : created.toLocaleString('zh-CN');
+    details.append(summary,info,el('p','muted',when),el('code','','来源 '+item.source));
+    const forget = button('忘记','',()=>confirmAction('忘记这条经验？',item.summary,'确认忘记',
+      ()=>perform('forget',{id:item.id})));
+    forget.setAttribute('aria-label','忘记经验 '+item.summary);
+    row.append(details,forget);
+    return row;
+  }
+  function present(info, operation) {
+    current = info;
+    enabled.checked = info.enabled;
+    allowed.checked = info.project_enabled;
+    $('#exp-scope').hidden = $('#exp-history').hidden = !info.has_project;
+    $('#exp-state').dataset.active = String(info.active);
+    $('#exp-state').textContent = !info.enabled ? '总开关已关闭，所有项目暂停记录和引用。'
+      : !info.has_project ? '总开关已开启，选择项目后可单独调整。'
+      : info.active ? '当前项目已开启自动记忆。' : '当前项目已暂停记录和引用。';
+    const items = info.has_project ? info.items : [];
+    $('#exp-count').textContent = format.format(items.length);
+    $('#exp-empty').hidden = items.length > 0;
+    $('#exp-clear').hidden = !items.length;
+    list.replaceChildren(...items.map(entry));
+    const done = {configure:'设置已保存。',forget:'已忘记这条经验。',clear:'已清空当前项目的经验。'};
+    message(status,[done[operation],info.notice].filter(Boolean).join(' '));
+  }
+  function sameContext() {
+    return context.project === state.project && context.session === state.sessionId;
+  }
+  async function perform(operation, changes = {}) {
+    if (!dialog.open || reload.disabled) return;
+    if (operation === 'inspect') {
+      context = {project:state.project,session:state.sessionId};
+      $('#exp-project').textContent = context.project || '尚未选择项目';
+      current = null;
+      controls.hidden = true;
+      list.replaceChildren();
+    }
+    const token = ++serial;
+    controls.disabled = reload.disabled = true;
+    message(error,'');
+    message(status,operation === 'inspect' ? '正在读取项目经验…' : '正在保存…');
+    try {
+      if (!sameContext()) throw Error('当前会话或项目已切换，请刷新。');
+      const payload = {...context,operation,...changes};
+      if (current) payload.version = current.version;
+      const result = await request('experience',payload);
+      if (token !== serial) return;
+      if (!sameContext()) throw Error('当前会话或项目已切换，请刷新。');
+      present(result.experience,operation);
+      controls.hidden = controls.disabled = false;
+    } catch (err) {
+      if (token !== serial) return;
+      if (current) {
+        enabled.checked = current.enabled;
+        allowed.checked = current.project_enabled;
+      }
+      if (!sameContext()) controls.hidden = true;
+      message(status,'');
+      message(error,err.message || '未能读取项目经验，请刷新。');
+    } finally {
+      if (token === serial) reload.disabled = false;
+    }
+  }
+  const configure = () => perform('configure',{enabled:enabled.checked,project_enabled:allowed.checked});
+  enabled.addEventListener('change',configure);
+  allowed.addEventListener('change',configure);
+  $('#exp-clear').addEventListener('click',()=>confirmAction(
+    '清空当前项目的经验？',context.project+'\n将删除本项目的 '+current.items.length+' 条经验，无法撤销。其他项目、对话和手动规则会保留。',
+    '确认清空',()=>perform('clear')));
+  $('#experience-open').addEventListener('click',()=>{
+    reload.disabled = false;
+    dialog.showModal();
+    dialog.scrollTop = 0;
+    perform('inspect');
+  });
+  reload.addEventListener('click',()=>perform('inspect'));
+  $('#exp-close').addEventListener('click',()=>dialog.close());
+  dialog.addEventListener('close',()=>{
+    if (dialog.open) return;
+    serial++;
+    current = null;
+    list.replaceChildren();
+    reload.disabled = false;
+  });
+})();
 
 // Build and sync are separate approvals, bound to the inspected project and dependency files.
 (() => {

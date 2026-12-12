@@ -59,6 +59,14 @@ function installFixture() {
   };
   window.recordedActions = [];
   window.showSessions = sessions => { state.sessions = sessions; state.revision++; };
+  const experience = {enabled:false,project_enabled:true,version:'v1',items:[
+    {id:'case1',kind:'验证命令',status:'有效',created:'2026-01-02T08:12:00+08:00',score:89,uses:4,
+      summary:'运行 python -m pytest -q tests/test_importer.py 通过。',source:'run_'+'b'.repeat(32)},
+    {id:'case2',kind:'失败经验',status:'已过期',created:'2026-01-01T08:12:00+08:00',score:28,uses:1,
+      summary:'检查导入参数 <img src=x> 后重试。',source:'run_'+'c'.repeat(32)}
+  ]};
+  window.invalidateExperience = () => { experience.version+='X'; };
+  window.setSession = id => {state.sessionId = id; state.revision++;};
   const environment = {
     mode:'auto',custom_image:'',dockerfile:'Dockerfile',kind:'uv',runtime:'3.12',cached:false,
     packages:['pytest','requests'],files:['pyproject.toml','uv.lock'],key:'sandbox-key',locked:true,
@@ -98,6 +106,19 @@ function installFixture() {
         status:'就绪',exported:false,patch:null,acceptance:null,notice:'',environmentNotice:'',
       });
       if (name === 'choose_project') state.project = project;
+      if (name === 'experience') {
+        const {operation,version,project,session,enabled,project_enabled,id} = payload;
+        if (project !== state.project || session !== state.sessionId) return {ok:false,error:'会话已切换'};
+        if (operation !== 'inspect') {
+          if (version !== experience.version) return {ok:false,error:'内容已更新，请刷新。'};
+          if (operation === 'configure') Object.assign(experience,{enabled,project_enabled});
+          if (operation === 'forget') experience.items = experience.items.filter(item=>item.id!==id);
+          if (operation === 'clear') experience.items = [];
+          experience.version += '1';
+        }
+        return {ok:true,experience:{...structuredClone(experience),has_project:!!project,
+          active:!!project && experience.enabled && experience.project_enabled}};
+      }
       if (name === 'environment') {
         if (payload.operation === 'save') {
           if (payload.mode === 'image' && !payload.custom_image.startsWith('sha256:')) return {ok:false,error:'无效的镜像 ID'};
@@ -271,6 +292,61 @@ try {
   await shortcut('b');
   assert.ok(await widthOfCenter() > noTraceWidth && !await visible('#sessions'), 'icon-only navigation releases space');
   assert.ok(await visible('#new') && await visible('#study-open') && await visible('#settings-open'));
+  assert.ok(await visible('#experience-open'),'experience menu also available on compact sidebar');
+  const experienceActions = () => evaluate("recordedActions.filter(a=>a.name==='experience').map(a=>a.payload)");
+  await click('#experience-open');
+  await eventually(() => visible('#exp-controls:enabled'),'experience loaded');
+  assert.equal(await evaluate("document.querySelector('#exp-enabled').checked"),false);
+  assert.equal(await evaluate("document.querySelector('#exp-allowed').checked"),true);
+  assert.equal(await evaluate("document.querySelectorAll('#exp-list li').length"),2);
+  assert.ok(!await evaluate("!!document.querySelector('#exp-list img')"),'experience renders plain text');
+  await click('#exp-enabled');
+  await eventually(() => visible('#exp-state[data-active=true]'),'global memory on');
+  assert.deepEqual((await experienceActions()).at(-1),{operation:'configure',project:'D:\\Projects\\ledger-tools',
+    session:'session-1',enabled:true,project_enabled:true,version:'v1'});
+  await click('#exp-list summary');
+  assert.match(await evaluate("document.querySelector('#exp-list').innerText"),/89 \/ 100.*引用 4 次/);
+  assert.match(await evaluate("document.querySelector('#exp-list').innerText"),/run_b{32}/);
+  if (screenshotDirectory) {
+    const {data} = await send('Page.captureScreenshot',{format:'png'});
+    await writeFile(path.join(screenshotDirectory,'desktop-experience.png'),Buffer.from(data,'base64'));
+  }
+  await click('#exp-allowed');
+  await eventually(() => visible('#exp-state[data-active=false]'),'project memory off');
+  assert.equal((await experienceActions()).at(-1).project_enabled,false);
+  assert.ok((await experienceActions()).at(-1).enabled);
+  await evaluate("invalidateExperience()");
+  await click('#exp-allowed');
+  await eventually(() => visible('#exp-error'),'concurrent settings update');
+  assert.ok(!await evaluate("document.querySelector('#exp-allowed').checked"),'failed update rolled back');
+  await click('#exp-refresh');
+  await eventually(() => visible('#exp-controls:enabled'),'experience refreshed');
+  await click('#exp-list button');
+  await click('#approval button[value=cancel]');
+  assert.ok(!(await experienceActions()).some(a=>a.operation==='forget'));
+  await click('#exp-list button');
+  await click('#confirm');
+  await eventually(() => evaluate("document.querySelectorAll('#exp-list li').length===1"),'forgot a single experience');
+  assert.equal((await experienceActions()).at(-1).id,'case1');
+  await resize(375,650,1.25);
+  assert.ok(await evaluate("document.querySelector('#experience').scrollWidth <= document.querySelector('#experience').clientWidth"));
+  await click('#exp-clear');
+  await click('#approval button[value=cancel]');
+  assert.ok(!(await experienceActions()).some(a=>a.operation==='clear'));
+  await click('#exp-clear');
+  await evaluate("setSession('different');refresh()");
+  await click('#confirm');
+  await eventually(() => visible('#exp-error'),'stale project rejected');
+  assert.ok(!(await experienceActions()).some(a=>a.operation==='clear'));
+  await evaluate("setSession('session-1');refresh()");
+  await click('#exp-refresh');
+  await eventually(() => visible('#exp-clear'),'experience readable after session switch');
+  await click('#exp-clear');
+  await click('#confirm');
+  await eventually(() => visible('#exp-empty'),'cleared project experience');
+  assert.equal((await experienceActions()).at(-1).operation,'clear');
+  await click('#exp-close');
+  await resize(1440,900);
   assert.ok(await visible('#environment-open'));
   await click('#environment-open');
   await eventually(() => visible('#env-build'), 'inspect sandbox dependencies');
@@ -417,6 +493,16 @@ try {
   await evaluate('showEnvironmentRequest()');
   await eventually(() => evaluate("document.querySelector('#view').innerText.includes('已检测到新的锁文件')"), 'in-run environment approval');
   assert.ok(await evaluate("document.querySelector('#environment-open').disabled"));
+  assert.ok(await visible('#experience-open:enabled'),'experience switches remain available during tasks');
+  await click('#experience-open');
+  await eventually(() => visible('#exp-empty'),'manual forget survives reopen');
+  assert.ok(await evaluate("!document.querySelector('#exp-allowed').checked"),'retained project opt-out');
+  await click('#exp-allowed');
+  await eventually(() => visible('#exp-state[data-active=true]'),'allow memory during task');
+  await click('#exp-enabled');
+  await eventually(() => visible('#exp-state[data-active=false]'),'disable memory during task');
+  assert.equal((await experienceActions()).at(-1).enabled,false);
+  await click('#exp-close');
   assert.match(await evaluate("document.querySelector('#view').innerText"),/联网安装/);
   assert.ok(!await evaluate("recordedActions.some(a=>a.name==='dependency')"));
   await click('.patch-card .patch-actions .send');
@@ -676,6 +762,14 @@ try {
   await click('#new');
   await eventually(() => visible('#choose-folder'), 'new conversation with no project');
   assert.ok(await evaluate("document.querySelector('#environment-open').disabled"), 'environment requires a project');
+  await click('#experience-open');
+  await eventually(() => visible('#exp-controls:enabled'),'global controls without a project');
+  assert.ok(!await visible('#exp-scope') && !await visible('#exp-history'));
+  await click('#exp-enabled');
+  await eventually(() => evaluate("document.querySelector('#exp-state').textContent.includes('选择项目')"),'global memory without project');
+  assert.equal((await experienceActions()).at(-1).project,'');
+  assert.equal((await experienceActions()).at(-1).session,null);
+  await click('#exp-close');
   await click('#choose-folder');
   await eventually(() => visible('.starters button'), 'ready for first task');
   await click('#trace-toggle');
