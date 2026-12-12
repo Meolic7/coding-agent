@@ -17,6 +17,7 @@ from xml.etree import ElementTree as ET
 import pypdfium2 as pdfium
 import study_chunks
 import study_embeddings as embeddings
+from study_pdf import text_layer
 
 MAX_FILE = 32 * 1024 * 1024
 CONTEXT_MARGIN = 200
@@ -47,7 +48,7 @@ MODES = {
 
 
 def tokens(text):
-    parts = []
+    parts: list[str] = []
     for word in re.findall(r"[\u3400-\u9fff]+|[^\W_]+", text.casefold()):
         # Handle mixed Chinese/Latin terms without a language-specific model download.
         for token in re.findall(r"[\u3400-\u9fff]+|[a-z0-9]+", word):
@@ -75,7 +76,7 @@ def document_pages(kind, data):
                 if kind == "docx"
                 else sorted(
                     (s for s in archive.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", s)),
-                    key=lambda s: int(re.search(r"(\d+)\.xml", s)[1]),
+                    key=lambda s: int(re.findall(r"(\d+)\.xml", s)[0]),
                 )
             )
             if sum(archive.getinfo(s).file_size for s in names) > MAX_FILE:
@@ -348,10 +349,17 @@ class Library:
                             4096 / max(width, height),
                             (10_000_000 / (width * height)) ** 0.5,
                         )
-                    with closing(page.render(scale=scale)) as bitmap:
+                    with (
+                        closing(page.render(scale=scale)) as bitmap,
+                        bitmap.to_pil() as image,
+                        image.convert("RGB") as rgb,
+                    ):
                         output = io.BytesIO()
-                        bitmap.to_pil().convert("RGB").save(output, format="PNG")
+                        rgb.save(output, format="PNG")
                         result["image"] = base64.b64encode(output.getvalue()).decode("ascii")
+                        result["imageWidth"] = bitmap.width
+                        result["imageHeight"] = bitmap.height
+                    result["textLayer"] = text_layer(page, result["text"])
             return result
 
     def annotate(self, book, source, page, note):
@@ -423,7 +431,7 @@ class Library:
         """Expand fixed-window hits on their source page and retain the best contributing rank."""
         if not passages or "split_level" in passages[0]:
             return passages
-        by_page = {}
+        by_page: dict[tuple[int, int], list[int]] = {}
         for rank, hit in enumerate(passages):
             by_page.setdefault((hit["source"], hit["page"]), []).append(rank)
 
@@ -435,7 +443,7 @@ class Library:
                     "WHERE s.book=? AND p.source=? AND p.number=?",
                     (book, source, number),
                 ).fetchone()[0]
-                intervals = []
+                intervals: list[tuple[int, int, int]] = []
                 for rank in sorted(ranks, key=lambda i: passages[i]["start"]):
                     hit = passages[rank]
                     start = max(0, hit["start"] - CONTEXT_MARGIN)
