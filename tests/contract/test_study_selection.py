@@ -55,6 +55,8 @@ def test_selected_passage_is_exact_persistent_and_independent_of_current_mode(
         dict(
             n=1,
             selected=True,
+            start=5,
+            end=5 + len(original),
             source=request["source"],
             page=2,
             title="paper.txt",
@@ -76,6 +78,9 @@ def test_selected_passage_is_exact_persistent_and_independent_of_current_mode(
         {"source": -1},
         {"page": 1},
         {"page": True},
+        {"offset": -1},
+        {"offset": 0},
+        {"offset": "wrong"},
         {"action": "ask", "question": "  "},
         {"action": "unexpected"},
         {"book": 2},
@@ -88,6 +93,20 @@ def test_invalid_or_cross_book_selection_never_invokes_model(reader, changes, mo
     with pytest.raises(ValueError):
         app.action("selection", request | changes)
     assert not app.action("open", request)["lessons"]
+
+
+def test_repeated_selection_uses_the_chosen_occurrence_and_original_page_offsets(
+    reader, monkeypatch
+):
+    study, app, request = reader
+    book = request["book"]
+    text = "🔎 A B\n例 A\x02 B"
+    source = app._library.add(book, "repeated", "txt", text.encode())
+    monkeypatch.setattr(study.services, "complete", lambda *args, **kw: "示例")
+    answer = app.action("selection", dict(request, page=1, source=source, text="A B", offset=4))
+    ref = answer["lessons"][-1]["refs"][0]
+    assert ref["excerpt"] == "A B"
+    assert text[ref["start"] : ref["end"]] == "A\x02 B"
 
 
 def test_selection_failure_leaves_no_partial_lesson_and_can_retry(reader, monkeypatch):

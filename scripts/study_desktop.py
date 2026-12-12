@@ -161,17 +161,23 @@ class StudyDesktop:
 
         # PDF glyphs and the browser can insert line breaks at different positions.
         # Send the original stored substring, never trust free-form text from the bridge.
-        original = row["text"].replace("\x02", "")
+        original = row["text"]
+        compact = "".join(original.replace("\x02", "").split())
         needle = "".join(text.replace("\x02", "").split())
-        start = "".join(original.split()).find(needle)
-        if not needle or start < 0:
+        start = data.get("offset", compact.find(needle))
+        if (
+            not needle
+            or type(start) is not int
+            or start < 0
+            or not compact.startswith(needle, start)
+        ):
             raise ValueError("选段与原文不匹配，请在同一页重新选择，或切换到文字视图。")
-        positions = (i for i, c in enumerate(original) if not c.isspace())
+        positions = (i for i, c in enumerate(original) if c != "\x02" and not c.isspace())
         left = next(i for n, i in enumerate(positions) if n == start)
         right = left
         for _ in range(len(needle) - 1):
             right = next(positions)
-        excerpt = original[left : right + 1]
+        excerpt = original[left : right + 1].replace("\x02", "")
         if len(excerpt) > 4000:
             raise ValueError("原文选段超过 4000 个字符，请缩小范围。")
 
@@ -201,6 +207,8 @@ class StudyDesktop:
             kind=row["kind"],
             excerpt=excerpt,
             selected=True,
+            start=left,
+            end=right + 1,
         )
         lib.record(book, label, answer, "选段翻译" if translating else "选段问答", [ref])
 

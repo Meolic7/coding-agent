@@ -33,6 +33,40 @@ function pdfSheet(data) {
   return sheet;
 }
 
+// Use the same whitespace rules as Python. PDFium may insert U+0002 at a soft line break.
+const studyCompact=text=>text.replace(/[\p{White_Space}\x1c-\x1f\x02]/gu,'');
+
+function citationRange(pane,page) {
+  const needle=studyCompact(page.excerpt);
+  if (!needle || !CSS.highlights || !window.Highlight) return null;
+  const content=studyCompact(pane.textContent);
+  let start;
+  if (Number.isInteger(page.start)) {
+    // Stored positions count code points, DOM Range offsets count UTF-16 code units.
+    const prefix=Array.from(page.text).slice(0,page.start).join('');
+    start=studyCompact(prefix).length;
+    if (!content.startsWith(needle,start)) return null;
+  } else {
+    start=content.indexOf(needle);
+    if (start<0 || content.indexOf(needle,start+1)!==-1) return null;
+  }
+  const range=document.createRange(), walker=document.createTreeWalker(pane,NodeFilter.SHOW_TEXT);
+  let index=0;
+  for (let node=walker.nextNode();node;node=walker.nextNode()) {
+    const text=node.data, length=studyCompact(text).length;
+    if (index+length<=start) { index+=length; continue; }
+    for (let i=0;i<text.length;i++) {
+      if (!studyCompact(text[i])) continue;
+      if (index===start) range.setStart(node,i);
+      if (++index===start+needle.length) {
+        range.setEnd(node,i+1);
+        return range;
+      }
+    }
+  }
+  return null;
+}
+
 function studyReader({get,api,unit,currentBook,isBusy,quote,translate}) {
   const pane=get('page-body'), menu=get('selection-menu'), rail=get('reader');
   const notes=new Map(), zoomBySource=new Map(), textViews=new Set(), lastPages=new Map();
@@ -145,6 +179,28 @@ function studyReader({get,api,unit,currentBook,isBusy,quote,translate}) {
     } catch(error) { if (reading===current) get('note-status').textContent=error.message; }
     finally { save.disabled=false; }
   };
+  function showCitation(page) {
+    const passage=get('passage');
+    CSS.highlights?.delete('notebook-citation');
+    message(passage,page.excerpt);
+    if (!page.excerpt) return;
+    const range=citationRange(pane,page);
+    if (range) {
+      CSS.highlights.set('notebook-citation',new Highlight(range));
+      passage.textContent='已定位到引用原文';
+    }
+    passage.append(button('关闭','',()=>{
+      page.excerpt='';
+      CSS.highlights?.delete('notebook-citation');
+      message(passage,'');
+    }));
+    if (range) {
+      const rect=range.getClientRects()[0], box=pane.getBoundingClientRect();
+      if (!rect) return;
+      pane.scrollTop+=rect.top-box.top-pane.clientHeight*.25;
+      pane.scrollLeft+=rect.left-box.left-pane.clientWidth*.1;
+    }
+  }
   function drawPage() {
     const page=reading, pdf=!!page.image, plain=!!textMode();
     closeMenu();
@@ -161,6 +217,7 @@ function studyReader({get,api,unit,currentBook,isBusy,quote,translate}) {
       : extractable ? '切换到文字视图后可选段' : '本页没有可提取的文字';
     pane.replaceChildren(pdf && !plain ? pdfSheet(page) : el('pre','',page.text || '本页没有可提取的文字。'));
     pane.scrollTo(0,0);
+    showCitation(page);
     queueRaster();
   }
   get('text-mode').onclick=()=>{
@@ -169,10 +226,11 @@ function studyReader({get,api,unit,currentBook,isBusy,quote,translate}) {
     const ratio=pane.scrollTop/Math.max(1,pane.scrollHeight-pane.clientHeight);
     if (textMode()) textViews.delete(source); else textViews.add(source);
     drawPage();
-    pane.scrollTop=ratio*(pane.scrollHeight-pane.clientHeight);
+    if (!reading.excerpt) pane.scrollTop=ratio*(pane.scrollHeight-pane.clientHeight);
   };
   function reset() {
     version++; reading=null;
+    CSS.highlights?.delete('notebook-citation');
     focusMode(false);
     previewTab(false);
     get('reader-title').textContent='资料原文';
@@ -182,7 +240,7 @@ function studyReader({get,api,unit,currentBook,isBusy,quote,translate}) {
     showNote(false);
     message(get('passage'),''); message(get('zoom-error'),'');
   }
-  async function read(source,page,excerpt='') {
+  async function read(source,page,excerpt='',start) {
     const token=++version, book=currentBook();
     page=page || lastPages.get(source) || 1;
     previewTab(false,!!reading || !!excerpt);
@@ -194,7 +252,7 @@ function studyReader({get,api,unit,currentBook,isBusy,quote,translate}) {
       const data=await api('read',{book,source,page,pixelWidth:width});
       if (token!==version) return;
       const same=reading?.source===source;
-      reading={...data,source,book,page,pixelWidth:width};
+      reading={...data,source,book,page,pixelWidth:width,excerpt,start};
       lastPages.set(source,page);
       get('paging').hidden=get('reading-actions').hidden=false;
       const pageUnit=unit(data.kind);
@@ -216,7 +274,6 @@ function studyReader({get,api,unit,currentBook,isBusy,quote,translate}) {
       get('page-number').value=page;
       get('page-number').setAttribute('aria-label',pageUnit==='页'?'页码':'段号');
       get('page-count').textContent='/ '+data.pages+' '+pageUnit;
-      message(get('passage'),excerpt);
       drawPage();
     } catch(error) {
       if (token!==version) return;
@@ -224,7 +281,7 @@ function studyReader({get,api,unit,currentBook,isBusy,quote,translate}) {
       else get('page-number').value=reading.page;
       const status=get('zoom-error');
       message(status,error.message);
-      status.append(button('重试','',()=>read(source,page,excerpt)));
+      status.append(button('重试','',()=>read(source,page,excerpt,start)));
     } finally { if (token===version) pane.removeAttribute('aria-busy'); }
   }
   get('paging').onsubmit=e=>{
@@ -253,7 +310,11 @@ function studyReader({get,api,unit,currentBook,isBusy,quote,translate}) {
     const text=selection.toString().replaceAll('\x02','').trim();
     if (!text) return;
     const {book,source,page,title,kind}=reading;
-    selected={book,source,page,title,kind,text};
+    const range=selection.getRangeAt(0), prefix=document.createRange();
+    prefix.selectNodeContents(pane);
+    prefix.setEnd(range.startContainer,range.startOffset);
+    const offset=Array.from(studyCompact(prefix.toString())).length;
+    selected={book,source,page,title,kind,text,offset};
     const count=Array.from(text).length;
     const warning=count>4000 ? '请将选段缩短至 4000 字以内' : isBusy() ? '请等待本次操作完成' : '';
     get('selection-info').textContent=warning || '第 '+page+' '+unit(kind)+' · 已选 '+count+' 字';

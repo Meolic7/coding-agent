@@ -153,6 +153,13 @@ export async function testStudyNotebook({ evaluate, eventually, click, visible, 
     [7,11,2,'Weights sum to one.','translate']);
   assert.equal(await evaluate("document.querySelector('#lesson-question').value"),'保留草稿');
   assert.ok(await visible('#source-preview') && !await visible('#selection-menu'));
+  await click('#lessons .preview-link');
+  await eventually(()=>evaluate("CSS.highlights.get('notebook-citation')?.size===1"),'jump to quoted words');
+  assert.equal(await evaluate("[...CSS.highlights.get('notebook-citation')][0].toString()"),'Attention models');
+  await click('#text-mode');
+  assert.equal(await evaluate("[...CSS.highlights.get('notebook-citation')][0].toString()"),'Attention models');
+  await click('#passage button');
+  assert.ok(!await visible('#passage') && !await evaluate("CSS.highlights.has('notebook-citation')"));
   await click('#reader-focus');
   assert.ok(!await visible('.book-rail') && !await visible('.lesson-pane') && await visible('#page-body'));
   await resize(500,680,1.25);

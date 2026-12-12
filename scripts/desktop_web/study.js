@@ -165,7 +165,7 @@
       if (!turn.refs.length) card.append(el('small','muted','本次回答没有标注可核对的资料片段。'));
       for (const ref of turn.refs) {
         const section=ref.section?.length ? ' · '+ref.section.join(' › ') : '';
-        actions.append(button('['+ref.n+'] '+ref.title+' · 第 '+ref.page+' '+unit(ref.kind)+section,'preview-link',()=>read(ref.source,ref.page,ref.excerpt)));
+        actions.append(button('['+ref.n+'] '+ref.title+' · 第 '+ref.page+' '+unit(ref.kind)+section,'preview-link',()=>read(ref.source,ref.page,ref.excerpt,ref.start)));
       }
       actions.append(button('预览输出','preview-link',()=>{setOutput(turn.answer); previewTab(true,true);}));
       actions.append(button('存为来源','',()=>perform('正在保存…',async()=>render(await api('keep',{book:book.id,lesson:turn.id})))),
@@ -304,7 +304,7 @@
         const source=Number(get('teach-source').value) || null;
         const sources=[...get('compare-list').querySelectorAll(':checked')].map(n=>Number(n.value));
         const result=item ? api('selection',{
-          book:item.book, source:item.source, page:item.page, text:item.text,
+          book:item.book, source:item.source, page:item.page, text:item.text, offset:item.offset,
           action:translating?'translate':'ask', question:translating?'':question,
         }) : api('ask',{book:notebook.book,question,source,sources});
         setTimeout(()=>{if (token===askToken) preview();},400);

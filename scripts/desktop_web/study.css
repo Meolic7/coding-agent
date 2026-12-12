@@ -94,7 +94,9 @@ body.studying .bar { padding-right:16px }
 #zoom-level { min-width:4ch; text-align:center }
 #text-mode[aria-pressed=true] { background:var(--wash); font-weight:600 }
 #study #zoom-error { color:var(--error); margin:0 0 6px }
-#passage { max-height:12vh; flex:none }
+#passage { max-height:12vh; flex:none; font-size:13px; padding:4px 10px }
+#passage button { font-size:13px; margin-left:8px; text-decoration:underline }
+#page-body ::highlight(notebook-citation) { background-color:rgb(236 169 40 / .36) }
 #page-body { flex:1; min-height:140px; overflow:auto; position:relative; line-height:1.8; font-size:15px; scrollbar-gutter:stable }
 #page-body:has(.pdf-sheet) { background:var(--wash); border:1px solid var(--line); user-select:text }
 .pdf-sheet { width:var(--pdf-width,100%); margin-inline:auto; position:relative; container-type:inline-size; background:white; overflow:hidden }
