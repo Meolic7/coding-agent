@@ -313,6 +313,20 @@ def _write_import(
     for_task_volume: bool,
     read_blob: Callable[[FileEntry], bytes],
 ) -> None:
+    with tarfile.open(fileobj=destination, mode="w|", format=tarfile.PAX_FORMAT) as archive:
+        add_import_tree(archive, "project" if for_task_volume else ".", files, limits, read_blob)
+
+
+def add_import_tree(
+    archive: tarfile.TarFile,
+    root: str,
+    files: list[FileEntry],
+    limits: WorkspaceLimits,
+    read_blob: Callable[[FileEntry], bytes],
+) -> None:
+    """Emit a trusted volume subtree with the same inventory and owner checks as the project."""
+    if root not in {".", "project", "library"}:
+        raise WorkspaceError("INVALID_IMPORT_LAYOUT")
     if len(files) > limits.max_entries or sum(item.size for item in files) > limits.max_total_bytes:
         raise WorkspaceError("BASELINE_SIZE_LIMIT")
     inventory = PathInventory()
@@ -323,19 +337,16 @@ def _write_import(
             raise WorkspaceError("BASELINE_EXCLUDED_PATH")
         inventory.register(path, False)
         directories.update(str(parent) for parent in PurePosixPath(path).parents)
-    with tarfile.open(fileobj=destination, mode="w|", format=tarfile.PAX_FORMAT) as archive:
-        for path in sorted(directories):
-            member = tarfile.TarInfo(
-                str(PurePosixPath("project", path)) if for_task_volume else path
-            )
-            member.type, member.mode, member.uid, member.gid = tarfile.DIRTYPE, 0o755, 10001, 10001
-            archive.addfile(member)
-        for item in files:
-            data = read_blob(item)
-            member = tarfile.TarInfo(f"project/{item.path}" if for_task_volume else item.path)
-            member.mode, member.uid, member.gid = 0o755 if item.executable else 0o644, 10001, 10001
-            member.size = len(data)
-            archive.addfile(member, io.BytesIO(data))
+    for path in sorted(directories):
+        member = tarfile.TarInfo(str(PurePosixPath(root, path)))
+        member.type, member.mode, member.uid, member.gid = tarfile.DIRTYPE, 0o755, 10001, 10001
+        archive.addfile(member)
+    for item in files:
+        data = read_blob(item)
+        member = tarfile.TarInfo(str(PurePosixPath(root, item.path)))
+        member.mode, member.uid, member.gid = 0o755 if item.executable else 0o644, 10001, 10001
+        member.size = len(data)
+        archive.addfile(member, io.BytesIO(data))
 
 
 class BoundedReader(io.RawIOBase):

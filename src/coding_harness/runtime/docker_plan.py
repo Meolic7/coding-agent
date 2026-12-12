@@ -42,6 +42,7 @@ def create_plan(
     cwd: str = ".",
     readonly: bool = False,
     project_subpath: bool = False,
+    global_skills: bool = False,
 ) -> DockerPlan:
     """Only trusted configuration controls Docker flags; the model supplies command argv."""
     require_sandbox(config, report)
@@ -107,6 +108,15 @@ def create_plan(
         "--log-opt",
         "compress=false",
     ]
+    if global_skills:
+        if not project_subpath:
+            raise ValueError("Skills require the isolated project volume layout")
+        argv.extend(
+            [
+                "--mount",
+                f"type=volume,src={volume},dst=/coding-agent,volume-nocopy,readonly,volume-subpath=library",
+            ]
+        )
     # Docker CLI may inject proxy defaults from its own configuration even without host env copying.
     # Override every supported proxy field, including lowercase variants, with an empty value.
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY"):
