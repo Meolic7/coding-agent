@@ -4,6 +4,7 @@ import ctypes
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 APP_HOST = "coding-agent.invalid"
 APP_URL = f"https://{APP_HOST}/index.html"
@@ -18,7 +19,7 @@ class _ConsoleBridge:
 
     def __init__(self, controller):
         self._controller = controller
-        self._window = None
+        self._window: Any = None  # Assigned by pywebview after the bridge is constructed.
         self._secured = False
         self._study = None
 
@@ -141,6 +142,13 @@ def run_webview(controller, page_dir):
         )
         return selection[0] if selection else None
 
+    def choose_skill_file():
+        selection = window.create_file_dialog(
+            webview.FileDialog.OPEN, file_types=("技能说明 (*.md)",)
+        )
+        return selection[0] if selection else None
+
+    controller.choose_skill_file = choose_skill_file
     controller.choose_directory = choose_directory
     booting = True
 

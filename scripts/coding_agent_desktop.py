@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import asdict, dataclass, replace
@@ -432,7 +433,9 @@ class DesktopController:
         self._environment_busy = False
         self._kind = self._pending = ""
         self._live = None
-        self.choose_directory = None
+        self.choose_directory: Callable[..., str | None] | None = None
+        self.choose_skill_file: Callable[..., str | None] | None = None
+        self._skill_import = None
         self.revision = 0
         self.project = self.notice = ""
         self.sid = self.rid = self.trace = self.patch = None
@@ -1109,6 +1112,8 @@ class DesktopController:
         try:
             if not isinstance(data, dict):
                 raise ValueError("参数格式不正确。")
+            if name == "skills":
+                return self._skills(data)
             if name == "environment":
                 return self._environment(data)
             if name in {"run_report", "run_trace_json"}:
@@ -1216,6 +1221,87 @@ class DesktopController:
                 return dict(ok=True)
         except Exception as exc:
             return dict(ok=False, error=str(exc))
+
+    def _skill_scope(self, data):
+        self._poll()
+        if data.get("project") != self.project or data.get("session") != self.sid:
+            raise ValueError("项目或会话已切换，请重新打开技能面板。")
+        if data.get("operation") != "list" and (self._job or self._environment_busy):
+            raise ValueError("请等待当前操作完成后再导入技能。")
+        if not self.project:
+            raise ValueError("请先选择项目。")
+        project = Path(self.project)
+        if project.resolve(strict=True) != project or not project.is_dir():
+            raise ValueError("项目目录已变化，请重新选择。")
+        if project.is_relative_to(STATE.resolve()):
+            raise ValueError("不能在应用数据目录中导入项目技能。")
+        parent = None
+        if self.sid:
+            with closing(SQLiteStore.read_only(STATE / "state.sqlite3")) as store:
+                session = store.read_session(self.sid)
+                if session.deleted_at or session.project_id != project_identity(project):
+                    raise ValueError("会话与原项目不匹配。")
+            head = STATE / "runs" / self.sessions[self.sid][0][0]
+            if (head / "changes/changes.json").exists():
+                parent = head
+        return project, self.sid, parent
+
+    def _skills(self, data):
+        from desktop_skill_import import prepare_import
+        from desktop_skills import list_skills
+
+        op = data.get("operation")
+        if op not in {"list", "choose", "import"}:
+            raise ValueError("未知技能操作。")
+        with self._lock:
+            if not self.project and op == "list":
+                return dict(ok=True, skills=dict(items=[], skipped=[], notice="请先选择项目。"))
+            scope = self._skill_scope(data)
+            project, _, parent = scope
+            if op == "choose":
+                self._skill_import = None
+                kind = data.get("kind")
+                if kind not in {"file", "folder"}:
+                    raise ValueError("请选择导入方式。")
+                picker = self.choose_skill_file if kind == "file" else self.choose_directory
+            elif op == "import":
+                pending, self._skill_import = self._skill_import, None
+                if not pending or pending[:2] != (scope, data.get("token")):
+                    raise ValueError("预览已失效，请重新选择技能并确认。")
+                plan = pending[2]
+
+        # Only the native picker supplies host paths. Never accept a path from WebView JSON.
+        if op == "choose":
+            if picker is None:
+                raise ValueError("当前窗口无法选择技能。")
+            path = picker() if kind == "file" else picker(str(project))
+            if not path:
+                return dict(ok=True, cancelled=True)
+            plan = prepare_import(project, Path(path), kind)
+        skills = list_skills(project, parent)
+        with self._lock:
+            if self._skill_scope(data) != scope:
+                raise ValueError("会话已变化，请刷新后重试。")
+            if op == "list":
+                return dict(ok=True, skills=skills.response())
+            skills.check_available(plan.name)
+            if op == "choose":
+                token = new_id("skill")
+                self._skill_import = scope, token, plan
+                preview = dict(
+                    token=token,
+                    name=plan.name,
+                    description=plan.description,
+                    implicit=plan.implicit,
+                    count=plan.count,
+                    bytes=plan.size,
+                    source=str(plan.source),
+                    destination=str(plan.destination),
+                )
+                return dict(ok=True, skills=skills.response(), preview=preview)
+            plan.install()
+            self.revision += 1
+        return dict(ok=True, skills=list_skills(project, parent).response(), imported=plan.name)
 
     def _environment(self, data):
         from desktop_environment import environment_action
@@ -1340,6 +1426,8 @@ class DesktopController:
             return result
 
     def _change(self, name, data):
+        if name in {"new", "open", "turn", "delete", "choose_project", "send", "apply", "reexport"}:
+            self._skill_import = None
         if name == "new":
             self._new()
         elif name == "open":
