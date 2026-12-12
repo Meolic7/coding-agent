@@ -26,8 +26,12 @@ def test_desktop_distribution(tmp_path, monkeypatch):
         sizes = icon.ico.sizes()
         assert {(16, 16), (32, 32), (48, 48), (256, 256)} <= sizes
         for size in sizes:
+            frame = icon.ico.getimage(size)
+            # WinForms can misread PNG frames as raw bitmap data at normal window sizes.
+            if size[0] < 256:
+                assert frame.format != "PNG", size
             # Antialiasing can add intermediate grays at the edges of the two-color mark.
-            pixels = icon.ico.getimage(size).convert("RGB")
+            pixels = frame.convert("RGB")
             red, green, blue = pixels.split()
             assert red.tobytes() == green.tobytes() == blue.tobytes(), size
             assert red.getextrema() == (0, 255), size
