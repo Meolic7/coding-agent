@@ -84,12 +84,16 @@ class StudyDesktop:
             query = data["query"].strip()
             if not query or len(query) > 400:
                 raise ValueError("请输入 1 至 400 个字符的检索词或学习目标。")
-            papers = (
-                services.search(query)
-                if name == "search"
-                else services.recommend(query, self.model())
-            )
-            return {"papers": papers}
+            if name == "search":
+                return {"papers": services.search(query)}
+            topic = ""
+            if book is not None:
+                with lib.db() as db:
+                    row = db.execute("SELECT title FROM books WHERE id=?", (book,)).fetchone()
+                if not row:
+                    raise ValueError("找不到这本笔记本。")
+                topic = row["title"]
+            return services.discover(query, self.model(), topic)
         elif name == "import":
             identifier = services.paper_id(data["id"])
             if not identifier:
