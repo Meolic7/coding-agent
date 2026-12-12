@@ -98,7 +98,19 @@ button:disabled { background:transparent }
 .starters { display:flex; gap:8px; justify-content:center; flex-wrap:wrap }
 .starters button { color:var(--muted); border-color:var(--line); padding:6px 14px; font-size:13px }
 .starters button:hover { color:var(--ink) }
-.compose { min-width:0; padding:14px 14px 10px; margin-bottom:24px }
+.compose { position:relative; min-width:0; padding:14px 14px 10px; margin-bottom:24px }
+#skill-picker { position:absolute; inset:auto -1px calc(100% + 6px); z-index:3; background:var(--paper); border:1px solid var(--control); border-radius:4px; overflow:hidden }
+#skill-options { max-height:min(29dvh,240px); overflow:auto; scrollbar-width:thin; overscroll-behavior:contain }
+#skill-options [role=option] { padding:8px 14px; cursor:pointer; line-height:1.5 }
+#skill-options [aria-selected=true] { background:var(--wash); box-shadow:inset 3px 0 var(--ink) }
+#skill-options [role=option]>* { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#skill-options strong { font-size:14px; font-weight:600 }
+#skill-options span { font-size:13px }
+#skill-feedback { font-size:12px; padding:6px 14px; color:var(--muted); overflow-wrap:anywhere }
+#skill-options:not(:empty)+#skill-feedback { border-top:1px solid var(--line) }
+@media (forced-colors:active) {
+  #skill-options [aria-selected=true] { outline:2px solid Highlight; outline-offset:-2px }
+}
 #message { field-sizing:content; height:auto; line-height:1.6; min-height:54px; max-height:min(30vh,240px); padding:0 4px; scrollbar-width:thin }
 #message:focus { outline:none }
 .compose-actions { margin-top:9px; gap:4px }
@@ -234,7 +246,26 @@ dialog::backdrop { background:rgb(0 0 0 / .4) }
 #env-status,#env-error { position:sticky; bottom:-20px; padding:10px 0; border-top:1px solid var(--line); background:var(--paper) }
 #env-error { color:var(--error) }
 #environment-notice { text-align:left; overflow-wrap:anywhere }
-#experience { width:min(560px,92vw); max-height:88dvh; overflow:auto; padding:clamp(14px,4vw,24px); scrollbar-width:thin; overflow-wrap:anywhere; font-size:14px }
+#skills,#experience { width:min(560px,92vw); max-height:88dvh; overflow:auto; padding:clamp(14px,4vw,24px); scrollbar-width:thin; overflow-wrap:anywhere; font-size:14px }
+#skills header { justify-content:space-between }
+#skills .skill-actions { flex-wrap:wrap; margin:17px 0 9px }
+#skills-folder { border-color:var(--control) }
+#skills-refresh { margin-left:auto }
+#skills p { margin:5px 0 }
+#skills .muted,#skills button:not(.send),#skills-skipped { font-size:13px }
+#skills section { margin-top:18px; padding-top:14px; border-top:1px solid var(--line) }
+#skills ul { list-style:none; padding:0; margin:8px 0 0 }
+#skills-list { overflow:auto; max-height:37dvh; scrollbar-width:thin }
+#skills-list li { display:flex; gap:10px; align-items:center; border-top:1px solid var(--line); padding:10px 0 }
+#skills-list li>div { flex:1; min-width:0 }
+#skills-list strong { font-weight:600 }
+#skills-list small { display:inline-block; margin-left:8px; border:1px solid var(--line); padding:0 5px; border-radius:3px }
+#skills-list button { flex:none; border-color:var(--line); margin-right:4px }
+#skills-list p { margin:3px 0 0 }
+#skill-count { margin-left:4px; font-weight:400 }
+#skills-skipped { margin-top:10px; padding-top:10px; border-top:1px solid var(--line) }
+#skills-error,#skills-skipped summary { color:var(--error) }
+#skills-note,#skills-status { white-space:pre-line }
 #experience .row { justify-content:space-between }
 #experience p { margin:4px 0 }
 #experience .muted,#experience footer { font-size:13px }

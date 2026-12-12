@@ -19,6 +19,7 @@
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></symbol>
   <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6C9 4 6 4 2.5 4.5v15c3.5-.8 6.5-.5 9.5 1 3-1.5 6-1.8 9.5-1v-15C18 4 15 4 12 6Zm0 0v14"/></symbol>
   <symbol id="i-memory" viewBox="0 0 24 24"><path d="M6 5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16l-6-4-6 4V5Z"/><path d="M9.5 9h5"/></symbol>
+  <symbol id="i-skills" viewBox="0 0 24 24"><path d="M8 3 3 5v14l5-2 8 3 5-2V4l-5 2-8-3ZM8 3v14m8-11v14"/></symbol>
   <symbol id="i-experience" viewBox="0 0 24 24"><path d="m3 7 9-4 9 4-9 4-9-4Zm0 5 9 4 9-4M3 17l9 4 9-4"/></symbol>
   <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1m-1 11h1"/></symbol>
   <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3 6h5m5 0h8M3 12h10m5 0h3M3 18h2m5 0h11"/><circle cx="10.5" cy="6" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/><circle cx="7.5" cy="18" r="2.5"/></symbol>
@@ -66,6 +67,7 @@
     <div id="sessions"></div>
     <nav class="side-bottom" aria-label="工作区设置">
       <button class="side-action" id="environment-open" title="项目环境" aria-label="项目环境" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg><span>项目环境</span></button>
+      <button class="side-action" id="skills-open" title="技能" aria-label="技能" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#i-skills"/></svg><span>技能</span><kbd>$</kbd></button>
       <button class="side-action" id="experience-open" title="项目经验" aria-label="项目经验" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#i-experience"/></svg><span>项目经验</span></button>
       <button class="side-action" id="rules-open" title="已记住的规则" aria-label="已记住的规则"><svg class="icon" aria-hidden="true"><use href="#i-memory"/></svg><span>已记住的规则</span></button>
       <button class="side-action" id="settings-open" title="模型设置" aria-label="模型设置"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span>模型设置</span></button>
@@ -83,7 +85,11 @@
     <div class="scroll" id="view"><p class="empty">正在读取本地工作区…</p></div>
     <form class="compose" id="form">
       <label for="message" class="sr-only">输入任务</label>
-      <textarea rows="2" id="message" placeholder="输入任务，或提出问题…" aria-describedby="key-hint"></textarea>
+      <div id="skill-picker" hidden>
+        <div id="skill-options" role="listbox" aria-label="项目技能"></div>
+        <div id="skill-feedback" role="status"></div>
+      </div>
+      <textarea rows="2" id="message" placeholder="输入任务，或提出问题…" aria-describedby="key-hint" aria-autocomplete="list" aria-controls="skill-options" aria-haspopup="listbox"></textarea>
       <div class="compose-actions">
         <button type="button" id="model-open" title="选择模型"><svg class="icon" aria-hidden="true"><use href="#i-cube"/></svg><strong id="model-name">选择模型</strong><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button>
         <button type="button" id="mode-open" title="原项目写回审批"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span id="mode-name">手动审批</span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button>
@@ -212,6 +218,29 @@
   </fieldset>
   <p id="env-status" role="status" hidden></p>
   <p id="env-error" role="alert" hidden></p>
+</dialog>
+<dialog id="skills" aria-labelledby="skills-title">
+  <header class="row">
+    <h2 id="skills-title">技能</h2>
+    <button class="icon-button" id="skills-close" aria-label="关闭技能"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+  </header>
+  <p id="skills-project" class="muted"></p>
+  <div class="row skill-actions">
+    <button id="skills-file" class="send" disabled>导入 SKILL.md</button>
+    <button id="skills-folder" disabled>导入文件夹</button>
+    <button id="skills-refresh">刷新</button>
+  </div>
+  <p class="muted">单文件导入会保留同目录下的 agents/openai.yaml 配置。要包含脚本和参考资料，请导入整个技能文件夹。</p>
+  <p id="skills-status" role="status" hidden></p>
+  <p id="skills-error" role="alert" hidden></p>
+  <p id="skills-note" class="muted" hidden></p>
+  <section aria-label="当前项目的技能">
+    <h3>项目技能 <span id="skill-count" class="muted"></span></h3>
+    <p class="muted">在消息里输入 <kbd>$</kbd> 选择技能。标有「仅点名」的技能需要明确调用。</p>
+    <ul id="skills-list"></ul>
+    <p id="skills-empty" class="muted" hidden>当前项目还没有技能。</p>
+    <details id="skills-skipped" hidden><summary></summary><ul></ul></details>
+  </section>
 </dialog>
 <dialog id="experience" aria-labelledby="experience-title">
   <header class="row">

@@ -67,6 +67,9 @@ function installFixture() {
   ]};
   window.invalidateExperience = () => { experience.version+='X'; };
   window.setSession = id => {state.sessionId = id; state.revision++;};
+  const skill = (name,description,implicit) => ({name,description,implicit,path:'.agents/skills/'+name+'/SKILL.md'});
+  const skills = {items:[skill('check-ui','验收页面交互和刷新后的状态',true),skill('check-types','检查类型和接口',false)],
+    skipped:[{name:'outdated',reason:'缺少 YAML 文件头 <img src=x>'}],notice:''};
   const environment = {
     mode:'auto',custom_image:'',dockerfile:'Dockerfile',kind:'uv',runtime:'3.12',cached:false,
     packages:['pytest','requests'],files:['pyproject.toml','uv.lock'],key:'sandbox-key',locked:true,
@@ -106,6 +109,21 @@ function installFixture() {
         status:'就绪',exported:false,patch:null,acceptance:null,notice:'',environmentNotice:'',
       });
       if (name === 'choose_project') state.project = project;
+      if (name === 'skills') {
+        const {operation,project,session,kind,token} = payload;
+        if (project !== state.project || session !== state.sessionId) return {ok:false,error:'会话已切换'};
+        if (operation === 'list' && window.holdSkillList) await new Promise(resolve=>{window.releaseSkills=resolve;});
+        const item = skill('check-import','导入后检查项目结构',false);
+        if (operation === 'choose') return {ok:true,skills:structuredClone(skills),preview:{
+          ...item,token:'choose-'+kind,count:kind==='file' ? 1 : 3,bytes:2056,
+          source:'D:\\skills\\check-import',destination:project+'\\.agents\\skills\\check-import'}};
+        if (operation === 'import') {
+          if (token !== 'choose-folder') return {ok:false,error:'导入已失效'};
+          skills.items.push(item);
+          return {ok:true,skills:structuredClone(skills),imported:item.name};
+        }
+        return {ok:true,skills:structuredClone(skills)};
+      }
       if (name === 'experience') {
         const {operation,version,project,session,enabled,project_enabled,id} = payload;
         if (project !== state.project || session !== state.sessionId) return {ok:false,error:'会话已切换'};
@@ -292,6 +310,87 @@ try {
   await shortcut('b');
   assert.ok(await widthOfCenter() > noTraceWidth && !await visible('#sessions'), 'icon-only navigation releases space');
   assert.ok(await visible('#new') && await visible('#study-open') && await visible('#settings-open'));
+  assert.ok(await visible('#skills-open'), 'skills remain available in compact navigation');
+  const skillActions = () => evaluate("recordedActions.filter(a=>a.name==='skills').map(a=>a.payload)");
+  await click('#skills-open');
+  await eventually(() => visible('#skills-list button:enabled'),'project skills discovered');
+  assert.ok(!await evaluate("!!document.querySelector('#skills-skipped img')"), 'untrusted diagnostics are text');
+  assert.ok(await visible('#skills-skipped') && await visible('#skills-list small'));
+  await click('#skills-file');
+  await eventually(() => visible('#approval[open]'),'preview selected skill file');
+  assert.equal((await skillActions()).at(-1).kind,'file');
+  assert.match(await evaluate("document.querySelector('#confirmation-body').innerText"),/1 个文件/);
+  await click('#approval button[value=cancel]');
+  assert.ok(!(await skillActions()).some(a=>a.operation==='import'));
+  await click('#skills-folder');
+  await eventually(() => visible('#approval[open]'),'preview packaged skill');
+  assert.match(await evaluate("document.querySelector('#confirmation-body').innerText"),/3 个文件/);
+  await click('#confirm');
+  await eventually(() => visible('#skills-list li:nth-child(3) button:enabled'),'installed skill appeared');
+  assert.deepEqual((await skillActions()).at(-1),{operation:'import',session:'session-1',
+    project:'D:\\Projects\\ledger-tools',token:'choose-folder'});
+  if (screenshotDirectory) {
+    await evaluate("Promise.all(document.getAnimations().map(a=>a.finished)).then(()=>true)");
+    const {data} = await send('Page.captureScreenshot',{format:'png'});
+    await writeFile(path.join(screenshotDirectory,'desktop-skills.png'),Buffer.from(data,'base64'));
+  }
+  await resize(375,650,1.25);
+  assert.ok(await evaluate("document.querySelector('#skills').scrollWidth <= document.querySelector('#skills').clientWidth"));
+  await click('#skills-list li:nth-child(3) button');
+  const draft = () => evaluate("document.querySelector('#message').value");
+  assert.equal(await draft(),'保留草稿$check-import ');
+  assert.ok(await evaluate("document.activeElement.id==='message'"));
+  await resize(1440,900);
+  const editDraft = (text,offset=text.length)=>evaluate(`{
+    const field=document.querySelector('#message');field.focus();field.value=${JSON.stringify(text)};
+    field.setSelectionRange(${offset},${offset});field.dispatchEvent(new Event('input'));
+  }`);
+  const typeKey = async (key,windowsVirtualKeyCode)=>{
+    for (const type of ['keyDown','keyUp']) await send('Input.dispatchKeyEvent',{type,key,code:key,windowsVirtualKeyCode});
+  };
+  await editDraft('用 $check-ui 检查页面，再用 $');
+  await eventually(() => visible('#skill-options [aria-selected=true]'),'skill suggestions');
+  assert.ok(!await evaluate("!!document.querySelector('#skill-options img')"));
+  if (screenshotDirectory) {
+    const {data} = await send('Page.captureScreenshot',{format:'png'});
+    await writeFile(path.join(screenshotDirectory,'desktop-skill-picker.png'),Buffer.from(data,'base64'));
+  }
+  await typeKey('ArrowDown',40);
+  assert.equal(await evaluate("document.querySelector('#message').getAttribute('aria-activedescendant')"),'skill-option-1');
+  await typeKey('ArrowUp',38);
+  await typeKey('ArrowDown',40);
+  await typeKey('Enter',13);
+  assert.equal(await draft(),'用 $check-ui 检查页面，再用 $check-types ');
+  assert.ok(!await visible('#skill-picker'));
+  await editDraft('请用$check-u 后继续','请用$check-u'.length);
+  await eventually(() => visible('#skill-options [aria-selected=true]'),'filtered names');
+  assert.equal(await evaluate("document.querySelectorAll('#skill-options [role=option]').length"),1);
+  await typeKey('Tab',9);
+  assert.equal(await draft(),'请用$check-ui 后继续');
+  assert.ok(!await visible('#skill-picker'));
+  await editDraft('$check-');
+  await eventually(() => visible('#skill-options [aria-selected=true]'),'IME test');
+  await evaluate("document.querySelector('#message').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true}))");
+  assert.equal(await draft(),'$check-');
+  await typeKey('Escape',27);
+  assert.ok(!await visible('#skill-picker'));
+  await editDraft('$check-u');
+  await eventually(() => visible('#skill-options [aria-selected=true]'),'click to complete');
+  await click('#skill-options [role=option]');
+  assert.equal(await draft(),'$check-ui ');
+  assert.ok(!await evaluate("recordedActions.some(a=>a.name==='send')"),'picking a skill never submits a task');
+  await editDraft('abc$check');
+  assert.ok(!await visible('#skill-picker'));
+  await evaluate("window.holdSkillList=true");
+  await editDraft('请用$');
+  await eventually(()=>evaluate("!!window.releaseSkills"),'skill suggestions pending');
+  await typeKey('Enter',13);
+  assert.ok(!await evaluate("recordedActions.some(a=>a.name==='send')"),'Enter does not submit during lookup');
+  await evaluate("setSession('changed-while-loading');refresh()");
+  await evaluate("window.holdSkillList=false; window.releaseSkills()");
+  assert.ok(!await visible('#skill-picker'),'discard suggestions after session change');
+  await evaluate("setSession('session-1');refresh()");
+  await editDraft('保留草稿');
   assert.ok(await visible('#experience-open'),'experience menu also available on compact sidebar');
   const experienceActions = () => evaluate("recordedActions.filter(a=>a.name==='experience').map(a=>a.payload)");
   await click('#experience-open');
@@ -654,6 +753,15 @@ try {
   assert.ok(await visible('#message'), 'return to conversation');
   await evaluate("showProgress({turn:'m4',phase:'thinking',text:''})");
   await eventually(() => evaluate("document.querySelector('#live-status')?.textContent === '模型正在思考'"), 'thinking before text');
+  await click('button[data-pane="side"]');
+  await click('#skills-open');
+  await eventually(()=>visible('#skills-list li'),'browse skills during task');
+  assert.ok(await evaluate("[...document.querySelectorAll('#skills-list button,#skills-file,#skills-folder')].every(item=>item.disabled)"));
+  await click('#skills-close');
+  await click('button[data-pane="center"]');
+  await editDraft('请用$');
+  assert.ok(!await visible('#skill-picker'),'steering does not offer unsupported skills');
+  await editDraft('');
   await evaluate("showProgress({turn:'m4',phase:'text',text:'第一段'})");
   await eventually(() => evaluate("document.querySelector('#live-text')?.textContent === '第一段'"), 'first text while busy');
   await evaluate("window.firstBody=document.querySelector('#live-text'); showProgress({turn:'m4',phase:'text',text:'第一段\\n第二段'})");
@@ -761,6 +869,10 @@ try {
   await resize(1340,820);
   await click('#new');
   await eventually(() => visible('#choose-folder'), 'new conversation with no project');
+  await click('#skills-open');
+  assert.ok(await evaluate("document.querySelector('#skills-file').disabled && document.querySelector('#skills-folder').disabled"));
+  assert.equal(await evaluate("document.querySelectorAll('#skills-list li').length"),0);
+  await click('#skills-close');
   assert.ok(await evaluate("document.querySelector('#environment-open').disabled"), 'environment requires a project');
   await click('#experience-open');
   await eventually(() => visible('#exp-controls:enabled'),'global controls without a project');

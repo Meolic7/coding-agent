@@ -198,7 +198,7 @@ function controls() {
   $('#send').title = sendLabel + ' (Enter)';
   $('label[for="message"]').textContent = steering ? '补充当前任务' : '继续对话';
   $('#message').placeholder = steering ? '补充要求，下一轮生效…' :
-    state?.sessionId ? '继续对话，或描述下一步任务…' : '输入任务，或提出问题…';
+    state?.project ? (state.sessionId ? '继续对话' : '输入任务') + '，输入 $ 选择技能…' : '输入任务，或提出问题…';
   $('#stop').hidden = !state?.control;
   $('#stop').disabled = working || !!state?.control?.stopping;
   $('#stop').textContent = state?.control?.stopping ? '正在停止…' : '停止运行';
@@ -209,6 +209,7 @@ function controls() {
   $('#environment-open').disabled = $('#environment-notice').disabled = busy || !state?.project;
   $('#environment-open').title = state?.project ? '项目环境' : '请先选择项目目录';
   $('#experience-open').disabled = !state;
+  projectSkills.sync();
   $('#settings-open').disabled = busy;
   $('#mode-open').disabled = busy;
   $('#model-open').disabled = busy;
@@ -745,6 +746,202 @@ function confirmAction(title,body,confirm,callback) {
   $('#approval').returnValue = 'cancel'; $('#approval').showModal();
 }
 
+// Both the manager and the composer use the current project's desktop catalog.
+const projectSkills = (() => {
+  const dialog = $('#skills'), list = $('#skills-list'), status = $('#skills-status');
+  const input = $('#message'), picker = $('#skill-picker'), options = $('#skill-options');
+  const feedback = $('#skill-feedback'), skipped = $('#skills-skipped');
+  const scope = () => ({project:state.project,session:state.sessionId});
+  const current = ctx => ctx.project === state.project && ctx.session === state.sessionId;
+  const ready = () => state?.project && !state.busy && !working;
+  let manager, pending = false, menu;
+
+  function sync() {
+    $('#skills-open').disabled = !state || working;
+    if (menu && (!ready() || !current(menu))) dismiss();
+    if (!dialog.open) return;
+    if (!current(manager)) { dialog.close(); return; }
+    $('#skills-refresh').disabled = pending || !state.project;
+    $('#skills-file').disabled = $('#skills-folder').disabled = pending || !ready();
+    for (const item of list.querySelectorAll('button')) item.disabled = pending || !ready();
+    message($('#skills-note'),[state.busy ? '任务运行中，可查看技能。结束后可导入或插入技能。' : '',
+      manager.notice].filter(Boolean).join('\n'));
+  }
+  function showCatalog(skills) {
+    manager.notice = skills.notice;
+    $('#skill-count').textContent = format.format(skills.items.length);
+    $('#skills-empty').hidden = !!skills.items.length;
+    list.replaceChildren(...skills.items.map(item => {
+      const row = el('li'), content = el('div');
+      const name = el('strong','','$'+item.name);
+      name.title = item.path;
+      content.append(name);
+      if (!item.implicit) content.append(el('small','','仅点名'));
+      content.append(el('p','muted',item.description));
+      const insert = button('插入','',()=>{
+        if (!ready() || !current(manager)) return;
+        dialog.close();
+        selectTab('chat');
+        complete(item);
+      });
+      insert.setAttribute('aria-label','插入 $'+item.name);
+      row.append(content,insert);
+      return row;
+    }));
+    skipped.hidden = !skills.skipped.length;
+    skipped.querySelector('summary').textContent = '已跳过 '+skills.skipped.length+' 个技能';
+    skipped.querySelector('ul').replaceChildren(...skills.skipped.map(item =>
+      el('li','',item.name+' · '+item.reason)));
+  }
+  async function action(operation, data = {}) {
+    if (pending || !dialog.open || !current(manager) || (operation !== 'list' && !ready())) return;
+    const ctx = manager;
+    pending = true;
+    sync();
+    message($('#skills-error'),'');
+    message(status,{list:'正在读取技能…',choose:'请选择要导入的技能…',import:'正在导入…'}[operation]);
+    try {
+      const result = await request('skills',{operation,project:ctx.project,session:ctx.session,...data});
+      if (!dialog.open || manager !== ctx || !current(ctx)) return;
+      if (result.skills) showCatalog(result.skills);
+      message(status,result.imported ? '已导入 $'+result.imported+'。点击「插入」即可使用。' : '');
+      if (result.preview && !result.cancelled) {
+        const p = result.preview;
+        confirmAction('导入 $'+p.name+'？',[
+          p.description,'',p.implicit ? '允许按任务自动匹配' : '仅点名调用',
+          '来源　'+p.source,'目标　'+p.destination,
+          format.format(p.count)+' 个文件，共 '+format.format(p.bytes)+' 字节','',
+          '确认后直接写入原项目，不经过补丁审批。技能可能包含脚本，请仅导入可信来源。'
+        ].join('\n'),'确认导入',()=>{ if (manager === ctx) action('import',{token:p.token}); });
+      }
+    } catch (error) {
+      if (manager !== ctx || !dialog.open) return;
+      message(status,'');
+      message($('#skills-error'),error.message || '技能操作失败，请刷新重试。');
+    } finally {
+      if (manager === ctx) { pending = false; sync(); }
+    }
+  }
+  $('#skills-open').addEventListener('click',()=>{
+    dismiss();
+    manager = scope();
+    pending = false;
+    list.replaceChildren();
+    skipped.hidden = $('#skills-empty').hidden = true;
+    skipped.open = false;
+    $('#skill-count').textContent = '';
+    message($('#skills-error'),'');
+    message(status,'');
+    $('#skills-project').textContent = state.project || '请先选择项目目录。';
+    dialog.showModal();
+    dialog.scrollTop = 0;
+    sync();
+    if (state.project) action('list');
+  });
+  $('#skills-close').addEventListener('click',()=>dialog.close());
+  $('#skills-refresh').addEventListener('click',()=>action('list'));
+  for (const kind of ['file','folder']) {
+    $('#skills-'+kind).addEventListener('click',()=>action('choose',{kind}));
+  }
+
+  // Only replace the token under the cursor. Keep other mentions and selected draft text intact.
+  function mention() {
+    const {value,selectionStart:start,selectionEnd:end} = input;
+    if (start !== end) return null;
+    const match = /(?:^|[^a-zA-Z0-9_$])\$([a-z0-9-]*)$/.exec(value.slice(0,start));
+    if (!match) return null;
+    return {prefix:match[1],start:start-match[1].length-1,end:end+/^[a-zA-Z0-9_-]*/.exec(value.slice(end))[0].length};
+  }
+  function dismiss() {
+    menu = null;
+    picker.hidden = true;
+    options.replaceChildren();
+    input.removeAttribute('aria-activedescendant');
+  }
+  function complete(item) {
+    const {start,end} = mention() || {start:input.selectionStart,end:input.selectionEnd};
+    const before = /[a-zA-Z0-9_$]/.test(input.value[start-1] || '') ? ' ' : '';
+    const after = /\s/.test(input.value[end] || '') ? '' : ' ';
+    dismiss();
+    input.focus();
+    input.setRangeText(before+'$'+item.name+after,start,end,'end');
+    if (!after) input.setSelectionRange(input.selectionEnd+1,input.selectionEnd+1);
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+  function highlight(index) {
+    options.children[menu.index]?.setAttribute('aria-selected','false');
+    menu.index = index;
+    const row = options.children[index];
+    row.setAttribute('aria-selected','true');
+    input.setAttribute('aria-activedescendant',row.id);
+    row.scrollIntoView({block:'nearest'});
+  }
+  function filter() {
+    const token = mention();
+    if (!token || !current(menu) || !ready()) return dismiss();
+    input.removeAttribute('aria-activedescendant');
+    menu.matches = menu.items.filter(item=>item.name.startsWith(token.prefix));
+    options.replaceChildren(...menu.matches.map((item,index)=>{
+      const row = el('div');
+      row.id = 'skill-option-'+index;
+      row.setAttribute('role','option');
+      row.setAttribute('aria-selected','false');
+      row.append(el('strong','','$'+item.name),el('span','muted',item.description));
+      row.addEventListener('mousemove',()=>{ if (menu && menu.index !== index) highlight(index); });
+      row.addEventListener('click',()=>{ if (menu && current(menu) && ready()) complete(item); });
+      return row;
+    }));
+    if (menu.matches.length) {
+      feedback.textContent = menu.matches.length+' 个技能 · ↑ ↓ 选择 · Enter 插入 · Esc 关闭';
+      highlight(0);
+    } else {
+      feedback.textContent = menu.items.length ? '没有匹配的项目技能' : '在侧栏「技能」中导入项目技能';
+    }
+  }
+  async function suggest(event) {
+    if (!ready() || event.isComposing || document.activeElement !== input || !mention()) return dismiss();
+    if (menu && current(menu)) {
+      if (menu.items) filter();
+      return;
+    }
+    const ctx = menu = {...scope(),loading:true};
+    picker.hidden = false;
+    feedback.textContent = '正在读取项目技能…';
+    try {
+      const result = await request('skills',{operation:'list',project:ctx.project,session:ctx.session});
+      if (menu !== ctx) return;
+      menu.items = result.skills.items;
+      filter();
+    } catch (error) {
+      if (menu === ctx) feedback.textContent = error.message || '请在侧栏「技能」中查看项目技能。';
+    } finally {
+      ctx.loading = false;
+    }
+  }
+  for (const name of ['input','click','compositionend']) input.addEventListener(name,suggest);
+  input.addEventListener('keyup',event=>{
+    if (['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) suggest(event);
+  });
+  input.addEventListener('blur',dismiss);
+  picker.addEventListener('mousedown',event=>event.preventDefault());
+  input.addEventListener('keydown',event=>{
+    if (!menu || event.isComposing || event.keyCode === 229 || event.shiftKey) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      dismiss();
+    } else if (menu.matches?.length && ['ArrowUp','ArrowDown','Enter','Tab'].includes(event.key)) {
+      event.preventDefault();
+      if (event.key === 'Enter' || event.key === 'Tab') return complete(menu.matches[menu.index]);
+      const count = menu.matches.length;
+      highlight((menu.index+(event.key === 'ArrowDown' ? 1 : -1)+count)%count);
+    } else if (event.key === 'Enter' && menu.loading) {
+      event.preventDefault();
+    }
+  });
+  return {sync};
+})();
+
 // Automatic learning is managed independently of saved rules and the active job.
 (() => {
   const dialog = $('#experience'), controls = $('#exp-controls');
@@ -1229,7 +1426,7 @@ $('#project').addEventListener('click',()=>mutate('choose_project',{},()=>$('#me
 $('#stop').addEventListener('click',()=>mutate('stop',{control:state.control.id}));
 $('#message').addEventListener('input',event=>{drafts.set(state?.sessionId ?? '',event.target.value); controls();});
 $('#message').addEventListener('keydown',event=>{
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+  if (!event.defaultPrevented && event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault();
     if (!$('#send').disabled) $('#form').requestSubmit();
   }
