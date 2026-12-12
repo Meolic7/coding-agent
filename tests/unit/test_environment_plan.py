@@ -117,6 +117,11 @@ def test_fingerprint_uses_only_exact_manifest_inputs() -> None:
     assert not make_plan(files, BASE, "p", mode="base").files
 
 
+def test_recipe_must_fit_in_the_approval_preview() -> None:
+    with pytest.raises(ValueError, match="4 KiB"):
+        normalize_dockerfile(DOCKERFILE + b"RUN pip install sample\n" * 300)
+
+
 def test_explicit_worker_images_and_jsonc_file_resolution() -> None:
     assert make_plan({}, BASE, "p", mode="image", custom_image=BASE).custom_image == BASE
     dev = ".devcontainer/devcontainer.json"

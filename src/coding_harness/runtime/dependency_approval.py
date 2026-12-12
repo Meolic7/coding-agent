@@ -1,14 +1,13 @@
 """Approve image builds for previously failed project checks, outside the task container."""
 
-import asyncio
 import re
 
-from coding_harness.contracts.errors import CancellationRequested
 from coding_harness.contracts.types import Event, ProposedAction, ToolAttempt, ToolResult, new_id
 from coding_harness.core.active_clock import approval_time
 from coding_harness.runtime.dependency_images import ALIASES, RECIPES, ImageCache, recipe_for
 from coding_harness.runtime.docker_client import DockerRPCError
 from coding_harness.runtime.docker_runner import DockerRunner
+from coding_harness.runtime.project_environment import ProjectEnvironment, wait_for_decision
 from coding_harness.state.sqlite import SQLiteStore
 from coding_harness.tools.verification import missing_dependency
 
@@ -114,11 +113,12 @@ class DependencyApproval:
     def __init__(self, store: SQLiteStore, runner: DockerRunner, images: ImageCache):
         self.store, self.runner, self.images = store, runner, images
         self.ready = False
+        self.environment: ProjectEnvironment | None = None
         self.installed: set[str] = set()
         self.rechecking: str | None = None
 
     async def initialize(self) -> None:
-        if self.ready:
+        if self.ready or self.environment is not None:
             return
         self.ready = True
         run_id = self.runner.run_id
@@ -154,6 +154,16 @@ class DependencyApproval:
             data = dict(result.data)
             data["discovery_note"] = data.pop("verification_stop")
             result = result.model_copy(update={"data": data})
+        if self.environment is not None:
+            self.environment.changed(action)
+            if self.environment.notice and action.tool_name in {
+                "run_command",
+                "background_process",
+            }:
+                result = result.model_copy(
+                    update={"data": {**result.data, "project_environment": self.environment.notice}}
+                )
+                self.environment.notice = ""
         hint = DESKTOP_HINT if self.store.read_run(run_id).tool_calls == 1 else ""
         if action.tool_name == "run_command" and result.status == "failed":
             if project_check(action) and package_for(action, result):
@@ -177,6 +187,13 @@ class DependencyApproval:
             self.rechecking = None
 
     async def before_retry(self, action: ProposedAction, attempts: list[ToolAttempt]) -> str | None:
+        if self.environment:
+            selected = await self.environment.prepare()
+            if selected is not None:
+                self.images, self.installed = selected
+                return None
+        if action.tool_name != "run_command":
+            return None
         check = action.arguments.get("verification")
         if not isinstance(check, str) or not check.strip() or not project_check(action):
             return None
@@ -219,19 +236,7 @@ class DependencyApproval:
             }
             self.store.event(run_id, "dependency.requested", dict(request))
         with approval_time():
-            while True:
-                if self.store.read_run(run_id).cancel_requested:
-                    raise CancellationRequested()
-                decision = self.store.db.execute(
-                    "SELECT json_extract(data,'$.payload.choice') FROM events WHERE run_id=? "
-                    "AND json_extract(data,'$.kind')='dependency.decided' "
-                    "AND json_extract(data,'$.payload.request')=? ORDER BY seq DESC LIMIT 1",
-                    (run_id, request["request"]),
-                ).fetchone()
-                if decision:
-                    break
-                await asyncio.sleep(0.5)
-            if decision[0] == "skip":
+            if not await wait_for_decision(self.store, run_id, str(request["request"])):
                 return f"按你的选择跳过「{check}」：缺少 {request['name']}。"
             self.store.event(run_id, "dependency.building", dict(request))
             try:

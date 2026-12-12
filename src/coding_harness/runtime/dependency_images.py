@@ -1,5 +1,6 @@
 """Desktop-controlled verification images. Build inputs never include project files."""
 
+import hashlib
 import json
 import os
 import re
@@ -8,6 +9,7 @@ from pathlib import Path
 from filelock import AsyncFileLock
 
 from coding_harness.runtime.docker_client import DockerTransport
+from coding_harness.runtime.workspaces import _control_io_path
 
 IMAGE = re.compile(r"sha256:[a-f0-9]{64}")
 BROWSER = (
@@ -45,13 +47,14 @@ def desktop_enabled() -> bool:
 
 
 class ImageCache:
-    def __init__(self, state: Path, base: str, client: DockerTransport):
+    def __init__(self, state: Path, base: str, client: DockerTransport, *, scope: str = ""):
         if not IMAGE.fullmatch(base):
             raise ValueError("Invalid base image")
         self.client = client
         self.base = base
-        self.directory = state / "verification-images"
-        self.tag = "coding-harness-verification:" + base[7:]
+        self.directory = _control_io_path(state / "verification-images")
+        self.key = hashlib.sha256((base + ":" + scope).encode()).hexdigest() if scope else base[7:]
+        self.tag = "coding-harness-verification:" + self.key
 
     async def current(self) -> tuple[str, set[str]]:
         fmt = '{{json .Id}} {{json (index .Config.Labels "com.coding-harness.dependencies")}}'
@@ -73,7 +76,7 @@ class ImageCache:
 
     async def install(self, package: str) -> str:
         self.directory.mkdir(exist_ok=True)
-        async with AsyncFileLock(self.directory / (self.base[7:] + ".lock"), timeout=900):
+        async with AsyncFileLock(self.directory / (self.key + ".lock"), timeout=900):
             parent, packages = await self.current()
             if package in packages:
                 return parent

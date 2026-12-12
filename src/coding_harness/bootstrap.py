@@ -618,11 +618,28 @@ def _assemble_docker(
         )
         rules, notice = load_saved_rules(state_dir, project_id)
         bind_rules(store, run.run_id, rules, notice)
+    desktop_environment = (
+        os.environ.get("HARNESS_DESKTOP_ENVIRONMENT") == "1"
+        and isinstance(project, Path)
+        and run.purpose == "agent"
+        and expected_baseline is None
+        and not any(e.kind == "run.registered_trial" for e in store.events(run.run_id))
+    )
     dependencies = (
         DependencyApproval(store, runner, ImageCache(state_dir, report.image_id, runner.client))
-        if desktop_enabled() and model_budget is not None and report.image_id
+        if desktop_enabled()
+        and (model_budget is not None or desktop_environment)
+        and report.image_id
         else None
     )
+    if dependencies and desktop_environment and report.image_id:
+        from coding_harness.runtime.project_environment import ProjectEnvironment
+
+        project_id = store.read_session(run.session_id).project_id
+        workspace.project_environment = ProjectEnvironment(
+            store, runner, state_dir, project_id, report.image_id
+        )
+        dependencies.environment = workspace.project_environment
     investigations = None
     if config.parallel_investigation and model_budget is not None and run.purpose == "agent":
         from coding_harness.core.investigations import Investigations

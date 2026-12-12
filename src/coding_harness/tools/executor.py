@@ -913,6 +913,21 @@ class Gateway:
         dependencies = self.dependency_approval
         if dependencies is not None:
             await dependencies.initialize()
+            if (
+                action.tool_name == "background_process"
+                and action.arguments.get("action") == "start"
+            ):
+                try:
+                    await dependencies.before_retry(action, [])
+                except CancellationRequested as exc:
+                    self._finish(
+                        call,
+                        attempt_id,
+                        ToolResult(
+                            tool_call_id=call.tool_call_id, status="not_executed", error=exc.error
+                        ),
+                    )
+                    raise
         failures = 0
         if action.tool_name == "run_command":
             limit = self.store.read_run(context.run_id).budget.max_repeated_failures

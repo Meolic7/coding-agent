@@ -184,7 +184,10 @@ def normalize_dockerfile(raw: bytes) -> bytes:
         if re.fullmatch(r"ENV HARNESS_PROJECT_BIN=/opt/(?:[\w-]+/)*bin", line, re.ASCII):
             continue
         raise _Invalid("自定义 Dockerfile 仅允许受限的 apt-get 或 pip 安装和基础环境变量。")
-    return ("\n".join(["ARG BASE_IMAGE", "FROM ${BASE_IMAGE}", *lines]) + "\n").encode()
+    recipe = ("\n".join(["ARG BASE_IMAGE", "FROM ${BASE_IMAGE}", *lines]) + "\n").encode()
+    if len(recipe) > 4096:
+        raise _Invalid("待审批的 Dockerfile 指令超过 4 KiB，请简化或使用自定义镜像。")
+    return recipe
 
 
 def _runtime(files: dict[str, bytes], kind: str) -> str:

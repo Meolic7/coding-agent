@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 import time
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -38,6 +39,7 @@ from coding_harness.runtime.export_recovery import (
     preserve_export,
     publish_export,
 )
+from coding_harness.runtime.project_environment import ProjectEnvironment
 from coding_harness.runtime.project_rules import bind_rules
 from coding_harness.runtime.project_skills import discover_workspace, publish
 from coding_harness.runtime.run_setup import SetupRejected, validate_snapshot
@@ -48,8 +50,8 @@ from coding_harness.tools.schema import RunCommand, normalize
 
 
 def export_failure_detail(exc: Exception) -> str:
-    parts = []
-    cause = exc
+    parts: list[str] = []
+    cause: BaseException | None = exc
     while cause is not None and len(parts) < 3:
         parts.append(
             f"{type(cause).__name__}: {str(cause)[:200]}" if str(cause) else type(cause).__name__
@@ -63,6 +65,7 @@ class DockerWorkspace:
         self.runner, self.store = runner, store
         self.root = state_root / "runs" / runner.run_id
         self.runner.baseline_snapshot_dir = self.root / "snapshot"
+        self.project_environment: ProjectEnvironment | None = None
         self.volume_name = f"harness-{runner.run_id}"
         self.ready = False
         self.cancel_requested = False
@@ -229,6 +232,8 @@ class DockerWorkspace:
         if self.store.read_run(self.runner.run_id).purpose == "agent":
             bind_rules(self.store, self.runner.run_id, rules, notice)
         publish(self.store, self.runner.run_id, skills, skipped)
+        if self.project_environment:
+            self.project_environment.capture(archive)
         archive.unlink()
         self.runner.task_mode = True
 
@@ -352,7 +357,7 @@ class DockerWorkspace:
         )
 
     @contextmanager
-    def _prep_stage(self, label: str, attempt: int = 1):
+    def _prep_stage(self, label: str, attempt: int = 1) -> Iterator[None]:
         stage = {"label": label, "attempt": attempt, "id": new_id("step")}
         started = time.monotonic()
         self.store.event(self.runner.run_id, "workspace.stage_started", stage)
@@ -481,7 +486,7 @@ class DockerWorkspace:
             raise ExecutionUncertain("Task volume ownership could not be verified") from exc
 
     @contextmanager
-    def _export_step(self, stage):
+    def _export_step(self, stage: str) -> Iterator[None]:
         try:
             yield
         except Exception as exc:
@@ -492,7 +497,9 @@ class DockerWorkspace:
             )
             raise
 
-    async def export(self, *, verify_copy=None) -> dict[str, object]:
+    async def export(
+        self, *, verify_copy: Callable[[str], Awaitable[None]] | None = None
+    ) -> dict[str, object]:
         with self._export_step("核验卷并准备导出"):
             self.cancel_checkpoint()
             if not self.ready:

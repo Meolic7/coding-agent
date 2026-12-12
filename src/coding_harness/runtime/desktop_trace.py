@@ -477,6 +477,18 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                 steps.append(Step(event.event_id, "", "项目规则读取提示", when, str(notice)))
         if event.kind == "skills.discovered":
             steps.append(Step(event.event_id, "", "发现项目技能", when, pretty(data)))
+        if event.kind.startswith("environment."):
+            titles = {
+                "detected": "已识别项目环境",
+                "cached": "载入本地项目镜像",
+                "changed": "工作区依赖已变化",
+                "building": "正在构建项目环境",
+                "selected": "项目环境已切换" if not data.get("notice") else str(data["notice"]),
+                "skipped": "已跳过项目环境构建",
+                "failed": "项目环境未就绪，使用基础环境",
+            }
+            kind = event.kind.removeprefix("environment.")
+            steps.append(Step(event.event_id, "", titles.get(kind, kind), when, pretty(data)))
         if event.kind.startswith("dependency."):
             titles = {
                 "requested": "等待验证依赖审批",
@@ -488,6 +500,13 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                 "cache_error": "读取镜像缓存失败",
                 "failed": "依赖镜像构建失败",
             }
+            if data.get("kind") == "environment":
+                titles.update(
+                    requested="等待项目环境审批",
+                    decided="已同意准备环境"
+                    if data.get("choice") == "install"
+                    else "已跳过环境准备",
+                )
             kind = event.kind.removeprefix("dependency.")
             steps.append(Step(event.event_id, "", titles.get(kind, kind), when, pretty(data)))
         if event.kind in {
