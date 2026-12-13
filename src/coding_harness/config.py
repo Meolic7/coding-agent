@@ -43,7 +43,7 @@ class OpenAIModelConfig(Contract):
     conservative_balance_guard: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     deepseek_thinking: Literal["disabled", "enabled"] | None = None
     reasoning_effort: Literal["low", "high", "max"] | None = None
-    system_prompt_version: Literal[1, 2, 3, 4, 5, 6, 7] = 1
+    system_prompt_version: Literal[1, 2, 3, 4, 5, 6, 7, 8] = 1
     temperature: float | None = Field(default=None, ge=0, le=2, allow_inf_nan=False)
     request_timeout_seconds: int = Field(default=60, ge=1, le=300)
     connect_timeout_seconds: int = Field(default=30, ge=1, le=300, exclude_if=lambda v: v == 30)
