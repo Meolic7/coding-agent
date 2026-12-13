@@ -62,9 +62,11 @@ def test_desktop_persists_and_dispatches_builtin_profile(
     defaults = app.state()["harness"]
     assert defaults["prompt_version"] == 7 and defaults["result_format"] == "balanced"
     assert defaults["code_intelligence"] and defaults["investigation"] and not defaults["subagents"]
+    assert defaults["read_only_ptc"] is False
     options = defaults | dict(
         prompt_version=prompt_version,
         result_format=result_format,
+        read_only_ptc=True,
         plan_mode="readonly",
         command_timeout_seconds=130,
         persistent_shell=True,
@@ -96,6 +98,7 @@ def test_desktop_persists_and_dispatches_builtin_profile(
     assert actual["model"] == ui.MODELS["Flash"] and not actual["path"].exists()
     assert c.model.system_prompt_version == prompt_version
     assert c.model.tool_result_format == result_format
+    assert c.read_only_ptc
     assert c.policy.profile == "plan_only" and c.planning_enabled
     assert c.run.max_parallel_reads == 3 and c.run.max_active_seconds == 720
     assert c.sandbox.command_timeout_seconds == 130 and c.sandbox.persistent_shell
@@ -110,6 +113,7 @@ def test_desktop_persists_and_dispatches_builtin_profile(
         {"extra_toml": '[sandbox]\nnetwork = "host"'},
         {"prompt_version": 9},
         {"result_format": "unknown"},
+        {"read_only_ptc": "true"},
         {"max_cost_usd": "1"},
         {"max_parallel_reads": 17},
         {

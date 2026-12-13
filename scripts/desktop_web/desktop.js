@@ -1248,6 +1248,8 @@ function harnessFields(values) {
     '搭配 v8 使用「按需展开」时，首次读文件最多预览 4 KiB，同批合计最多 6 KiB。模型可按需续读。');
   field('plan_mode','任务规划','select',[['off','关闭'],['track','跟踪计划，可执行'],['readonly','只读规划']]);
   field('code_intelligence','代码地图、诊断和差异自检','checkbox');
+  field('read_only_ptc','只读 PTC','checkbox',null,
+    '一次模型调用即可组合搜索与代码片段读取，不执行任意脚本。');
   field('investigation','只读并行调查助手','checkbox');
   field('subagents','角色助手（可委派实现）','checkbox');
   field('max_delegations','最多角色委派次数','number',16);

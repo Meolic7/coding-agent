@@ -86,6 +86,7 @@ class DesktopHarness(Contract):
     prompt_version: Literal[6, 7, 8] = 7
     result_format: Literal["balanced", "full", "compact", "lean"] = "balanced"
     code_intelligence: bool = True
+    read_only_ptc: bool = False
     plan_mode: Literal["off", "track", "readonly"] = "off"
     investigation: bool = True
     subagents: bool = False
@@ -138,6 +139,7 @@ class DesktopHarness(Contract):
         profile.setdefault("context", {})["observation_masking"] = self.observation_masking
         profile.update(
             code_intelligence=self.code_intelligence,
+            read_only_ptc=self.read_only_ptc,
             planning=self.plan_mode != "off",
             policy={"profile": "plan_only" if self.plan_mode == "readonly" else "workspace"},
             hooks={
