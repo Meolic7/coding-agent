@@ -1083,6 +1083,58 @@ class SQLiteStore:
                 },
             )
 
+    def start_ptc_tool(
+        self, parent_attempt_id: str, attempt_id: str, action: ProposedAction, decision: Decision
+    ) -> None:
+        """Charge a nested read without adding a second model-visible tool call."""
+        with self.transaction():
+            parent = self._attempt(parent_attempt_id)
+            run = self.read_run(parent.run_id)
+            if run.cancel_requested:
+                raise CancellationRequested()
+            if run.status != RunStatus.RUNNING:
+                raise ValueError("Inactive PTC controller")
+            if parent.status != "STARTED" or parent.action.tool_name != "read_ptc":
+                raise ValueError("PTC requires an active read_ptc attempt")
+            if action.tool_name not in {"search", "read_file"}:
+                raise ValueError("Unsupported PTC action")
+            for step, policy in ((parent.action, parent.decision), (action, decision)):
+                if (
+                    policy.effect != "ALLOW"
+                    or policy.policy_revision != run.policy_revision
+                    or policy.action_hash != step.arguments_hash
+                    or action_hash(step.tool_name, step.arguments) != step.arguments_hash
+                ):
+                    raise ValueError("PTC policy decision binding mismatch")
+            duplicate = self.db.execute(
+                "SELECT 1 FROM events WHERE run_id=? "
+                "AND json_extract(data,'$.kind') IN ('tool.proposed', 'ptc.started') "
+                "AND json_extract(data,'$.payload.attempt_id')=? LIMIT 1",
+                (run.run_id, attempt_id),
+            ).fetchone()
+            if not attempt_id or duplicate:
+                raise ValueError("PTC requires a new attempt ID")
+            if run.tool_calls >= run.budget.max_tool_calls:
+                raise HarnessError(
+                    ErrorInfo(
+                        code="TOOL_CALL_BUDGET",
+                        layer="budget",
+                        message="No tool calls remain for a nested read",
+                    )
+                )
+            self._save_run(run.model_copy(update={"tool_calls": run.tool_calls + 1}))
+            self._event(
+                run.run_id,
+                "ptc.started",
+                {
+                    "parent_attempt_id": parent_attempt_id,
+                    "attempt_id": attempt_id,
+                    "tool_name": action.tool_name,
+                    "arguments_hash": action.arguments_hash,
+                    "arguments": action.arguments,
+                },
+            )
+
     def finish_attempt(
         self, attempt_id: str, result: ToolResult, *, observation: ToolResult | None = None
     ) -> None:
@@ -1190,18 +1242,35 @@ class SQLiteStore:
         run = self.read_run(run_id)
         lineage = conversation_turns(self, run) if run.inherit_session_history else [run]
         for ancestor in reversed(lineage):
-            row = self.db.execute(
-                """SELECT json_extract(data, '$.result.data.content_hash') FROM tool_attempts
+            rows = self.db.execute(
+                """SELECT json_extract(data, '$.action.tool_name'),
+                          json_extract(data, '$.result.data.content_hash'),
+                          json_extract(data, '$.result.data.snippets')
+                   FROM tool_attempts
                    WHERE run_id=?
-                   AND json_extract(data, '$.action.tool_name') IN ('read_file', 'edit_file')
-                   AND json_extract(data, '$.action.arguments.path')=?
                    AND json_extract(data, '$.result.status')='succeeded'
-                   ORDER BY ordinal DESC LIMIT 1""",
+                   AND ((json_extract(data, '$.action.tool_name') IN ('read_file', 'edit_file')
+                         AND json_extract(data, '$.action.arguments.path')=?)
+                     OR (json_extract(data, '$.action.tool_name')='read_ptc'
+                         AND json_type(data, '$.result.data.snippets')='array'))
+                   ORDER BY ordinal DESC""",
                 (ancestor.run_id, path),
-            ).fetchone()
-            if row is not None:
-                # A successful deletion has no hash and supersedes earlier receipts.
-                return row[0] if isinstance(row[0], str) else None
+            )
+            for tool, digest, snippets in rows:
+                if tool != "read_ptc":
+                    # A successful deletion has no hash and supersedes earlier receipts.
+                    return digest if isinstance(digest, str) else None
+                for snippet in reversed(json.loads(snippets)):
+                    if not isinstance(snippet, dict) or snippet.get("path") != path:
+                        continue
+                    content, version = snippet.get("content"), snippet.get("content_hash")
+                    if (
+                        isinstance(content, str)
+                        and content
+                        and isinstance(version, str)
+                        and re.fullmatch(r"[0-9a-f]{64}", version)
+                    ):
+                        return version
             if not ancestor.inherit_session_history:
                 break
         return None
