@@ -249,14 +249,18 @@ class Gateway:
         if self.approvals.store is not store:
             raise ValueError("Approval state must use the gateway store")
 
-    def _finish(self, call: ToolCall, attempt_id: str, result: ToolResult) -> None:
+    def _finish(
+        self, call: ToolCall, attempt_id: str, result: ToolResult, *, batch_reads: int = 1
+    ) -> None:
         if warnings := self._warnings.pop(attempt_id, None):
             result = result.model_copy(update={"data": {**result.data, "hook_warnings": warnings}})
         if self.compact_results is None:
             self.store.finish_attempt(attempt_id, result)
         else:
             self.store.finish_attempt(
-                attempt_id, result, observation=self.compact_results.present(call, result)
+                attempt_id,
+                result,
+                observation=self.compact_results.present(call, result, batch_reads=batch_reads),
             )
 
     def definitions(self) -> list[ToolDefinition]:
@@ -694,6 +698,13 @@ class Gateway:
 
         final_results: list[ToolResult] = []
         budget_error: ErrorInfo | None = None
+        batch_reads = sum(
+            slot.action.tool_name == "read_file"
+            and not slot.action.arguments.get("read_ref")
+            and slot.result is not None
+            and slot.result.status == "succeeded"
+            for slot in runnable
+        )
         for slot in slots:
             assert slot.result is not None
             result = slot.result
@@ -739,7 +750,7 @@ class Gateway:
                     )
                 )
             )
-            self._finish(slot.call, slot.attempt_id, result)
+            self._finish(slot.call, slot.attempt_id, result, batch_reads=batch_reads)
             if captured and capture is not None:
                 capture.discard(slot.identity)
             try:
