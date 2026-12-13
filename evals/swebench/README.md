@@ -10,6 +10,8 @@ See the [ten-task SWE-bench Lite comparison with pi](lite-pi-harness-10.md) for 
 
 从原 50 题中分层选取 20 题，比较旧版、P0 和 pi 的通过率与 token 消耗。见 [v8 提示词与 lean 回包对照](lite-p0-20.md)和[逐题数据](lite-p0-20.json)。
 
+同一批 20 题补测了 [v8 + balanced](lite-v8-balanced-20.md)，可对照 v7 + balanced 和 v8 + lean，查看逐题得失、已确认用量及异常题对结果的影响。另附[配对统计与明细](lite-v8-balanced-20.json)。
+
 ### Lite 十题的求解环境
 
 准备这十题需要原对照实验的公开源码归档（每题一个 `inputs/<instance_id>/source.tar`）、
