@@ -173,6 +173,7 @@ class Config(Contract):
         return self.planning or self.policy.profile == "plan_only"
 
     code_intelligence: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
+    read_only_ptc: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
 
     parallel_investigation: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     run: Budget = Field(default_factory=Budget)
