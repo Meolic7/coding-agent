@@ -83,8 +83,8 @@ def _inline_endpoints(extras: dict) -> dict[str, str]:
 
 
 class DesktopHarness(Contract):
-    prompt_version: Literal[6, 7] = 7
-    result_format: Literal["balanced", "full", "compact"] = "balanced"
+    prompt_version: Literal[6, 7, 8] = 7
+    result_format: Literal["balanced", "full", "compact", "lean"] = "balanced"
     code_intelligence: bool = True
     plan_mode: Literal["off", "track", "readonly"] = "off"
     investigation: bool = True

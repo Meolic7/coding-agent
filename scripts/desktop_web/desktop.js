@@ -1243,8 +1243,9 @@ function harnessFields(values) {
     if (help) nodes.append(el('p','run-meta',help));
     return input;
   }
-  field('prompt_version','系统提示词','select',[['7','v7'],['6','v6']]);
-  field('result_format','工具回包','select',[['balanced','均衡'],['compact','精简'],['full','完整']]);
+  field('prompt_version','系统提示词','select',[['8','v8'],['7','v7'],['6','v6']]);
+  field('result_format','工具回包','select',[['balanced','均衡'],['lean','按需展开 (lean)'],['compact','精简'],['full','完整']],
+    '搭配 v8 使用「按需展开」时，首次读文件最多预览 4 KiB，同批合计最多 6 KiB。模型可按需续读。');
   field('plan_mode','任务规划','select',[['off','关闭'],['track','跟踪计划，可执行'],['readonly','只读规划']]);
   field('code_intelligence','代码地图、诊断和差异自检','checkbox');
   field('investigation','只读并行调查助手','checkbox');

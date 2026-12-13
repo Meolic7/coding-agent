@@ -50,7 +50,12 @@ def test_panel_preferences_reject_invalid_values_and_recover_from_corrupt_data(d
         }
 
 
-def test_desktop_persists_and_dispatches_builtin_profile(desktop, monkeypatch):
+@pytest.mark.parametrize(
+    "prompt_version,result_format", [(7, "balanced"), (8, "lean"), (6, "compact")]
+)
+def test_desktop_persists_and_dispatches_builtin_profile(
+    desktop, monkeypatch, prompt_version, result_format
+):
     ui, app = desktop
     # The mock intercepts before PowerShell starts, including on non-Windows CI.
     monkeypatch.setenv("SystemRoot", app.project)
@@ -58,6 +63,8 @@ def test_desktop_persists_and_dispatches_builtin_profile(desktop, monkeypatch):
     assert defaults["prompt_version"] == 7 and defaults["result_format"] == "balanced"
     assert defaults["code_intelligence"] and defaults["investigation"] and not defaults["subagents"]
     options = defaults | dict(
+        prompt_version=prompt_version,
+        result_format=result_format,
         plan_mode="readonly",
         command_timeout_seconds=130,
         persistent_shell=True,
@@ -87,6 +94,8 @@ def test_desktop_persists_and_dispatches_builtin_profile(desktop, monkeypatch):
         reopened._job.result(timeout=10)
     c = actual["config"]
     assert actual["model"] == ui.MODELS["Flash"] and not actual["path"].exists()
+    assert c.model.system_prompt_version == prompt_version
+    assert c.model.tool_result_format == result_format
     assert c.policy.profile == "plan_only" and c.planning_enabled
     assert c.run.max_parallel_reads == 3 and c.run.max_active_seconds == 720
     assert c.sandbox.command_timeout_seconds == 130 and c.sandbox.persistent_shell
@@ -99,6 +108,8 @@ def test_desktop_persists_and_dispatches_builtin_profile(desktop, monkeypatch):
     "changes",
     [
         {"extra_toml": '[sandbox]\nnetwork = "host"'},
+        {"prompt_version": 9},
+        {"result_format": "unknown"},
         {"max_cost_usd": "1"},
         {"max_parallel_reads": 17},
         {
