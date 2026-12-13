@@ -12,6 +12,8 @@ See the [ten-task SWE-bench Lite comparison with pi](lite-pi-harness-10.md) for 
 
 同一批 20 题补测了 [v8 + balanced](lite-v8-balanced-20.md)，可对照 v7 + balanced 和 v8 + lean，查看逐题得失、已确认用量及异常题对结果的影响。另附[配对统计与明细](lite-v8-balanced-20.json)。
 
+[v7 + balanced + 只读 PTC](lite-v7-ptc-20.md) 沿用这 20 题，记录实际调用次数、内部读取、首轮输入增量及中断对得分的影响。另附[逐题数据](lite-v7-ptc-20.json)。
+
 ### Lite 十题的求解环境
 
 准备这十题需要原对照实验的公开源码归档（每题一个 `inputs/<instance_id>/source.tar`）、
