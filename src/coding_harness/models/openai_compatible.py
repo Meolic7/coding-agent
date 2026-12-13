@@ -135,9 +135,43 @@ V7_TOOL_GUIDANCE: tuple[tuple[str, str], ...] = (
 )
 
 
-def _v7_tool_notes(tools: Sequence[ToolDefinition]) -> str:
+V8_PROMPT = (
+    WORKSPACE_INTRO
+    + DOCKER_WORKSPACE_CONTEXT
+    + WORKSPACE_BOUNDARY
+    + "Follow the user's instructions. Start with a known path or symbol. Scope search by path "
+    "or glob, limit hits and read only nearby lines with read_file. Batch independent reads. "
+    "Reuse evidence already in context. For missing text in a preview, continue with read_ref "
+    "and the returned cursor when available. "
+    "Read the target before editing. Use edit_file replace with unique old_text/new_text pairs. "
+    "Use update only for a deliberate rewrite after reading the whole file. Create new files "
+    "with operation=create. Preserve existing files and report conflicts on required names. "
+    "Check the brief diff_preview and hook warnings after edits. "
+    "Run relevant existing module tests unless asked to skip them. Keep command output focused "
+    "on failures and counts. Retry blocked checks only with new evidence. Remove temporary "
+    "debug files and avoid duplicate test modules. Report changes, checks and gaps briefly."
+)
+
+V8_TOOL_GUIDANCE: tuple[tuple[str, str], ...] = (
+    ("repo_map", "Use repo_map only when the project layout is unknown and no path is clear."),
+    ("diagnostics", "Run diagnostics on changed sources before broader tests."),
+    ("workspace_diff", "Check workspace_diff for unintended changes before finishing."),
+    ("update_plan", "Use update_plan for multi-step tasks with one step in_progress."),
+    (
+        "delegate_task",
+        "Use delegate_task only for independent work worth the shared budget. Review results "
+        "before merging verified changes with apply_subagent_patch.",
+    ),
+    (
+        "background_process",
+        "Use background_process for long-running jobs and stop each one before finishing.",
+    ),
+)
+
+
+def _tool_notes(tools: Sequence[ToolDefinition], guidance: Sequence[tuple[str, str]]) -> str:
     available = {tool.name for tool in tools}
-    notes = [text for name, text in V7_TOOL_GUIDANCE if name in available]
+    notes = [text for name, text in guidance if name in available]
     return (" " + " ".join(notes)) if notes else ""
 
 
@@ -145,6 +179,8 @@ def system_prompt(
     config: OpenAIModelConfig | None,
     tools: Sequence[ToolDefinition] = (),
 ) -> str:
+    if config is not None and config.system_prompt_version == 8:
+        return V8_PROMPT + _tool_notes(tools, V8_TOOL_GUIDANCE)
     if config is not None and config.system_prompt_version in (5, 6, 7):
         base = (
             WORKSPACE_INTRO
@@ -162,7 +198,7 @@ def system_prompt(
             "Report the result concisely, with relevant paths, evidence, and unresolved issues."
         )
         if config.system_prompt_version == 7:
-            return base + V7_EXECUTION_GUIDANCE + _v7_tool_notes(tools)
+            return base + V7_EXECUTION_GUIDANCE + _tool_notes(tools, V7_TOOL_GUIDANCE)
         return base
     if config is not None and config.system_prompt_version == 4:
         return DIRECT_CREATION_PROMPT + (
