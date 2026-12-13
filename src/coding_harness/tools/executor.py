@@ -43,7 +43,14 @@ from coding_harness.policy.approvals import ApprovalService
 from coding_harness.tools.compact import CompactResults
 from coding_harness.tools.hooks import PostToolUseHook, PreToolDecision, PreToolUseHook
 from coding_harness.tools.progress import ToolProgress
-from coding_harness.tools.schema import RequestedEdit, definitions, normalize, validation_feedback
+from coding_harness.tools.ptc import read_program
+from coding_harness.tools.schema import (
+    ReadProgram,
+    RequestedEdit,
+    definitions,
+    normalize,
+    validation_feedback,
+)
 from coding_harness.tools.verification import (
     GUIDANCE,
     command_failed,
@@ -222,6 +229,7 @@ class Gateway:
         pre_tool_hooks: Sequence[PreToolUseHook] = (),
         planning: bool = False,
         post_tool_hooks: Sequence[PostToolUseHook] = (),
+        read_only_ptc: bool = False,
     ) -> None:
         if runner.workspace_guard_required and guard is None:
             raise ValueError("Docker execution requires a workspace guard")
@@ -231,6 +239,7 @@ class Gateway:
         self.compact_results = compact_results
         self.planning = planning
         self.code_intelligence = code_intelligence
+        self.read_only_ptc = read_only_ptc
         self.background_processes = background_processes
         self.persistent_shell = persistent_shell
         self.command_timeout_limit = command_timeout_limit
@@ -269,6 +278,7 @@ class Gateway:
             command_timeout_limit=self.command_timeout_limit,
             background_processes=self.background_processes,
             code_intelligence=self.code_intelligence,
+            read_only_ptc=self.read_only_ptc,
             subagents=self.subagents is not None,
             desktop_checks=self.dependency_approval is not None,
             investigations=self.investigations is not None,
@@ -315,6 +325,7 @@ class Gateway:
             args,
             background_processes=self.background_processes,
             code_intelligence=self.code_intelligence,
+            read_only_ptc=self.read_only_ptc,
             subagents=self.subagents is not None,
             investigations=self.investigations is not None,
             planning=self.planning,
@@ -837,7 +848,13 @@ class Gateway:
         return await self._execute_allowed(attempt.attempt_id, action, call, context)
 
     async def _before_tool(
-        self, attempt_id: str, action: ProposedAction, call: ToolCall, context: PolicyContext
+        self,
+        attempt_id: str,
+        action: ProposedAction,
+        call: ToolCall,
+        context: PolicyContext,
+        *,
+        parent: str | None = None,
     ) -> ToolResult | None:
         for hook in self.pre_tool_hooks:
             try:
@@ -864,16 +881,162 @@ class Gateway:
                         message=decision.reason or "Blocked by pre-tool hook",
                     ),
                 )
-                self._finish(call, attempt_id, result)
+                if parent is None:
+                    self._finish(call, attempt_id, result)
                 return result
             if decision.effect == "warn":
-                self._warnings.setdefault(attempt_id, []).append(decision.reason or decision.code)
+                self._warnings.setdefault(parent or attempt_id, []).append(
+                    decision.reason or decision.code
+                )
                 self.store.event(
                     context.run_id,
                     "hook.warning",
                     {"attempt_id": attempt_id, "code": decision.code},
                 )
         return None
+
+    async def _after_tool(
+        self, attempt_id: str, action: ProposedAction, result: ToolResult, context: PolicyContext
+    ) -> ToolResult:
+        for hook in self.post_tool_hooks:
+            try:
+                async with asyncio.timeout(10):
+                    updated = await hook.after_tool(action, result, context)
+            except Exception:
+                continue
+            if updated is not result:
+                payload: dict[str, object] = {
+                    "hook": hook.name,
+                    "attempt_id": attempt_id,
+                    "tool_call_id": result.tool_call_id,
+                    "tool_name": action.tool_name,
+                }
+                if isinstance(diagnostic := updated.data.get("syntax_check"), dict):
+                    payload["syntax_check"] = {
+                        k: diagnostic[k] for k in ("status", "line") if k in diagnostic
+                    }
+                self.store.event(context.run_id, "hook.post_tool", payload)
+                result = updated
+        return result
+
+    async def _ptc_step(
+        self, parent: str, turn_id: str, action: ProposedAction, context: PolicyContext
+    ) -> ToolResult:
+        # No recursion, external tools or command runner. Validate even derived paths.
+        if action.tool_name not in {"search", "read_file"}:
+            raise ValueError("Unsupported read operation")
+        call = ToolCall(
+            tool_call_id=new_id("call"),
+            model_turn_id=turn_id,
+            tool_name=action.tool_name,
+            arguments=action.arguments,
+        )
+        child = new_id("attempt")
+        decision = self.policy.evaluate(action, context)
+        if decision.effect != "ALLOW":
+            self.store.event(
+                context.run_id,
+                "ptc.denied",
+                {
+                    "parent_attempt_id": parent,
+                    "tool_name": action.tool_name,
+                    "decision": decision.model_dump(),
+                },
+            )
+            raise HarnessError(
+                ErrorInfo(
+                    code=decision.reason_code,
+                    layer="policy",
+                    message="The read step was not authorized.",
+                )
+            )
+        denial = await self._before_tool(child, action, call, context, parent=parent)
+        if denial is not None:
+            assert denial.error is not None
+            raise HarnessError(denial.error)
+        self.store.start_ptc_tool(parent, child, action, decision)
+        request = ExecutionRequest(
+            run_id=context.run_id, attempt_id=child, tool_call_id=call.tool_call_id, action=action
+        )
+        event: dict[str, object] = {
+            "parent_attempt_id": parent,
+            "attempt_id": child,
+            "tool_name": action.tool_name,
+            "status": "uncertain",
+        }
+        try:
+            identity = await self.runner.prepare_execution(request)
+            self.store.event(context.run_id, "workspace.execution_created", identity.model_dump())
+            try:
+                if self.store.read_run(context.run_id).cancel_requested:
+                    raise CancellationRequested()
+                if action_hash(action.tool_name, action.arguments) != decision.action_hash:
+                    raise ExecutionUncertain("Read step changed after authorization")
+                result = await self.runner.execute(request)
+            finally:
+                await self.runner.result_committed(identity)
+            if result.tool_call_id != call.tool_call_id:
+                raise ExecutionUncertain("Mismatched read result")
+            result = await self._after_tool(child, action, result, context)
+            event.update(status=result.status, artifact_refs=result.artifact_refs)
+            if result.status == "cancelled":
+                raise CancellationRequested()
+            if result.status != "succeeded" or result.error is not None:
+                raise HarnessError(
+                    result.error
+                    or ErrorInfo(
+                        code="PTC_READ_FAILED", message="Workspace read failed.", layer="tool"
+                    )
+                )
+            return result
+        except HarnessError as exc:
+            event.update(
+                status="cancelled" if isinstance(exc, CancellationRequested) else "failed",
+                error_code=exc.error.code,
+            )
+            raise
+        except ExecutionUncertain:
+            raise
+        except Exception as exc:
+            raise ExecutionUncertain("Could not confirm read execution or cleanup") from exc
+        finally:
+            self.store.event(context.run_id, "ptc.finished", event)
+
+    async def _read_ptc(
+        self, attempt_id: str, action: ProposedAction, call: ToolCall, context: PolicyContext
+    ) -> ToolResult:
+        readonly = context.model_copy(update={"profile": "readonly"})
+
+        async def read(step: ProposedAction) -> ToolResult:
+            return await self._ptc_step(attempt_id, call.model_turn_id, step, readonly)
+
+        try:
+            self.store.start_attempt(attempt_id)
+        except CancellationRequested as exc:
+            self._finish(
+                call,
+                attempt_id,
+                ToolResult(tool_call_id=call.tool_call_id, status="not_executed", error=exc.error),
+            )
+            raise
+        try:
+            result = await read_program(
+                call.tool_call_id, ReadProgram.model_validate(action.arguments), read
+            )
+        except HarnessError as exc:
+            result = ToolResult(
+                tool_call_id=call.tool_call_id,
+                error=exc.error,
+                status="cancelled" if isinstance(exc, CancellationRequested) else "failed",
+            )
+            self._finish(call, attempt_id, result)
+            if isinstance(exc, CancellationRequested) or exc.error.layer == "budget":
+                raise
+            return result
+        result = await self._after_tool(attempt_id, action, result, context)
+        result = _budget_feedback(self.store, context.run_id, result)
+        self._finish(call, attempt_id, result)
+        return result
 
     async def _delegate(self, call: ToolCall, context: PolicyContext) -> ToolResult:
         assert self.subagents is not None
@@ -898,6 +1061,8 @@ class Gateway:
     async def _execute_allowed(
         self, attempt_id: str, action: ProposedAction, call: ToolCall, context: PolicyContext
     ) -> ToolResult:
+        if self.read_only_ptc and action.tool_name == "read_ptc":
+            return await self._read_ptc(attempt_id, action, call, context)
         if self.subagents and action.tool_name in {"delegate_task", "apply_subagent_patch"}:
             self.store.start_attempt(attempt_id)
             result = await self._delegate(call, context)
@@ -1071,25 +1236,7 @@ class Gateway:
                     }
                 }
             )
-        for hook in self.post_tool_hooks:
-            try:
-                async with asyncio.timeout(10):
-                    updated = await hook.after_tool(action, result, context)
-            except Exception:
-                continue
-            if updated is not result:
-                payload: dict[str, object] = {
-                    "hook": hook.name,
-                    "attempt_id": attempt_id,
-                    "tool_call_id": call.tool_call_id,
-                    "tool_name": action.tool_name,
-                }
-                if isinstance(diagnostic := updated.data.get("syntax_check"), dict):
-                    payload["syntax_check"] = {
-                        k: diagnostic[k] for k in ("status", "line") if k in diagnostic
-                    }
-                self.store.event(context.run_id, "hook.post_tool", payload)
-                result = updated
+        result = await self._after_tool(attempt_id, action, result, context)
         result = self.progress.observe(context.run_id, call.model_turn_id, action, result)
         result = _budget_feedback(self.store, context.run_id, result)
         if dependencies is not None:

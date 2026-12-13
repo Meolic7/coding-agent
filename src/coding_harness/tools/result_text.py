@@ -38,6 +38,14 @@ def compact_tool_text(name: str, arguments: dict[str, JsonValue], result: ToolRe
         fields["error"] = result.error.model_dump()
     if name == "search" and isinstance(matches := data.get("matches"), list):
         data["matches"] = [_search_hit(hit) for hit in matches]
+    if name == "read_ptc" and isinstance(snippets := data.get("snippets"), list):
+        # Targeted replacements bind the version from the ledger, not the preview.
+        data["snippets"] = [
+            {k: v for k, v in snippet.items() if k != "content_hash"}
+            if isinstance(snippet, dict)
+            else snippet
+            for snippet in snippets
+        ]
     if name == "edit_file" and result.status == "succeeded":
         data["path"] = arguments.get("path")
         data["operation"] = arguments.get("operation")

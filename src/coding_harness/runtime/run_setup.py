@@ -53,6 +53,7 @@ def tool_schema_hash(
                     symbol_search=symbol_search,
                     planning=planning,
                     code_intelligence=bool(config and config.code_intelligence),
+                    read_only_ptc=bool(config and config.read_only_ptc),
                     subagents=bool(config and config.subagents and config.model),
                     persistent_shell=bool(config and config.sandbox.persistent_shell),
                     background_processes=bool(config and config.sandbox.background_processes),
@@ -88,6 +89,7 @@ def matches_tool_schema(
             if config
             and not config.subagents
             and not config.code_intelligence
+            and not config.read_only_ptc
             and not config.sandbox.persistent_shell
             and not config.sandbox.background_processes
             and config.sandbox.command_timeout_seconds != 60

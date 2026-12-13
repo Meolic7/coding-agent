@@ -102,6 +102,11 @@ V7_EXECUTION_GUIDANCE = (
 # prompt prefix never mutates mid-run and preserves KV cache hits).
 V7_TOOL_GUIDANCE: tuple[tuple[str, str], ...] = (
     (
+        "read_ptc",
+        "Prefer read_ptc to search and read nearby source in one call. "
+        "Use its snippets directly for targeted edits.",
+    ),
+    (
         "repo_map",
         "On unfamiliar or multi-file repositories, start with repo_map to locate key modules "
         "and declarations before reading individual files.",

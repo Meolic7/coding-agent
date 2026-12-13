@@ -184,6 +184,31 @@ class SymbolSearch(Search):
         return self
 
 
+class ReadStep(Contract):
+    query: str | None = Field(default=None, min_length=1, max_length=1024)
+    path: DirectoryPath = "."
+    glob: Annotated[str, AfterValidator(search_glob)] | None = None
+    regex: bool = False
+    line: int | None = Field(default=None, ge=1, le=2147483647)
+    take: int = Field(default=2, ge=1, le=4)
+    before: int = Field(default=4, ge=0, le=40)
+    after: int = Field(default=20, ge=0, le=80)
+
+    @model_validator(mode="after")
+    def anchor(self) -> ReadStep:
+        if (self.line is None) == (self.query is None):
+            raise ValueError("Give either a search query or a file path and line")
+        if self.line is not None:
+            relative_path(self.path)
+            if self.glob is not None or self.regex or "take" in self.model_fields_set:
+                raise ValueError("glob, regex and take apply only to a search query")
+        return self
+
+
+class ReadProgram(Contract):
+    steps: list[ReadStep] = Field(min_length=1, max_length=3)
+
+
 class Replacement(Contract):
     old_text: str = Field(min_length=1, max_length=65536)
     new_text: str = Field(max_length=65536)
@@ -355,6 +380,7 @@ def normalize(
     planning: bool = False,
     background_processes: bool = False,
     code_intelligence: bool = False,
+    read_only_ptc: bool = False,
     subagents: bool = False,
 ) -> ProposedAction:
     schema = (
@@ -366,6 +392,8 @@ def normalize(
         schema = ROLE_SCHEMAS[tool_name]
     if code_intelligence and tool_name in STATIC_TOOLS:
         schema = STATIC_TOOLS[tool_name]
+    if read_only_ptc and tool_name == "read_ptc":
+        schema = ReadProgram
     if background_processes and tool_name == "background_process":
         schema = BackgroundProcess
     if schema is None:
@@ -382,7 +410,7 @@ def normalize(
     params = schema.model_validate(validated_input)
     normalized = params.model_dump(
         mode="json",
-        exclude_defaults=tool_name == "background_process"
+        exclude_defaults=tool_name in {"background_process", "read_ptc"}
         or tool_name in STATIC_TOOLS
         or tool_name in ROLE_SCHEMAS,
     )
@@ -414,6 +442,8 @@ def validation_feedback(tool_name: str, exc: ValidationError) -> str:
     schema = (
         Investigate
         if tool_name == "investigate"
+        else ReadProgram
+        if tool_name == "read_ptc"
         else DesktopCheckCommand
         if tool_name == "run_command" and exc.title == "DesktopCheckCommand"
         else UpdatePlan
@@ -468,6 +498,7 @@ def definitions(
     background_processes: bool = False,
     persistent_shell: bool = False,
     code_intelligence: bool = False,
+    read_only_ptc: bool = False,
     command_timeout_limit: int = 60,
     subagents: bool = False,
 ) -> list[ToolDefinition]:
@@ -570,6 +601,14 @@ def definitions(
         )
     if investigations:
         schemas["investigate"] = Investigate
+    if read_only_ptc:
+        schemas["read_ptc"] = ReadProgram
+        descriptions["read_ptc"] = (
+            "Prefer this for search then read, or several code locations. Each step uses "
+            "query (optional path, glob, regex, take first N hits) OR file path + line. "
+            "Read before/after lines around each, merge overlaps, return up to 4 snippets "
+            "(6 KiB total). Shown snippets count as reads for edit_file replace."
+        )
     tools = [
         ToolDefinition(
             name=name,

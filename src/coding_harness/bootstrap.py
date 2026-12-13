@@ -668,6 +668,7 @@ def _assemble_docker(
         command_timeout_limit=config.sandbox.command_timeout_seconds,
         background_processes=config.sandbox.background_processes,
         code_intelligence=config.code_intelligence,
+        read_only_ptc=config.read_only_ptc,
         external=external,
         approval_binder=DockerApprovalBinder(workspace, external=external)
         if config.policy.profile == "ask_writes" or continuation is not None
