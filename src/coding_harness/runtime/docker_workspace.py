@@ -33,6 +33,7 @@ from coding_harness.runtime.docker_recovery import (
     DockerReconciler,
     ObservationUnavailable,
     OwnershipMismatch,
+    committed_ptc_read,
 )
 from coding_harness.runtime.docker_runner import VOLUME_LAYOUT_LABEL, DockerRunner
 from coding_harness.runtime.export_recovery import (
@@ -280,9 +281,10 @@ class DockerWorkspace:
         reconciler = DockerReconciler(self.runner.client)
         try:
             before = await reconciler.workspace_inventory(report, set(export_attempts))
+            attempts = self.store.attempts(run.run_id)
             committed = {
                 attempt.execution_identity.execution_id
-                for attempt in self.store.attempts(run.run_id)
+                for attempt in attempts
                 if attempt.execution_identity is not None
                 and attempt.result is not None
                 and attempt.status in {"SUCCEEDED", "FAILED"}
@@ -290,6 +292,7 @@ class DockerWorkspace:
             if any(
                 identity.execution_id not in committed
                 and identity.attempt_id not in export_attempts
+                and not committed_ptc_read(identity, attempts, self.store.events(run.run_id))
                 for identity in before.attached
             ):
                 raise ExecutionUncertain("Task volume has an unverified attached execution")

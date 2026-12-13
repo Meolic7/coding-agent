@@ -13,6 +13,7 @@ from coding_harness.contracts.types import (
     RecoveryReport,
     Run,
     ToolAttempt,
+    action_hash,
     content_hash,
 )
 from coding_harness.runtime.docker_client import DockerOutput, DockerTransport
@@ -36,6 +37,64 @@ class WorkspaceInventory:
     volume_hash: str
     inventory_hash: str
     attached: tuple[ExecutionIdentity, ...]
+
+
+def committed_ptc_read(
+    identity: ExecutionIdentity, attempts: list[ToolAttempt], events: list[Event]
+) -> bool:
+    """Match a verified task container to a settled child and its persisted parent result."""
+    kinds = ["ptc.started", "workspace.execution_created", "ptc.finished"]
+    records = [
+        e
+        for e in events
+        if e.run_id == identity.run_id
+        and e.kind in kinds
+        and e.payload.get("attempt_id") == identity.attempt_id
+    ]
+    if [e.kind for e in records] != kinds:
+        return False
+    start, created, finish = records
+    parent_id = start.payload.get("parent_attempt_id")
+    tool = start.payload.get("tool_name")
+    arguments = start.payload.get("arguments")
+    status = finish.payload.get("status")
+    if (
+        identity.backend != "docker"
+        or created.payload != identity.model_dump(mode="json")
+        or not start.seq < created.seq < finish.seq
+        or finish.payload.get("parent_attempt_id") != parent_id
+        or finish.payload.get("tool_name") != tool
+        or not isinstance(tool, str)
+        or tool not in ("search", "read_file")
+        or not isinstance(arguments, dict)
+        or start.payload.get("arguments_hash") != action_hash(tool, arguments)
+        or status not in ("succeeded", "failed")
+    ):
+        return False
+    boundary = [
+        e
+        for e in events
+        if e.run_id == identity.run_id
+        and e.kind in {"tool.started", "tool.completed", "tool.failed"}
+        and e.payload.get("attempt_id") == parent_id
+    ]
+    return any(
+        parent.run_id == identity.run_id
+        and parent.attempt_id == parent_id
+        and parent.action.tool_name == "read_ptc"
+        and parent.decision.effect == "ALLOW"
+        and parent.status in {"SUCCEEDED", "FAILED"}
+        and parent.result is not None
+        and parent.result.tool_call_id == parent.tool_call_id
+        and parent.result.status.upper() == parent.status
+        and (status == "succeeded" or parent.status == "FAILED")
+        and len(boundary) == 2
+        and boundary[0].kind == "tool.started"
+        and boundary[1].payload.get("status") == parent.result.status
+        and boundary[1].payload.get("tool_call_id") == parent.tool_call_id
+        and boundary[0].seq < start.seq < finish.seq < boundary[1].seq
+        for parent in attempts
+    )
 
 
 class DockerReconciler:
@@ -369,6 +428,7 @@ class DockerReconciler:
                 "workspace.export_intent",
                 "workspace.monitor_intent",
                 "investigation.read_intent",
+                "ptc.started",
                 "workspace.fingerprint_intent",
                 "workspace.recovery_capture_intent",
                 "workspace.execution_created",
