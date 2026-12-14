@@ -41,6 +41,15 @@ def failed_executions(
     count = 1 if target is not None else 0
     for attempt in reversed(attempts):
         previous = attempt.action
+        # On a different image the same command can now succeed. A cache hit or a
+        # declined request did not change the environment and must not reset the cap.
+        if (
+            previous.tool_name == "request_dependency"
+            and attempt.status == "SUCCEEDED"
+            and attempt.result
+            and attempt.result.data.get("installed")
+        ):
+            break
         if (
             previous.tool_name != "run_command"
             or previous.arguments.get("cwd") != action.arguments["cwd"]

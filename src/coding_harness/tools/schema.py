@@ -16,6 +16,7 @@ from pydantic import (
     model_validator,
 )
 
+from coding_harness.contracts.dependencies import RequestDependency
 from coding_harness.contracts.types import Contract, ProposedAction, ToolDefinition, action_hash
 from coding_harness.tools.plan import UpdatePlan
 from coding_harness.tools.roles import ApplyCandidate, DelegateTask
@@ -376,6 +377,7 @@ def normalize(
     tool_name: str,
     arguments: dict[str, JsonValue],
     *,
+    request_dependency: bool = False,
     investigations: bool = False,
     planning: bool = False,
     background_processes: bool = False,
@@ -388,6 +390,8 @@ def normalize(
     )
     if planning and tool_name == "update_plan":
         schema = UpdatePlan
+    if request_dependency and tool_name == "request_dependency":
+        schema = RequestDependency
     if subagents and tool_name in ROLE_SCHEMAS:
         schema = ROLE_SCHEMAS[tool_name]
     if code_intelligence and tool_name in STATIC_TOOLS:
@@ -448,6 +452,8 @@ def validation_feedback(tool_name: str, exc: ValidationError) -> str:
         if tool_name == "run_command" and exc.title == "DesktopCheckCommand"
         else UpdatePlan
         if tool_name == "update_plan"
+        else RequestDependency
+        if tool_name == "request_dependency"
         else BackgroundProcess
         if tool_name == "background_process"
         else ROLE_SCHEMAS[tool_name]
@@ -490,6 +496,7 @@ def validation_feedback(tool_name: str, exc: ValidationError) -> str:
 def definitions(
     *,
     desktop_checks: bool = False,
+    request_dependency: bool = False,
     investigations: bool = False,
     legacy_edit: bool = False,
     include_write_hash: bool = True,
@@ -562,6 +569,14 @@ def definitions(
         schemas["edit_file"] = RequestedEdit
     if desktop_checks:
         schemas["run_command"] = DesktopCheckCommand
+    if request_dependency:
+        schemas["request_dependency"] = RequestDependency
+        descriptions["request_dependency"] = (
+            "Ask the desktop user to install missing tools in this sandbox for a concrete "
+            "task. Group needed presets in one request. No failed command is required. "
+            "The workspace is preserved but switching images stops shell and background jobs. "
+            "After approval run the actual check. Respect a skip and report unverified work."
+        )
     if planning:
         schemas["update_plan"] = UpdatePlan
         descriptions["update_plan"] = (

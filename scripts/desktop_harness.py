@@ -94,6 +94,7 @@ class DesktopHarness(Contract):
     prompt_caching: bool = True
     persistent_shell: bool = False
     background_processes: bool = False
+    request_dependency: bool = True
     observation_masking: bool = False
     ruff_diagnostics: bool = False
     unresolved_syntax_stop: bool = False

@@ -14,7 +14,14 @@ from pydantic import Field, model_validator
 from coding_harness import __version__
 from coding_harness.config import Config
 from coding_harness.contracts.interfaces import StateStore
-from coding_harness.contracts.types import Contract, ModelBudgetProfile, Run, content_hash, new_id
+from coding_harness.contracts.types import (
+    Contract,
+    ModelBudgetProfile,
+    Run,
+    ToolDefinition,
+    content_hash,
+    new_id,
+)
 from coding_harness.contracts.workspace import WorkspaceLimits, WorkspaceSnapshot
 from coding_harness.evaluation.candidates import manifest_hash
 from coding_harness.evaluation.files import (
@@ -33,9 +40,50 @@ class SetupRejected(ValueError):
     """Fixed codes only; never return file contents or exception strings."""
 
 
+def setup_tools(
+    *,
+    desktop_checks: bool,
+    request_dependency: bool,
+    investigations: bool,
+    planning: bool,
+    config: Config | None,
+    include_write_hash: bool = True,
+    symbol_search: bool = True,
+) -> list[ToolDefinition]:
+    return definitions(
+        desktop_checks=desktop_checks,
+        request_dependency=request_dependency,
+        investigations=investigations,
+        include_write_hash=include_write_hash,
+        symbol_search=symbol_search,
+        planning=planning,
+        code_intelligence=bool(config and config.code_intelligence),
+        read_only_ptc=bool(config and config.read_only_ptc),
+        subagents=bool(config and config.subagents and config.model),
+        persistent_shell=bool(config and config.sandbox.persistent_shell),
+        background_processes=bool(config and config.sandbox.background_processes),
+        command_timeout_limit=config.sandbox.command_timeout_seconds if config else 60,
+    )
+
+
+def _prompt_hash(config: Config, request_dependency: bool) -> str:
+    # Existing setups pinned the base prompt without optional tool notes.
+    if not request_dependency:
+        return content_hash(system_prompt(config.model))
+    tools = setup_tools(
+        desktop_checks=True,
+        request_dependency=True,
+        investigations=config.parallel_investigation,
+        planning=config.planning_enabled,
+        config=config,
+    )
+    return content_hash(system_prompt(config.model, tools))
+
+
 def tool_schema_hash(
     *,
     desktop_checks: bool = False,
+    request_dependency: bool = False,
     investigations: bool = False,
     include_write_hash: bool = True,
     symbol_search: bool = True,
@@ -46,18 +94,14 @@ def tool_schema_hash(
         json.dumps(
             [
                 tool.model_dump(mode="json")
-                for tool in definitions(
+                for tool in setup_tools(
                     desktop_checks=desktop_checks,
+                    request_dependency=request_dependency,
                     investigations=investigations,
                     include_write_hash=include_write_hash,
                     symbol_search=symbol_search,
                     planning=planning,
-                    code_intelligence=bool(config and config.code_intelligence),
-                    read_only_ptc=bool(config and config.read_only_ptc),
-                    subagents=bool(config and config.subagents and config.model),
-                    persistent_shell=bool(config and config.sandbox.persistent_shell),
-                    background_processes=bool(config and config.sandbox.background_processes),
-                    command_timeout_limit=config.sandbox.command_timeout_seconds if config else 60,
+                    config=config,
                 )
             ],
             sort_keys=True,
@@ -69,6 +113,7 @@ def matches_tool_schema(
     digest: str,
     *,
     desktop_checks: bool,
+    request_dependency: bool = False,
     investigations: bool,
     planning: bool = False,
     config: Config | None = None,
@@ -78,6 +123,7 @@ def matches_tool_schema(
         digest
         == tool_schema_hash(
             desktop_checks=desktop_checks,
+            request_dependency=request_dependency,
             investigations=investigations,
             include_write_hash=include_writes,
             symbol_search=symbols,
@@ -116,10 +162,15 @@ class RunSetup(Contract):
     policy_revision: str
     system_prompt_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     tool_schema_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    request_dependency: bool = Field(default=False, exclude_if=lambda v: not v)
     package_version: str
 
     @model_validator(mode="after")
     def valid_provider(self) -> RunSetup:
+        if self.request_dependency and (
+            self.provider == "scripted" or self.config.policy.profile == "plan_only"
+        ):
+            raise ValueError("Dependency requests require a writable live desktop run")
         if self.provider == "scripted":
             if self.script_hash is None or self.model_profile is not None:
                 raise ValueError("Scripted setup requires only its script identity")
@@ -144,6 +195,7 @@ def save_setup(
     *,
     script_hash: str | None = None,
     model_profile: ModelBudgetProfile | None = None,
+    request_dependency: bool = False,
 ) -> RunSetup:
     setup = RunSetup(
         run_id=run.run_id,
@@ -157,8 +209,10 @@ def save_setup(
         model_profile=model_profile,
         image_id=image_id,
         policy_revision=run.policy_revision,
-        system_prompt_hash=content_hash(system_prompt(config.model)),
+        system_prompt_hash=_prompt_hash(config, request_dependency),
+        request_dependency=request_dependency,
         tool_schema_hash=tool_schema_hash(
+            request_dependency=request_dependency,
             planning=config.planning_enabled,
             config=config,
             desktop_checks=desktop_enabled() and provider in {"openai_compatible", "anthropic"},
@@ -208,17 +262,18 @@ def load_setup(store: StateStore, state_dir: Path, run_id: str) -> RunSetup:
             or setup.policy_revision != run.policy_revision
             or setup.config.policy_revision != run.policy_revision
             or setup.package_version != __version__
-            or setup.system_prompt_hash != content_hash(system_prompt(setup.config.model))
+            or setup.system_prompt_hash != _prompt_hash(setup.config, setup.request_dependency)
             or not any(
                 matches_tool_schema(
                     setup.tool_schema_hash,
                     desktop_checks=checks,
+                    request_dependency=setup.request_dependency,
                     planning=setup.config.planning_enabled,
                     config=setup.config,
                     investigations=setup.config.parallel_investigation
                     and setup.provider in {"openai_compatible", "anthropic"},
                 )
-                for checks in (False, True)
+                for checks in ((True,) if setup.request_dependency else (False, True))
             )
             or len(saved) != 1
             or saved[0].payload.get("setup_hash") != hashlib.sha256(raw).hexdigest()

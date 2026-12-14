@@ -115,6 +115,7 @@ def launch_task(project, task, budget, announce, *, model_options=None):
     from desktop_harness import DesktopHarness
 
     harness = DesktopHarness.model_validate(request.pop("harness", {}))
+    env["HARNESS_DESKTOP_REQUEST_DEPENDENCY"] = "1" if harness.request_dependency else "0"
     model_id = connection.model_id if connection else request.get("model", MODELS["Flash"])
     profile, endpoints = harness.prepare_launch(ROOT / "model.deepseek.toml", connection, model_id)
     env.update(endpoints)

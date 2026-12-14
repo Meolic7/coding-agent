@@ -23,7 +23,7 @@ function installFixture() {
     connect_timeout_seconds: 30, read_timeout_seconds: 90,
   };
   const state = {
-    harness:{prompt_version:7,result_format:'balanced',plan_mode:'off',code_intelligence:true,investigation:true,subagents:false,max_delegations:4,prompt_caching:true,persistent_shell:false,background_processes:false,observation_masking:false,ruff_diagnostics:false,unresolved_syntax_stop:false,max_parallel_reads:8,command_timeout_seconds:60,max_active_seconds:360,max_cost_usd:null,extra_toml:''},
+    harness:{prompt_version:7,result_format:'balanced',plan_mode:'off',code_intelligence:true,investigation:true,subagents:false,max_delegations:4,prompt_caching:true,persistent_shell:false,background_processes:false,request_dependency:true,observation_masking:false,ruff_diagnostics:false,unresolved_syntax_stop:false,max_parallel_reads:8,command_timeout_seconds:60,max_active_seconds:360,max_cost_usd:null,extra_toml:''},
     layout: {compactSidebar:false,hideTrace:false},
     savedConnections: [],
     requestTimeoutSeconds: 180,
@@ -99,6 +99,12 @@ function installFixture() {
       ? {kind:'environment',manager,name:'sha256:'+'a'.repeat(64),request:'request-2',files:['.devcontainer.json']}
       : {kind:'environment',manager,name:'uv',check:'准备环境',request:'request-1',
       files:environment.files,packages:environment.packages,warning:'已检测到新的锁文件'};
+    state.busy = true;
+    state.revision++;
+  };
+  window.showExplicitRequest = () => {
+    state.dependency = {kind:'explicit',name:'Python Playwright + Chromium、pytest',request:'request-3',
+      packages:['playwright','pytest'],check:'打开 <img src=x> 检查布局'};
     state.busy = true;
     state.revision++;
   };
@@ -654,6 +660,8 @@ try {
   assert.equal(await evaluate("document.querySelector('[name=read_timeout_seconds]').value"), '90');
   assert.match(await evaluate("document.querySelector('#fields').textContent"), /总时限为 180 秒/);
   await click('#harness-options summary');
+  assert.ok(await evaluate("document.querySelector('[name=h_request_dependency]').checked"));
+  await click('[name=h_request_dependency]');
   await click('#harness-fields button');
   assert.match(await evaluate("document.querySelector('[name=h_extra_toml]').value"), /url = "https:\/\/learn\.microsoft\.com\/api\/mcp"/);
   assert.ok(await evaluate("document.querySelector('#harness-fields button').hidden"), 'example cannot replace existing TOML');
@@ -661,6 +669,7 @@ try {
   await evaluate("document.querySelector('[name=h_plan_mode]').value='readonly'; document.querySelector('[name=h_max_parallel_reads]').value='3'; document.querySelector('[name=read_timeout_seconds]').value='75'; document.querySelector('#settings-form .send').click()");
   await eventually(() => evaluate("recordedActions.some(a=>a.name==='settings' && a.payload.read_timeout_seconds===75 && a.payload.connect_timeout_seconds===30 && a.payload.harness.plan_mode===\'readonly\' && a.payload.harness.max_parallel_reads===3)"), 'saved timeout values');
   await eventually(() => evaluate("!document.querySelector('#settings').open"), 'settings closed');
+  assert.ok(await evaluate("recordedActions.some(a=>a.name==='settings' && a.payload.harness.request_dependency===false)"));
   await click('#settings-open');
   await evaluate(`(() => {
     const f = document.querySelector('#settings-form').elements;
@@ -713,6 +722,16 @@ try {
   assert.equal(await evaluate("document.querySelector('.patch-card .patch-actions .send').textContent"),'使用并继续');
   await click('.patch-card .patch-actions button:first-child');
   await eventually(() => evaluate("recordedActions.some(a=>a.name==='dependency' && a.payload.request==='request-2' && a.payload.choice==='skip') && !document.querySelector('#environment-open').disabled"),'skip local image');
+  await evaluate("showExplicitRequest()");
+  await eventually(() => evaluate("document.querySelector('#view').innerText.includes('模型申请安装依赖')"),'explicit dependency approval');
+  const approvalText = await evaluate("document.querySelector('.patch-card').innerText");
+  assert.match(approvalText,/Playwright \+ Chromium/);
+  assert.match(approvalText,/playwright、pytest/);
+  assert.match(approvalText,/打开 <img src=x> 检查布局/);
+  assert.match(approvalText,/联网.*沙箱.*保留工作区.*重新启动.*Windows/);
+  assert.ok(!await evaluate("document.querySelector('.patch-card img') || recordedActions.some(a=>a.payload?.request==='request-3')"));
+  await click('.patch-card .patch-actions .send');
+  await eventually(() => evaluate("recordedActions.some(a=>a.name==='dependency' && a.payload.request==='request-3' && a.payload.choice==='install') && !document.querySelector('#environment-open').disabled"),'approve explicit dependency request');
   const history = [
     {id:'session-1',title:'整理导入退款数据并检查空行导致的统计问题'.repeat(4),preview:'请用给出的 CSV 样本复现账单错误。'},
     {id:'session-2',title:'LongUnbrokenSessionTitle'.repeat(8)},

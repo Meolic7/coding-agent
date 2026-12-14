@@ -482,6 +482,14 @@ def prepare_live_model(config: Config) -> LiveModelSetup:
     return LiveModelSetup(planner)
 
 
+def _desktop_dependency_requests() -> bool:
+    return (
+        desktop_enabled()
+        and os.environ.get("HARNESS_DESKTOP_ENVIRONMENT") == "1"
+        and os.environ.get("HARNESS_DESKTOP_REQUEST_DEPENDENCY") == "1"
+    )
+
+
 def build_live_run(
     state_dir: Path,
     config: Config,
@@ -549,6 +557,9 @@ def build_live_run(
         },
     )
     assert report.image_id is not None
+    request_dependency = (
+        trial is None and config.policy.profile != "plan_only" and _desktop_dependency_requests()
+    )
     save_setup(
         store,
         state_dir,
@@ -557,6 +568,7 @@ def build_live_run(
         report.image_id,
         planner.profile.provider,
         model_profile=planner.profile,
+        request_dependency=request_dependency,
     )
     return _assemble_docker(
         state_dir,
@@ -570,6 +582,7 @@ def build_live_run(
         artifacts,
         client=client,
         model_budget=planner,
+        request_dependency=request_dependency,
         context_window_tokens=planner.settings.config.context_window_tokens,
         max_output_tokens=planner.settings.config.max_output_tokens,
         expected_baseline=TrialRegistry(store).baseline_hash(trial) if trial else None,
@@ -594,6 +607,7 @@ def _assemble_docker(
     continuation: RunSetup | None = None,
     recovered: RecoveredRun | None = None,
     expected_baseline: str | None = None,
+    request_dependency: bool = False,
 ) -> tuple[Application, Run, DockerWorkspace]:
     runner = DockerRunner(config.sandbox, report, run.run_id, client or DockerCLI(), artifacts)
     workspace = DockerWorkspace(runner, state_dir, store)
@@ -624,7 +638,13 @@ def _assemble_docker(
         )
         rules, notice = load_saved_rules(state_dir, project_id)
         bind_rules(store, run.run_id, rules, notice)
-    desktop_environment = desktop_run and os.environ.get("HARNESS_DESKTOP_ENVIRONMENT") == "1"
+    # A CLI resume must never wait on a desktop prompt. Only re-enable the tool
+    # under the original desktop contract with a project-scoped environment.
+    if continuation is not None:
+        request_dependency = continuation.request_dependency and _desktop_dependency_requests()
+    desktop_environment = request_dependency or (
+        desktop_run and os.environ.get("HARNESS_DESKTOP_ENVIRONMENT") == "1"
+    )
     dependencies = (
         DependencyApproval(store, runner, ImageCache(state_dir, report.image_id, runner.client))
         if desktop_enabled()
@@ -675,6 +695,7 @@ def _assemble_docker(
         else None,
         result_capture=DockerResultCapture(state_dir / "runs", artifact_root=state_dir),
         dependency_approval=dependencies,
+        request_dependency=request_dependency,
         investigations=investigations,
         planning=config.planning_enabled,
         compact_results=CompactResults(artifacts, mode=config.model.tool_result_format)

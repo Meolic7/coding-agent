@@ -184,6 +184,16 @@ def system_prompt(
     config: OpenAIModelConfig | None,
     tools: Sequence[ToolDefinition] = (),
 ) -> str:
+    prompt = _base_prompt(config, tools)
+    if any(tool.name == "request_dependency" for tool in tools):
+        prompt += (
+            " The sandbox is offline. For missing supported tools, use request_dependency "
+            "directly instead of pip, apt or npm downloads. Then run the actual task or check."
+        )
+    return prompt
+
+
+def _base_prompt(config: OpenAIModelConfig | None, tools: Sequence[ToolDefinition]) -> str:
     if config is not None and config.system_prompt_version == 8:
         return V8_PROMPT + _tool_notes(tools, V8_TOOL_GUIDANCE)
     if config is not None and config.system_prompt_version in (5, 6, 7):

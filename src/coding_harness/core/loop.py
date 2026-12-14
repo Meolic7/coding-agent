@@ -302,7 +302,10 @@ class AgentLoop:
                 self.store.record_model_failure(
                     run_id, active_model, "ACTIVE_TIME_BUDGET", model_failure_usage(exc)
                 )
-            if active_call is not None and active_call.tool_name == "investigate":
+            if active_call is not None and active_call.tool_name in {
+                "investigate",
+                "request_dependency",
+            }:
                 active_tool = not any(
                     a.tool_call_id == active_call.tool_call_id and a.result is not None
                     for a in self.store.attempts(run_id)

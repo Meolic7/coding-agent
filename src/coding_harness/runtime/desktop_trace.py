@@ -28,7 +28,7 @@ from coding_harness.models.openai_compatible import request_body
 from coding_harness.models.transport_trace import PHASE_LABELS
 from coding_harness.runtime.dependency_approval import pending_request
 from coding_harness.runtime.desktop_acceptance import Acceptance, summarize
-from coding_harness.runtime.run_setup import load_setup, matches_tool_schema
+from coding_harness.runtime.run_setup import load_setup, matches_tool_schema, setup_tools
 from coding_harness.state.sqlite import SQLiteStore
 from coding_harness.tools.schema import definitions
 
@@ -160,6 +160,7 @@ def turn_context(
     investigations: bool = False,
     planning: bool = False,
     setup_config: Config | None = None,
+    request_dependency: bool = False,
 ) -> str:
     # A prefix is authoritative only when the reconstructed wire body matches its receipt.
     if config and record:
@@ -167,20 +168,12 @@ def turn_context(
             run_id=rid,
             model_turn_id=tid,
             messages=history,
-            tools=definitions(
+            tools=setup_tools(
                 desktop_checks=desktop_checks,
+                request_dependency=request_dependency,
                 investigations=investigations,
                 planning=planning,
-                background_processes=bool(
-                    setup_config and setup_config.sandbox.background_processes
-                ),
-                code_intelligence=bool(setup_config and setup_config.code_intelligence),
-                read_only_ptc=bool(setup_config and setup_config.read_only_ptc),
-                subagents=bool(setup_config and setup_config.subagents and setup_config.model),
-                persistent_shell=bool(setup_config and setup_config.sandbox.persistent_shell),
-                command_timeout_limit=setup_config.sandbox.command_timeout_seconds
-                if setup_config
-                else 60,
+                config=setup_config,
             ),
             output_limit=record.reservation.output_limit,
         )
@@ -192,6 +185,7 @@ def turn_context(
                     break
                 previous_tools = definitions(
                     desktop_checks=desktop_checks,
+                    request_dependency=request_dependency,
                     investigations=investigations,
                     legacy_edit=legacy_edit,
                     include_write_hash=writes,
@@ -264,6 +258,7 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                 setup.tool_schema_hash,
                 config=setup.config,
                 desktop_checks=True,
+                request_dependency=setup.request_dependency,
                 investigations=investigations,
                 planning=planning,
             )
@@ -514,6 +509,14 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                     if data.get("choice") == "install"
                     else "已跳过环境准备",
                 )
+            elif data.get("kind") == "explicit":
+                titles.update(
+                    requested="等待安装依赖审批",
+                    decided="已同意安装依赖"
+                    if data.get("choice") == "install"
+                    else "已跳过依赖安装",
+                    ready="依赖已就绪，工作区已保留",
+                )
             kind = event.kind.removeprefix("dependency.")
             steps.append(Step(event.event_id, "", titles.get(kind, kind), when, pretty(data)))
         if event.kind in {
@@ -643,6 +646,7 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
             investigations,
             planning,
             setup.config if setup else None,
+            request_dependency=bool(setup and setup.request_dependency),
         )
         detail = view_note + detail
         view_note = ""

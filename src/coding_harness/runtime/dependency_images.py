@@ -8,6 +8,7 @@ from pathlib import Path
 
 from filelock import AsyncFileLock
 
+from coding_harness.contracts.dependencies import EXPLICIT_PACKAGES
 from coding_harness.runtime.docker_client import DockerTransport
 from coding_harness.runtime.workspaces import _control_io_path
 
@@ -31,6 +32,26 @@ RECIPES = {
     "requests": ("requests", "RUN python -m pip install --no-cache-dir requests"),
 }
 ALIASES = {"nodejs": "node", "npm": "node", "npx": "node", "chromium-browser": "chromium"}
+_EXPLICIT_ALIASES = {**ALIASES, "pyyaml": "yaml", "pil": "PIL", "pillow": "PIL"}
+
+
+def normalize_packages(packages: list[str]) -> list[str]:
+    """Only fixed presets are available to model-initiated requests, never arbitrary apt names."""
+    if not isinstance(packages, list) or not 1 <= len(packages) <= 16:
+        raise ValueError("请指定 1 至 16 个预设依赖。")
+    normalized: list[str] = []
+    for name in packages:
+        if not isinstance(name, str) or name not in EXPLICIT_PACKAGES:
+            raise ValueError("只能申请预设依赖。")
+        key = _EXPLICIT_ALIASES.get(name, name)
+        if key not in RECIPES:
+            raise ValueError("该依赖尚未配置安装方案。")
+        if key not in normalized:
+            normalized.append(key)
+    # Playwright includes its own Chromium. Don't install another Debian browser too.
+    if "playwright" in normalized and "chromium" in normalized:
+        normalized.remove("chromium")
+    return normalized
 
 
 def recipe_for(package: str) -> tuple[str, str]:
@@ -40,6 +61,17 @@ def recipe_for(package: str) -> tuple[str, str]:
         name = package[4:]
         return f"Debian 软件包 {name}", name
     raise ValueError("无法确定依赖的安装来源")
+
+
+def _build_step(package: str) -> str:
+    recipe = recipe_for(package)[1]
+    if recipe.startswith(("ENV ", "RUN ")):
+        return recipe
+    return (
+        "RUN apt-get update && apt-get install -y --no-install-recommends "
+        + recipe
+        + " && rm -rf /var/lib/apt/lists/*"
+    )
 
 
 def desktop_enabled() -> bool:
@@ -75,21 +107,22 @@ class ImageCache:
         return image, set(packages)
 
     async def install(self, package: str) -> str:
+        return await self._install({package})
+
+    async def install_many(self, packages: list[str]) -> str:
+        return await self._install(set(normalize_packages(packages)))
+
+    async def _install(self, requested: set[str]) -> str:
         self.directory.mkdir(exist_ok=True)
         async with AsyncFileLock(self.directory / (self.key + ".lock"), timeout=900):
             parent, packages = await self.current()
-            if package in packages:
+            missing = requested - packages
+            if not missing:
                 return parent
-            recipe = recipe_for(package)[1]
-            if not recipe.startswith(("ENV ", "RUN ")):
-                recipe = (
-                    "RUN apt-get update && apt-get install -y --no-install-recommends "
-                    + recipe
-                    + " && rm -rf /var/lib/apt/lists/*"
-                )
+            recipe = "\n".join(_build_step(package) for package in sorted(missing))
             source = "coding-harness-verified-base:" + parent[7:]
             await self._call(["image", "tag", parent, source])
-            labels = ",".join([self.base, *sorted(packages | {package})])
+            labels = ",".join([self.base, *sorted(packages | requested)])
             dockerfile = (
                 f"FROM {source}\nUSER root\n{recipe}\nUSER 10001:10001\n"
                 f'LABEL com.coding-harness.dependencies="{labels}"\n'
@@ -99,7 +132,7 @@ class ImageCache:
                 dockerfile.encode(),
             )
             image, installed = await self.current()
-            if package not in installed:
+            if not (packages | requested) <= installed:
                 raise ValueError("构建后未能核对镜像依赖")
             return image
 

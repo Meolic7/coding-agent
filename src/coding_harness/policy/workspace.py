@@ -54,7 +54,11 @@ class WorkspacePolicy:
                 policy_revision=context.revision,
                 action_hash=action.arguments_hash,
             )
-        if (self.plan_only or context.revision == "plan-only-v1") and action.tool_name in _WRITE:
+        # This request has its own interactive approval, never a host-write approval.
+        dependency = action.tool_name == "request_dependency"
+        if (self.plan_only or context.revision == "plan-only-v1") and (
+            action.tool_name in _WRITE or dependency
+        ):
             return Decision(
                 effect="DENY",
                 reason_code="PLAN_MODE_READONLY",
@@ -63,7 +67,11 @@ class WorkspacePolicy:
             )
         allowed = action.tool_name in _READ or (
             context.profile == "workspace"
-            and (action.tool_name in _WRITE or action.tool_name in {"investigate", "update_plan"})
+            and (
+                dependency
+                or action.tool_name in _WRITE
+                or action.tool_name in {"investigate", "update_plan"}
+            )
         )
         return Decision(
             effect="DENY"

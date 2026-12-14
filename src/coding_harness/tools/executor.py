@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import JsonValue, ValidationError
 
+from coding_harness.contracts.dependencies import RequestDependency
 from coding_harness.contracts.errors import (
     ApprovalRejected,
     CancellationRequested,
@@ -230,6 +231,7 @@ class Gateway:
         planning: bool = False,
         post_tool_hooks: Sequence[PostToolUseHook] = (),
         read_only_ptc: bool = False,
+        request_dependency: bool = False,
     ) -> None:
         if runner.workspace_guard_required and guard is None:
             raise ValueError("Docker execution requires a workspace guard")
@@ -253,6 +255,9 @@ class Gateway:
         self.approval_binder = approval_binder
         self.result_capture = result_capture
         self.dependency_approval = dependency_approval
+        self.request_dependency = request_dependency and dependency_approval is not None
+        if dependency_approval is not None:
+            dependency_approval.explicit_enabled = self.request_dependency
         self.investigations = investigations
         self.approvals = approval_service or ApprovalService(store)
         if self.approvals.store is not store:
@@ -281,6 +286,7 @@ class Gateway:
             read_only_ptc=self.read_only_ptc,
             subagents=self.subagents is not None,
             desktop_checks=self.dependency_approval is not None,
+            request_dependency=self.request_dependency,
             investigations=self.investigations is not None,
             planning=self.planning,
         )
@@ -323,6 +329,7 @@ class Gateway:
         return normalize(
             call.tool_name,
             args,
+            request_dependency=self.request_dependency,
             background_processes=self.background_processes,
             code_intelligence=self.code_intelligence,
             read_only_ptc=self.read_only_ptc,
@@ -1058,9 +1065,68 @@ class Gateway:
             result = ToolResult(tool_call_id=call.tool_call_id, status="failed", error=exc.error)
         return result
 
+    async def _request_dependency(
+        self, attempt_id: str, action: ProposedAction, call: ToolCall, context: PolicyContext
+    ) -> ToolResult:
+        # The control plane owns the approval and build. Never send this to a task worker.
+        assert self.request_dependency and self.dependency_approval is not None
+        params = RequestDependency.model_validate(action.arguments)
+        try:
+            self.store.start_attempt(attempt_id)
+        except CancellationRequested as exc:
+            self._finish(
+                call,
+                attempt_id,
+                ToolResult(tool_call_id=call.tool_call_id, status="not_executed", error=exc.error),
+            )
+            raise
+        try:
+            data = await self.dependency_approval.request_packages(
+                list(params.packages), params.reason
+            )
+        except (asyncio.CancelledError, CancellationRequested) as exc:
+            self._finish(
+                call,
+                attempt_id,
+                ToolResult(
+                    tool_call_id=call.tool_call_id,
+                    status="cancelled",
+                    error=exc.error
+                    if isinstance(exc, CancellationRequested)
+                    else ErrorInfo(
+                        code="DEPENDENCY_INTERRUPTED",
+                        layer="environment",
+                        message="Sandbox dependency request interrupted.",
+                    ),
+                ),
+            )
+            raise
+        status = data["status"]
+        result = ToolResult(
+            tool_call_id=call.tool_call_id,
+            status="succeeded"
+            if status == "ready"
+            else "denied"
+            if status == "skipped"
+            else "failed",
+            data=data,
+            error=None
+            if status == "ready"
+            else ErrorInfo(
+                code=f"DEPENDENCY_{str(status).upper()}",
+                layer="environment",
+                message=str(data["message"]),
+            ),
+        )
+        result = await self._after_tool(attempt_id, action, result, context)
+        self._finish(call, attempt_id, result)
+        return result
+
     async def _execute_allowed(
         self, attempt_id: str, action: ProposedAction, call: ToolCall, context: PolicyContext
     ) -> ToolResult:
+        if action.tool_name == "request_dependency":
+            return await self._request_dependency(attempt_id, action, call, context)
         if self.read_only_ptc and action.tool_name == "read_ptc":
             return await self._read_ptc(attempt_id, action, call, context)
         if self.subagents and action.tool_name in {"delegate_task", "apply_subagent_patch"}:

@@ -315,6 +315,11 @@ function chat() {
         ? '直接使用指定的本机镜像，不联网，不构建。请确认你信任该镜像。'
         : '构建器将联网安装依赖。';
       card.append(el('p','muted',action+'切换容器会重启 Shell 和后台进程，保留源码和未应用的补丁。跳过后使用基础环境继续。'));
+    } else if (kind === 'explicit') {
+      card.append(el('strong','','模型申请安装依赖 · '+name));
+      if (packages?.length) card.append(el('p','env-packages','依赖 · '+packages.join('、')));
+      card.append(el('p','','用途 · '+check),el('p','muted',
+        '确认后，构建器会联网为沙箱安装依赖。切换容器会保留工作区文件，原 Shell 和后台进程需重新启动。不会安装到 Windows。'));
     } else {
       card.append(el('strong','','验证需要安装依赖'),el('p','',check),el('p','muted','安装 '+name+' 后将保留当前工作区并继续。之后的任务可复用此镜像。'));
     }
@@ -1352,6 +1357,8 @@ function harnessFields(values) {
   field('prompt_caching','Anthropic 提示词缓存','checkbox');
   field('persistent_shell','持久 Bash 会话','checkbox');
   field('background_processes','后台进程工具','checkbox');
+  field('request_dependency','主动申请依赖','checkbox',null,
+    '允许模型使用 request_dependency 申请沙箱依赖，安装前需你确认。关闭后仍会自动检测项目依赖和验证时缺少的工具。');
   field('observation_masking','压缩时折叠旧工具输出','checkbox');
   field('ruff_diagnostics','编辑后追加 Ruff 诊断','checkbox');
   field('unresolved_syntax_stop','交付前阻止未解决的语法错误','checkbox');

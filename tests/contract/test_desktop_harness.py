@@ -5,6 +5,7 @@ import json
 import os
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -50,6 +51,33 @@ def test_panel_preferences_reject_invalid_values_and_recover_from_corrupt_data(d
         }
 
 
+def test_old_profile_enables_dependency_requests_only_in_child(
+    desktop: tuple[Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ui, app = desktop
+    monkeypatch.setenv("SystemRoot", app.project)
+    monkeypatch.setenv("HARNESS_DESKTOP_REQUEST_DEPENDENCY", "0")
+    assert app.action("settings", app.settings.copy())["ok"]
+    saved = json.loads(app.limits_path.read_text(encoding="utf-8"))
+    del saved["harness"]["request_dependency"]
+    app.limits_path.write_text(json.dumps(saved), encoding="utf-8")
+
+    def capture(
+        shell: Path, request: dict[str, Any], env: dict[str, str], announce: Any
+    ) -> tuple[None, str]:
+        assert env["HARNESS_DESKTOP_REQUEST_DEPENDENCY"] == "1"
+        assert "request_dependency" not in json.loads(Path(request["desktop_config"]).read_bytes())
+        return None, "fixture completed"
+
+    monkeypatch.setattr(ui, "_launch_request", capture)
+    with closing(ui.DesktopController()) as reopened:
+        assert reopened.state()["harness"]["request_dependency"] is True
+        reopened.project = app.project
+        assert reopened.action("send", {"text": "验证页面"})["ok"]
+        reopened._job.result(timeout=10)
+    assert os.environ["HARNESS_DESKTOP_REQUEST_DEPENDENCY"] == "0"
+
+
 @pytest.mark.parametrize(
     "prompt_version,result_format", [(7, "balanced"), (8, "lean"), (6, "compact")]
 )
@@ -63,6 +91,7 @@ def test_desktop_persists_and_dispatches_builtin_profile(
     assert defaults["prompt_version"] == 7 and defaults["result_format"] == "balanced"
     assert defaults["code_intelligence"] and defaults["investigation"] and not defaults["subagents"]
     assert defaults["read_only_ptc"] is False
+    assert defaults["request_dependency"] is True
     options = defaults | dict(
         prompt_version=prompt_version,
         result_format=result_format,
@@ -71,6 +100,7 @@ def test_desktop_persists_and_dispatches_builtin_profile(
         command_timeout_seconds=130,
         persistent_shell=True,
         background_processes=True,
+        request_dependency=False,
         subagents=True,
         observation_masking=True,
         max_delegations=2,
@@ -87,6 +117,8 @@ def test_desktop_persists_and_dispatches_builtin_profile(
 
         def capture(shell, request, env, announce):
             path = Path(request["desktop_config"])
+            assert env["HARNESS_DESKTOP_REQUEST_DEPENDENCY"] == "0"
+            assert env["HARNESS_DESKTOP_VERIFICATION"] == env["HARNESS_DESKTOP_ENVIRONMENT"] == "1"
             actual.update(path=path, config=load_config(path, path), model=request["model"])
             assert "compatible_config" not in request
             return None, "fixture completed"
@@ -114,6 +146,7 @@ def test_desktop_persists_and_dispatches_builtin_profile(
         {"prompt_version": 9},
         {"result_format": "unknown"},
         {"read_only_ptc": "true"},
+        {"request_dependency": "false"},
         {"max_cost_usd": "1"},
         {"max_parallel_reads": 17},
         {
