@@ -299,6 +299,12 @@ function chat() {
     }
     content.append(welcome);
   }
+  if (state.visuals?.length) {
+    const frames=state.visuals;
+    const preview=button('查看画面','visual-open',()=>showVisual(frames.length-1));
+    preview.append(el('small','',frames.length+' 张   ›'));
+    content.append(preview);
+  }
   if (state.dependency) {
     const {name, check, request, kind, manager, files, packages, warning} = state.dependency;
     const id = state.runId;
@@ -550,7 +556,7 @@ function runAnalysis(id) {
 }
 function renderView(force = false) {
   if (!state) return;
-  const data = tab === 'chat' ? [state.messages,state.project,state.exported,state.patch,state.dependency,state.acceptance?.files_label,state.acceptance?.checks.length,!!state.live] :
+  const data = tab === 'chat' ? [state.messages,state.project,state.exported,state.patch,state.dependency,state.visuals,state.acceptance?.files_label,state.acceptance?.checks.length,!!state.live] :
     tab === 'patch' ? [state.exported,state.canReexport,state.patch,patchRead?.error,typeof patchRead?.text] : [state.result,state.acceptance];
   const rebuild = changed('view',[state.sessionId,state.runId,tab,data]) || force;
   const live = tab === 'chat' && state.live;
@@ -639,6 +645,11 @@ function traceDetail(step, isChild, hasChildren) {
     disclosure.append(el('summary','',isChild ? '查看详情' : '模型上下文')); group.append(disclosure);
   }
   const text = el('pre','trace-text'); disclosure.append(text);
+  if (['browser','view_image'].includes(step.title)) {
+    const preview=button('查看画面','visual-open',()=>showVisual(state.visuals.findIndex(f=>f.call===step.key)));
+    preview.hidden=!state.visuals?.some(f=>f.call===step.key);
+    group.insertBefore(preview,hasChildren?disclosure:text);
+  }
   const row = {group,title,status,disclosure,text,loaded:false,generation:0};
   const id = state.runId;
   row.load = async () => {
@@ -693,6 +704,8 @@ function renderTrace() {
       else (traceRows.get(step.parent)?.group || timeline).append(row.group);
       row.group.open = old?.group.open ?? (firstDisplay && step === lastParent);
     }
+    const frameButton=row.group.querySelector(':scope > .visual-open');
+    if (frameButton) frameButton.hidden=!state.visuals?.some(f=>f.call===step.key);
     if (row.title.textContent !== step.title) row.title.textContent = step.title;
     if (row.status.textContent !== step.status) {
       row.status.textContent = step.status;
@@ -1317,14 +1330,48 @@ const projectSkills = (() => {
     '确认本地安装',()=>perform('host_sync')));
 })();
 
+let viewGeneration=0;
+async function showVisual(index) {
+  const frames=state.visuals || [], current=frames[index], rid=state.runId;
+  if (!current) return;
+  const token=++viewGeneration, dialog=$('#visual-view'), stage=$('#visual-stage');
+  dialog.dataset.index=String(index);
+  $('#visual-title').textContent=current.path+' · '+(index+1)+' / '+frames.length;
+  $('#visual-frames').replaceChildren(...frames.map((item,i)=>{
+    const tab=button((i+1)+(item.ms!=null?' · '+item.ms+' ms':''),'',()=>showVisual(i));
+    tab.setAttribute('aria-pressed',String(i===index));return tab;
+  }));
+  $('#visual-report').textContent=current.review || '仅本机预览 · 未发送给视觉模型';
+  stage.textContent='读取画面…';
+  if (!dialog.open) dialog.showModal();
+  $('#visual-frames [aria-pressed=true]').scrollIntoView({block:'nearest',inline:'nearest'});
+  try {
+    const reply=await request('visual_frame',{id:rid,ref:current.ref});
+    if (token!==viewGeneration || rid!==state.runId || !dialog.open) return;
+    const image=el('img'); image.alt=current.path;
+    image.onerror=()=>{if(token===viewGeneration) stage.textContent='无法显示图片。';};
+    image.src=reply.image; stage.replaceChildren(image);
+  } catch (error) { if(token===viewGeneration) stage.textContent=error.message; }
+}
+$('#visual-close').onclick=()=>$('#visual-view').close();
+$('#visual-view').onclose=()=>{viewGeneration++;$('#visual-stage').replaceChildren();};
+$('#visual-size').onclick=()=>{
+  const full=$('#visual-stage').classList.toggle('full');
+  $('#visual-size').textContent=full?'适应窗口':'原始大小';
+};
+$('#visual-view').addEventListener('keydown',e=>{
+  if (e.key==='ArrowLeft' || e.key==='ArrowRight') {
+    e.preventDefault(); showVisual(Number(e.currentTarget.dataset.index)+(e.key==='ArrowRight'?1:-1));
+  }
+});
 const fields = {
   model:'模型', effort:'思考强度', strategy:'上下文策略', mode:'写回审批',
   total:'任务总预算（tokens）', input:'单轮输入上限', output:'单轮输出上限',
   max_model_turns:'最多模型轮数', max_tool_calls:'最多工具调用次数',
   connect_timeout_seconds:'连接超时（秒）', read_timeout_seconds:'流式读取等待（秒）'
 };
-function harnessFields(values) {
-  const nodes = document.createDocumentFragment();
+function harnessFields(values,panels) {
+  let nodes=panels.execution;
   function field(key,label,type,options,help) {
     const row = el('label','',label);
     const input = el(type === 'select' || type === 'textarea' ? type : 'input');
@@ -1341,32 +1388,82 @@ function harnessFields(values) {
       input.placeholder='[mcp_servers.learn]\ntransport = "streamable_http"\nurl = "https://learn.microsoft.com/api/mcp"\nread_only = true';
     }
     row.append(input); nodes.append(row);
-    if (help) nodes.append(el('p','run-meta',help));
+    if (help) row.append(el('small','pref-help',help));
+    if (type==='checkbox') input.setAttribute('role','switch');
     return input;
   }
   field('prompt_version','系统提示词','select',[['8','v8'],['7','v7'],['6','v6']]);
-  field('result_format','工具回包','select',[['balanced','均衡'],['lean','按需展开 (lean)'],['compact','精简'],['full','完整']],
+  const resultFormat=field('result_format','工具返回内容','select',[['balanced','均衡'],['lean','按需展开 (lean)'],['compact','精简'],['full','完整']],
     '搭配 v8 使用「按需展开」时，首次读文件最多预览 4 KiB，同批合计最多 6 KiB。模型可按需续读。');
   field('plan_mode','任务规划','select',[['off','关闭'],['track','跟踪计划，可执行'],['readonly','只读规划']]);
+  const readOnlyHint=el('p','pref-note','只读规划已暂停浏览器与图片工具。');
+  nodes.append(readOnlyHint);
+  nodes=panels.tools;
+  nodes.append(el('h3','','画面与交互'));
+  field('browser','浏览器','checkbox',null,'在离线 Chromium 中操作网页、查看报错、截取动画多帧。');
+  field('view_image','查看图片','checkbox',null,'读取项目中的 PNG 和 JPEG，保留可回看的预览。');
+  nodes.append(el('h3','','代码与协作'));
   field('code_intelligence','代码地图、诊断和差异自检','checkbox');
   field('read_only_ptc','只读 PTC','checkbox',null,
     '一次模型调用即可组合搜索与代码片段读取，不执行任意脚本。');
   field('investigation','只读并行调查助手','checkbox');
   field('subagents','角色助手（可委派实现）','checkbox');
   field('max_delegations','最多角色委派次数','number',16);
-  field('prompt_caching','Anthropic 提示词缓存','checkbox');
+  nodes.append(el('h3','','沙箱'));
   field('persistent_shell','持久 Bash 会话','checkbox');
   field('background_processes','后台进程工具','checkbox');
   field('request_dependency','主动申请依赖','checkbox',null,
-    '允许模型使用 request_dependency 申请沙箱依赖，安装前需你确认。关闭后仍会自动检测项目依赖和验证时缺少的工具。');
+    '安装前需确认。关闭后仍会检测项目清单和验证时缺少的依赖。');
+  nodes=panels.execution;
+  nodes.append(el('h3','','上下文与检查'));
+  field('prompt_caching','Anthropic 提示词缓存','checkbox');
   field('observation_masking','压缩时折叠旧工具输出','checkbox');
   field('ruff_diagnostics','编辑后追加 Ruff 诊断','checkbox');
   field('unresolved_syntax_stop','交付前阻止未解决的语法错误','checkbox');
+  nodes=panels.limits;
   field('max_parallel_reads','单批并行读取数','number',16);
   field('command_timeout_seconds','单条命令超时（秒）','number',300);
   field('max_active_seconds','任务活动时限（秒）','number',86400);
-  field('max_cost_usd','任务金额上限（美元）','text',null,'留空表示不设金额上限；启用时须配置当前模型的有效价格。');
-  const extra=field('extra_toml','高级配置（TOML，可留空）','textarea',null,'HTTP 服务可直接填 url；旧的 url_env 仍可用。支持 [pricing] 和 mcp_eager_tool_limit。需要认证时，bearer_token_env 填密钥的环境变量名。');
+  field('max_cost_usd','金额上限（美元）','text',null,'可留空。设置上限需在「MCP 与定价」配置模型价格。');
+  nodes=panels.vision;
+  field('vision_mode','图片处理方式','select',[['off','仅本机预览'],['main','交给主模型'],['separate','单独的视觉模型']]);
+  const disclosure=el('p','pref-note');
+  nodes.append(disclosure);
+  field('max_reviews','每次任务最多分析次数','number',20,'与主模型共享轮数和 token 预算。按次分析，历史中只保留文字结论和图片引用。');
+  const separate=el('div','review-connection');
+  nodes.append(separate); nodes=separate;
+  nodes.append(el('h3','','视觉服务'));
+  const source=field('vision_connection','已保存的连接','select',[]);
+  const refreshSources=id=>{
+    source.replaceChildren(new Option('选择连接…',''));
+    for(const c of state.savedConnections || []) source.add(new Option(c.name+' · '+c.base_url,c.id));
+    source.value=id||'';
+  };
+  refreshSources(values.vision_connection);
+  const create=el('details','vision-create');
+  create.append(el('summary','','添加视觉连接'));
+  const url=el('input'),key=el('input'),status=el('small');
+  url.type='url'; url.placeholder='https://example.com/v1'; url.spellcheck=false;
+  key.type='password';key.autocomplete='new-password';key.placeholder='远程服务必填';
+  for (const [caption,control] of [['Base URL',url],['API Key',key]]) {
+    const label=el('label','',caption);label.append(control);create.append(label);
+  }
+  const save=button('保存并选用连接','pref-add',async()=>{
+    if (!url.value.trim() || !url.reportValidity()) {url.focus();return;}
+    save.disabled=true;
+    try {
+      const reply=await request('save_connection',{name:'',base_url:url.value.trim(),api_key:key.value,connection_id:'',clear_key:false});
+      key.value='';await refresh();refreshSources(reply.connection.id);
+      url.value='';status.textContent='';create.open=false;
+    } catch(e){status.textContent=e.message;}
+    finally{save.disabled=false;}
+  });
+  status.setAttribute('role','status'); create.append(save,status); nodes.append(create);
+  field('vision_protocol','API 协议','select',[['openai_compatible','OpenAI Chat Completions'],['anthropic','Anthropic Messages']]);
+  const model=field('vision_model','视觉模型 ID','text');
+  model.placeholder='填写支持图像输入的模型 ID';model.maxLength=256;
+  nodes=panels.advanced;
+  const extra=field('extra_toml','高级配置（TOML）','textarea',null,'可直接填写 HTTP 服务的 url。支持 [pricing]、[vision_pricing] 和 mcp_eager_tool_limit。认证令牌请用 bearer_token_env 指定环境变量名。');
   const example=button('填入 Microsoft Learn 示例','quiet',()=>{
     if (extra.value.trim()) return;
     extra.value=extra.placeholder;
@@ -1375,11 +1472,91 @@ function harnessFields(values) {
   });
   const toggleExample=()=>{example.hidden=Boolean(extra.value.trim());};
   toggleExample(); extra.addEventListener('input',toggleExample); nodes.append(example);
-  $('#harness-fields').replaceChildren(nodes);
+  example.id='mcp-example';
+  const form=$('#settings-form'), f=form.elements;
+  const jump=(page,key,title,at)=>{
+    const row=button(title,'pref-jump',()=>openPreferences(key));
+    row.dataset.open=key;
+    const note=el('small');
+    row.append(note,el('span','','›'));
+    if (at) page.insertBefore(row,at); else page.append(row);
+    return note;
+  };
+  const count=jump(panels.execution,'tools','可选工具',panels.execution.firstChild);
+  const quick=jump(panels.main,'tools','可选工具');
+  const visual=jump(panels.tools,'vision','视觉分析',panels.tools.querySelectorAll('h3')[1]);
+  const quickVision=jump(panels.main,'vision','视觉分析');
+  const sync=()=>{
+    const active=f.h_browser.checked || f.h_view_image.checked;
+    const mode=f.h_vision_mode.value;
+    const shouldSend=active && mode!=='off' && f.h_plan_mode.value!=='readonly';
+    readOnlyHint.hidden=f.h_plan_mode.value!=='readonly' || !active;
+    resultFormat.nextElementSibling.hidden=resultFormat.value!=='lean';
+    f.h_prompt_caching.closest('label').hidden=f.protocol?.value!=='anthropic';
+    count.textContent=quick.textContent=panels.tools.querySelectorAll('input:checked').length+' 项开启';
+    visual.textContent=quickVision.textContent=!active ? '图片工具未开启' :
+      f.h_plan_mode.value==='readonly'?'只读规划已暂停':f.h_vision_mode.selectedOptions[0].text;
+    f.h_max_delegations.closest('label').hidden=!f.h_subagents.checked;
+    f.h_max_reviews.closest('label').hidden=mode==='off';
+    separate.hidden=mode!=='separate';
+    url.disabled=key.disabled=separate.hidden;
+    source.required=model.required=shouldSend && mode==='separate';
+    disclosure.textContent=(!active?'请先在「可选工具」中开启浏览器或查看图片。':'')+
+      (mode==='off'?'截图只保存在本机，模型仅收到页面诊断和图片信息。':
+       '每次调用会把图片和检查问题发送到'+(mode==='main'?'当前主模型，请确认它支持图片输入。':'下方选择的服务。')+'请避免打开含有敏感信息的页面。');
+  };
+  form.onchange=sync;
+  return { sync, refreshSources:()=>refreshSources(source.value) };
 }
+const prefTitles={main:'模型与审批',execution:'Harness 执行设置',limits:'预算与超时',
+  advanced:'MCP 与定价',tools:'可选工具',vision:'视觉分析'};
+let prefTrail=[];
+function openPreferences(key,back=false) {
+  const panel=$('#fields');
+  if (key==='tools' || key==='vision') {
+    if (!back) prefTrail.push(panel.dataset.current || 'main');
+  } else prefTrail=[];
+  panel.dataset.current=key;
+  for(const page of panel.children) page.hidden=page.dataset.page!==key;
+  for(const item of $('#preferences-nav').querySelectorAll('button')) {
+    item.setAttribute('aria-current',String(item.dataset.pref===(prefTrail[0] || key)));
+  }
+  $('#pref-title').textContent=prefTitles[key];
+  $('#pref-back').hidden=!prefTrail.length;
+  panel.scrollTop=0;
+  if ($('#settings').open) $('#pref-title').focus();
+}
+$('#preferences-nav').onclick=e=>{
+  const item=e.target.closest('[data-pref]');
+  if (item) openPreferences(item.dataset.pref);
+};
+$('#pref-back').onclick=()=>openPreferences(prefTrail.pop() || 'main',true);
+$('#pref-close').onclick=()=>$('#settings').close();
+$('#settings').addEventListener('cancel',e=>{
+  if (prefTrail.length) {e.preventDefault();$('#pref-back').click();}
+});
+$('#settings-form').addEventListener('invalid',e=>{
+  const page=e.target.closest('[data-page]');
+  if (page?.hidden) openPreferences(page.dataset.page);
+  const group=e.target.closest('details');if (group) group.open=true;
+},true);
 function settings(focusMode = false) {
-  const nodes = document.createDocumentFragment();
+  const panels={};
+  for (const key of Object.keys(prefTitles)) {
+    const page=el('section','pref-page');page.dataset.page=key;
+    page.setAttribute('aria-label',prefTitles[key]);panels[key]=page;
+  }
+  $('#fields').replaceChildren(...Object.values(panels));
+  panels.main.append(el('h3','','对话'));
+  panels.limits.append(el('h3','','Token 与轮数'));
+  for (const item of $('#preferences-nav').querySelectorAll('button')) {
+    item.hidden=!state.harness && ['advanced','execution'].includes(item.dataset.pref);
+  }
+  let nodes=panels.main;
   for (const [name,label] of Object.entries(fields)) {
+    if(name==='total') nodes=panels.limits;
+    if(name==='connect_timeout_seconds') nodes.append(el('h3','','请求与执行'));
+    if(name==='mode') nodes.append(el('h3','','原项目'));
     const row = el('label','',label);
     const options = state.choices[name];
     const field = el(options ? 'select' : 'input');
@@ -1394,14 +1571,16 @@ function settings(focusMode = false) {
   if (state.requestTimeoutSeconds) {
     nodes.append(el('p','run-meta','流式读取按两次收包之间的等待计时。单次请求总时限为 '+state.requestTimeoutSeconds+' 秒。'));
   }
-  $('#fields').replaceChildren(nodes);
-  $('#harness-options').open=false;
-  $('#harness-options').hidden=!state.harness;
-  if (state.harness) harnessFields(state.harness);
+  let harness;
+  if (state.harness) {
+    panels.main.append(el('h3','','工具'));
+    harness=harnessFields(state.harness,panels);
+  }
+  openPreferences('main');
   const form = $('#settings-form');
   const f = form.elements;
   function connectionFields(switched) {
-    form.querySelector('.model-connection')?.remove();
+    form.querySelector('.connection-details')?.remove();
     const pick = f.model.value;
     const profile = (state.modelProfiles || []).find(p => p.name === pick);
     const custom = profile || pick === '__new__';
@@ -1410,8 +1589,12 @@ function settings(focusMode = false) {
       const limits = profile || (custom ? {input:16384,output:4096} : state.builtinLimits || state.settings);
       f.input.value = limits.input; f.output.value = limits.output;
     }
-    if (!custom) return;
-    f.model.closest('label').after($('#model-connection-template').content.cloneNode(true));
+    if (!custom) {harness?.sync();return;}
+    const connection=el('details','connection-details');
+    connection.open=!profile;
+    connection.append(el('summary','',profile?'连接与模型参数':'新建模型连接'),
+      $('#model-connection-template').content.cloneNode(true));
+    f.model.closest('label').after(connection);
     f.profileName.value = profile?.name || ''; f.profileName.readOnly = !!profile;
     f.baseUrl.value = profile?.base_url || ''; f.modelId.value = profile?.model_id || '';
     f.windowTokens.value = profile?.window || 32768;
@@ -1420,6 +1603,7 @@ function settings(focusMode = false) {
     f.protocol.value=profile?.protocol || 'openai_compatible';
     function syncProtocol() {
       const native=f.protocol.value === 'anthropic';
+      harness?.sync();
       f.outputField.disabled=native; f.streamUsage.disabled=native;
       if (native) { f.outputField.value='max_tokens'; f.streamUsage.checked=true; }
     }
@@ -1465,6 +1649,7 @@ function settings(focusMode = false) {
         await refresh();
         if (!group.isConnected) return;
         listConnections(result.connection.id);
+        harness?.refreshSources();
         f.apiKey.value = ''; f.clearKey.checked = false; keyState();
         status.textContent = '连接已保存，可在其他模型中选择。';
       } catch (error) {
@@ -1488,8 +1673,16 @@ $('#settings').addEventListener('close',event=>{
 $('#settings-form').addEventListener('submit',async event=>{
   event.preventDefault();
   const submit = event.submitter;
-  if (submit.disabled) return;
+  if (!submit || submit.disabled) return;
   const f = event.currentTarget.elements;
+  const pending=$('.vision-create');
+  if (pending && !pending.closest('.review-connection').hidden &&
+    [...pending.querySelectorAll('input')].some(n=>n.value)) {
+    if (pending.closest('[data-page]').hidden) openPreferences('vision');
+    pending.open=true;
+    message($('#settings-error'),'请先保存视觉连接，或清空新连接的输入。');
+    return;
+  }
   if (f.savedConnection?.closest('fieldset').disabled) return;
   const submittedModel = f.model;
   const values = Object.fromEntries(Object.keys(fields).map(key =>

@@ -419,10 +419,25 @@
   </form>
 </dialog>
 <dialog id="settings" aria-labelledby="settings-title">
-  <h2 id="settings-title">模型设置</h2>
-  <form id="settings-form"><div id="fields"></div><details id="harness-options"><summary>Harness 执行设置</summary><p class="run-meta">保存后对下一次发送生效。只读规划限制任务工具，与原项目写回审批分开。</p><div id="harness-fields"></div></details><p id="settings-error" role="alert" hidden></p>
-    <div class="dialog-actions"><button type="button" id="settings-cancel">取消</button><button class="send">保存设置</button></div>
+  <form id="settings-form">
+    <nav id="preferences-nav" aria-label="设置分类">
+      <h2 id="settings-title">模型设置</h2>
+      <button type="button" data-pref="main"><svg class="icon" aria-hidden="true"><use href="#i-cube"/></svg>模型与审批</button>
+      <button type="button" data-pref="execution"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Harness 执行</button>
+      <button type="button" data-pref="limits"><svg class="icon" aria-hidden="true"><use href="#i-trace"/></svg>预算与超时</button>
+      <button type="button" data-pref="advanced"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>MCP 与定价</button>
+    </nav>
+    <div class="preferences-main">
+      <header><button type="button" id="pref-back" aria-label="上一级" hidden>←</button><h2 id="pref-title" tabindex="-1">模型与审批</h2><button type="button" id="pref-close" aria-label="关闭设置"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></header>
+      <div id="fields"></div>
+      <p id="settings-error" role="alert" hidden></p>
+      <div class="dialog-actions"><small>保存后对下一次发送生效</small><button type="button" id="settings-cancel">取消</button><button class="send">保存设置</button></div>
+    </div>
   </form>
+</dialog>
+<dialog id="visual-view" aria-labelledby="visual-title">
+  <header><h2 id="visual-title">画面预览</h2><button type="button" id="visual-size">原始大小</button><button type="button" id="visual-close" aria-label="关闭预览">✕</button></header>
+  <div id="visual-stage"></div><div id="visual-frames"></div><p id="visual-report"></p>
 </dialog>
 <template id="model-connection-template">
   <fieldset class="model-connection">

@@ -60,6 +60,9 @@ function installFixture() {
     settings, choices: { model: ['Flash'], effort: ['关闭', '高'], strategy: ['工具证据摘要'], mode: ['手动审批', '自动审批'] },
   };
   window.recordedActions = [];
+  Object.assign(state.harness,{browser:false,view_image:false,vision_mode:'off',vision_model:'',
+    vision_protocol:'openai_compatible',vision_connection:'',max_reviews:3});
+  window.showVisuals = frames => {state.visuals=frames;state.revision++;};
   window.showSessions = sessions => { state.sessions = sessions; state.revision++; };
   const trash = [];
   window.expireTrash = () => { trash[0].expired = true; };
@@ -236,6 +239,7 @@ function installFixture() {
       }
       if (name === 'load_patch') return { ok: true, hash: 'test-hash', diff: '--- a/ledger/importer.py\n+++ b/ledger/importer.py\n+    if not row: continue\n' };
       if (name === 'detail') return { ok: true, text: payload.key === 'e2' ? '替换片段不匹配。' : 'ledger/importer.py' };
+      if (name === 'visual_frame') return {ok:true,image:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='};
       if (name === 'apply') {
         state.notice = '已写入 1 个文件。';
         state.environmentNotice = '依赖已变化';
@@ -659,17 +663,53 @@ try {
   assert.equal(await evaluate("document.querySelector('[name=connect_timeout_seconds]').value"), '30');
   assert.equal(await evaluate("document.querySelector('[name=read_timeout_seconds]').value"), '90');
   assert.match(await evaluate("document.querySelector('#fields').textContent"), /总时限为 180 秒/);
-  await click('#harness-options summary');
+  const capturePreferences=async name=>{
+    if(screenshotDirectory) {
+      await new Promise(resolve=>setTimeout(resolve,180));
+      const {data}=await send('Page.captureScreenshot',{format:'png'});
+      await writeFile(path.join(screenshotDirectory,'settings-'+name+'.png'),Buffer.from(data,'base64'));
+    }
+  };
+  assert.ok(!await visible('[name=h_browser]'));
+  await capturePreferences('main');
+  await resize(375,650,1.25);
+  assert.ok(await evaluate("['#settings','#fields'].every(s=>{const e=document.querySelector(s);return e.scrollWidth<=e.clientWidth+1})"));
+  await capturePreferences('narrow');
+  await resize(1440,900);
+  await click('[data-pref=execution]');
+  assert.ok(!await visible('[name=h_prompt_caching]'));
+  assert.ok(!await visible('[name=h_result_format] + small'));
+  await capturePreferences('execution');
+  await click('[data-page=execution] [data-open=tools]');
+  assert.ok(await visible('[name=h_browser]'));
+  await click('[name=h_browser]');
+  await click('[name=h_view_image]');
+  await capturePreferences('tools');
+  await click('[data-page=tools] [data-open=vision]');
+  assert.equal(await evaluate("document.querySelector('[name=h_vision_mode]').value"),'off');
+  await evaluate("const settingChoice=document.querySelector('[name=h_vision_mode]');settingChoice.value='separate';settingChoice.dispatchEvent(new Event('change',{bubbles:true}))");
+  assert.ok(await visible('[name=h_vision_model]'));
+  await capturePreferences('vision');
+  await click('.vision-create summary');
+  await evaluate(`document.querySelector('.vision-create input[type=url]').value='https://images.test/v1';
+    document.querySelector('.vision-create input[type=password]').value='fixture-image-only'`);
+  await click('.vision-create .pref-add');
+  await eventually(()=>evaluate("document.querySelector('[name=h_vision_connection]').value==='fixture-connection' && !document.querySelector('.vision-create input[type=password]').value"),'saved visual connection');
+  await evaluate("document.querySelector('.vision-create input').value='invalid-url'");
+  await evaluate("document.querySelector('[name=h_vision_mode]').value='main';document.querySelector('[name=h_vision_mode]').dispatchEvent(new Event('change',{bubbles:true}))");
+  await click('#pref-back');
   assert.ok(await evaluate("document.querySelector('[name=h_request_dependency]').checked"));
   await click('[name=h_request_dependency]');
-  await click('#harness-fields button');
+  await click('[data-pref=advanced]');
+  await click('#mcp-example');
   assert.match(await evaluate("document.querySelector('[name=h_extra_toml]').value"), /url = "https:\/\/learn\.microsoft\.com\/api\/mcp"/);
-  assert.ok(await evaluate("document.querySelector('#harness-fields button').hidden"), 'example cannot replace existing TOML');
+  assert.ok(await evaluate("document.querySelector('#mcp-example').hidden"), 'example cannot replace existing TOML');
   assert.equal(await evaluate("document.querySelector('[name=h_result_format]').value"),'balanced');
   await evaluate("document.querySelector('[name=h_plan_mode]').value='readonly'; document.querySelector('[name=h_max_parallel_reads]').value='3'; document.querySelector('[name=read_timeout_seconds]').value='75'; document.querySelector('#settings-form .send').click()");
   await eventually(() => evaluate("recordedActions.some(a=>a.name==='settings' && a.payload.read_timeout_seconds===75 && a.payload.connect_timeout_seconds===30 && a.payload.harness.plan_mode===\'readonly\' && a.payload.harness.max_parallel_reads===3)"), 'saved timeout values');
   await eventually(() => evaluate("!document.querySelector('#settings').open"), 'settings closed');
   assert.ok(await evaluate("recordedActions.some(a=>a.name==='settings' && a.payload.harness.request_dependency===false)"));
+  assert.ok(await evaluate("recordedActions.some(a=>a.name==='settings' && a.payload.harness.browser && a.payload.harness.view_image && a.payload.harness.vision_mode==='main')"));
   await click('#settings-open');
   await evaluate(`(() => {
     const f = document.querySelector('#settings-form').elements;
@@ -699,7 +739,17 @@ try {
   await click('#settings-form .send');
   await eventually(() => evaluate("recordedActions.some(a=>a.name==='settings' && a.payload.custom?.model_id==='vendor/chat' && a.payload.custom.api_key==='' && a.payload.custom.connection_id==='fixture-connection')"), 'model reused saved connection');
   await eventually(() => evaluate("!document.querySelector('[name=apiKey]')"), 'password cleared');
-  await evaluate('showEnvironmentRequest()');
+  await evaluate("showVisuals([{path:'scene.html',ref:'one',ms:0},{path:'scene.html',ref:'two',ms:600,review:'发现错位'}])");
+  await eventually(()=>visible('#view .visual-open'),'visual history');
+  await click('#view .visual-open');
+  await eventually(()=>evaluate("document.querySelector('#visual-stage img')?.naturalWidth===1"),'raster loaded');
+  assert.match(await evaluate("document.querySelector('#visual-report').textContent"),/发现错位/);
+  await click('#visual-frames button');
+  await eventually(()=>evaluate("recordedActions.some(a=>a.name==='visual_frame' && a.payload.ref==='one')"),'first frame');
+  await click('#visual-size');
+  assert.ok(await visible('#visual-stage.full'));
+  await click('#visual-close');
+  await evaluate('showVisuals([]);showEnvironmentRequest()');
   await eventually(() => evaluate("document.querySelector('#view').innerText.includes('已检测到新的锁文件')"), 'in-run environment approval');
   assert.ok(await evaluate("document.querySelector('#environment-open').disabled"));
   assert.ok(await visible('#experience-open:enabled'),'experience switches remain available during tasks');
