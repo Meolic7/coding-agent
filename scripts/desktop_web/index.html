@@ -7,7 +7,9 @@
   <link rel="icon" href="agent.svg" type="image/svg+xml">
   <link rel="stylesheet" href="console.css"><link rel="stylesheet" href="desktop.css">
   <link rel="stylesheet" href="study.css">
+  <link rel="stylesheet" href="sandbox.css">
   <script defer src="desktop.js"></script><script defer src="rules.js"></script><script defer src="study_popover.js"></script><script defer src="study_reader.js"></script><script defer src="study.js"></script>
+  <script defer src="sandbox.js"></script>
 </head>
 <body>
 <a class="skip" href="#conversation">跳到对话</a>
@@ -33,6 +35,7 @@
   <symbol id="i-trace" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18m-4 0-1 14H8L7 6m2 0V3h6v3"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 5v5h-5M4 19v-5h5M4.5 9a8 8 0 0 1 14-2L20 10m-16 4 1.5 3a8 8 0 0 0 14-2"/></symbol>
 </svg>
 <header class="bar">
   <div class="brand">
@@ -66,6 +69,7 @@
     <template id="delete-icon"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></template>
     <div id="sessions"></div>
     <nav class="side-bottom" aria-label="工作区设置">
+      <button class="side-action" id="sandbox-open" title="沙箱管理" aria-label="沙箱管理" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-cube"/></svg><span>沙箱管理</span></button>
       <button class="side-action" id="environment-open" title="项目环境" aria-label="项目环境" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg><span>项目环境</span></button>
       <button class="side-action" id="skills-open" title="技能" aria-label="技能" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#i-skills"/></svg><span>技能</span><kbd>$</kbd></button>
       <button class="side-action" id="experience-open" title="项目经验" aria-label="项目经验" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#i-experience"/></svg><span>项目经验</span></button>
@@ -223,6 +227,56 @@
 <dialog id="approval" aria-labelledby="confirmation-title">
   <h2 id="confirmation-title"></h2><p id="confirmation-body"></p>
   <form method="dialog"><button autofocus value="cancel">取消</button><button id="confirm" class="send" value="confirm">确认</button></form>
+</dialog>
+<dialog id="sandbox" aria-labelledby="sandbox-title">
+  <header class="row">
+    <h2 id="sandbox-title" tabindex="-1" autofocus>沙箱管理</h2>
+    <button id="sandbox-refresh"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button>
+    <button class="icon-button" id="sandbox-close" aria-label="关闭沙箱管理" title="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+  </header>
+  <p id="sandbox-status" role="status" hidden></p>
+  <progress id="sandbox-progress" aria-labelledby="sandbox-status" hidden></progress>
+  <p id="sandbox-error" role="alert" hidden></p>
+  <div id="sandbox-body" hidden>
+    <h3 id="sandbox-usage">Docker 总占用 <small>包含其他项目</small></h3>
+    <dl id="sandbox-totals"></dl>
+    <label class="sandbox-policy">
+      <input type="checkbox" id="sandbox-auto" aria-describedby="sandbox-policy-note">
+      <span>启动时自动清理<small id="sandbox-policy-note">只清理已结束桌面任务的停止容器和保留满 7 天的工作卷。未应用补丁、可恢复任务和评测卷均受保护。</small></span>
+    </label>
+    <h3 id="sandbox-resources">本应用的资源 <small id="sandbox-count"></small></h3>
+    <p class="muted" id="sandbox-notice" role="status" hidden></p>
+    <div class="sandbox-filters">
+      <select id="sandbox-kind" aria-label="资源类型">
+        <option value="">全部类型</option><option value="container">容器</option>
+        <option value="volume">工作卷</option><option value="image">镜像</option>
+      </select>
+      <select id="sandbox-filter" aria-label="清理状态">
+        <option value="">全部状态</option><option value="eligible">可清理</option><option value="protected">受保护</option>
+      </select>
+      <input type="search" id="sandbox-search" aria-label="搜索资源名称、来源或原因" placeholder="搜索名称、来源或原因" autocomplete="off">
+    </div>
+    <div class="sandbox-head">
+      <label><input type="checkbox" id="sandbox-all">全选当前可清理项</label>
+      <span id="sandbox-matches" role="status"></span>
+    </div>
+    <ul id="sandbox-items" tabindex="0" aria-label="沙箱资源"></ul>
+  </div>
+  <footer class="row" hidden>
+    <span id="sandbox-estimate" role="status"></span>
+    <button id="sandbox-clear" hidden>取消选择</button>
+    <button class="send" id="sandbox-review" disabled>核对清单</button>
+  </footer>
+</dialog>
+<dialog id="sandbox-confirm" aria-labelledby="sandbox-confirm-title" aria-describedby="sandbox-warning">
+  <h2 id="sandbox-confirm-title">确认清理这些资源？</h2>
+  <p id="sandbox-warning">删除后无法恢复。执行前会再次核对资源状态，跳过不再符合条件的项目。</p>
+  <ul id="sandbox-plan" tabindex="0" aria-label="待删除的资源"></ul>
+  <p id="sandbox-summary"></p>
+  <form method="dialog" class="dialog-actions">
+    <button autofocus value="cancel">返回检查</button>
+    <button id="sandbox-delete" value="confirm">确认清理</button>
+  </form>
 </dialog>
 <dialog id="environment" aria-labelledby="environment-title">
   <header class="row">

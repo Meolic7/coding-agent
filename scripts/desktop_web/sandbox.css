@@ -1,0 +1,107 @@
+#sandbox,#sandbox-confirm {
+  width:min(880px,94vw);
+  max-width:96vw;
+  max-height:94dvh;
+  padding:0;
+  font-size:14px;
+  scrollbar-width:thin;
+  overflow-wrap:anywhere;
+  font-variant-numeric:tabular-nums;
+}
+#sandbox {
+  --inset:clamp(14px,2.4vw,28px);
+}
+#sandbox header,#sandbox footer {
+  position:sticky;
+  z-index:1;
+  padding:12px var(--inset);
+  background:var(--paper);
+}
+#sandbox header { top:0; border-bottom:1px solid var(--line) }
+#sandbox h2:focus { outline:none }
+#sandbox-refresh { display:flex; align-items:center; gap:6px; margin-left:auto; color:var(--muted) }
+#sandbox-refresh .icon { width:16px }
+#sandbox-progress { display:block; margin:0 var(--inset) 32px; width:calc(100% - var(--inset) * 2); height:5px; accent-color:var(--ink) }
+#sandbox:has(#sandbox-body[hidden]) :is(#sandbox-status,#sandbox-error) { margin-block:32px }
+#sandbox-status,#sandbox-error { padding:0 var(--inset); white-space:pre-line }
+#sandbox-error { color:var(--error) }
+#sandbox-body { padding:16px var(--inset) 0 }
+#sandbox h3 { font-size:15px; font-weight:600 }
+#sandbox :is(h3,dt) small { margin-left:6px; font-weight:400 }
+#sandbox-totals { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:10px 0 14px }
+#sandbox-totals div+div { padding-inline-start:clamp(12px,2vw,28px); border-left:1px solid var(--line) }
+#sandbox-totals dt { font-size:13px; color:var(--muted) }
+#sandbox-totals dd { margin:0; font-size:clamp(18px,2vw,23px); font-weight:600; line-height:1.45 }
+#sandbox input[type=checkbox] { width:16px; height:16px; margin:0; accent-color:var(--ink); cursor:pointer }
+#sandbox input:disabled { cursor:default }
+#sandbox .sandbox-policy { display:flex; gap:10px; align-items:start; margin-bottom:20px; padding:10px 12px; background:var(--rail); cursor:pointer }
+#sandbox .sandbox-policy input { margin-top:3px; flex:none }
+#sandbox .sandbox-policy span { font-weight:600 }
+#sandbox .sandbox-policy small { display:block; font-weight:400; font-size:13px; margin-top:1px }
+#sandbox-notice { margin:4px 0; white-space:pre-line; font-size:13px }
+#sandbox-body.offline #sandbox-notice { margin-bottom:20px; font-size:14px }
+#sandbox-body.offline #sandbox-notice ~ * { display:none }
+.sandbox-filters { display:flex; gap:8px; margin-top:10px }
+.sandbox-filters :is(input,select) { min-height:34px; min-width:0; padding:5px 8px; font-size:13px }
+.sandbox-filters input { flex:1 }
+.sandbox-filters input::placeholder { color:var(--muted) }
+.sandbox-head,.sandbox-head label { display:flex; align-items:center; gap:10px; font-size:13px; color:var(--muted) }
+.sandbox-head { padding-inline:4px; justify-content:space-between; border-bottom:1px solid var(--line) }
+.sandbox-head label { min-height:40px; cursor:pointer }
+#sandbox-items,#sandbox-plan {
+  margin:0;
+  padding:0;
+  overflow:auto;
+  scrollbar-width:thin;
+  list-style:none;
+}
+#sandbox-items { height:clamp(170px,calc(94dvh - 470px),400px) }
+#sandbox-items li+li,#sandbox-plan li+li { border-top:1px solid var(--line) }
+#sandbox-items label {
+  display:grid;
+  grid-template-columns:16px minmax(0,1.6fr) minmax(0,1fr) 82px;
+  align-items:center;
+  gap:10px;
+  padding:10px 4px;
+}
+#sandbox-items label:has(input:enabled) { cursor:pointer }
+#sandbox-items label:has(input:checked) { background:var(--rail) }
+#sandbox-items label:has(input:enabled):hover { background:var(--wash) }
+#sandbox-items :focus-visible { outline-offset:1px }
+#sandbox-items code,#sandbox-plan code { display:block; font-size:13px; line-height:1.4 }
+#sandbox-items strong { font-size:13px; font-weight:600 }
+#sandbox-items small,#sandbox-plan small { display:block; line-height:1.5; margin-top:2px }
+.sandbox-ready { color:var(--success) }
+.sandbox-size { font-size:13px; text-align:right }
+.sandbox-empty { text-align:center; padding:36px 0; color:var(--muted) }
+#sandbox footer { bottom:0; border-top:1px solid var(--line) }
+#sandbox-estimate { margin-right:auto; font-size:13px }
+#sandbox-review { transition:none }
+#sandbox-review:disabled { border-color:var(--line); background:var(--wash) }
+#sandbox-confirm { width:min(510px,94vw); padding:20px }
+#sandbox-plan { max-height:38dvh; border-block:1px solid var(--line) }
+#sandbox-plan li { padding:8px 4px }
+#sandbox-delete { background:var(--error); color:var(--on-ink); font-weight:600 }
+#sandbox-delete:hover { text-decoration:underline }
+@media (max-width:900px) {
+  #sandbox .sandbox-filters :is(input,select), .sandbox-head label { min-height:44px }
+}
+@media (max-width:660px) {
+  #sandbox { width:96vw }
+  #sandbox-totals { grid-template-columns:1fr 1fr; row-gap:10px }
+  #sandbox-totals div:nth-child(3) { padding:0; border-left:0 }
+  .sandbox-filters { flex-wrap:wrap }
+  .sandbox-filters select { flex:1 }
+  .sandbox-filters input { flex-basis:100% }
+  #sandbox-items { height:44dvh; min-height:160px }
+  #sandbox-items label { grid-template-columns:16px minmax(0,1fr) auto; row-gap:3px }
+  #sandbox-items label span:nth-child(3) { grid-column:2/-1; grid-row:2 }
+  #sandbox-items label span:nth-child(3) small { display:inline; margin-left:6px }
+  #sandbox footer { flex-wrap:wrap; justify-content:flex-end; gap:2px 6px; padding-block:8px }
+  #sandbox-estimate { flex-basis:100% }
+  #sandbox { scroll-padding-block:78px 92px }
+}
+@media (max-height:560px) {
+  #sandbox header { position:static; padding-block:6px }
+  #sandbox footer { position:static }
+}

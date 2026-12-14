@@ -413,6 +413,9 @@ class DesktopController:
     """Keep the local session and verified patch authoritative across WebView requests."""
 
     def __init__(self, *, title_generator=None):
+        from desktop_sandbox import SandboxManager
+
+        self.sandboxes = SandboxManager(STATE)
         self._lock = RLock()
         self._pool = ThreadPoolExecutor(max_workers=2)
         self._preference_pool = ThreadPoolExecutor(max_workers=1)
@@ -1117,6 +1120,8 @@ class DesktopController:
                 return self._skills(data)
             if name == "environment":
                 return self._environment(data)
+            if name in {"sandbox_scan", "sandbox_clean", "sandbox_auto"}:
+                return self._sandbox(name, data)
             if name in {"run_report", "run_trace_json"}:
                 with self._lock:
                     self._require_run(data)
@@ -1321,6 +1326,22 @@ class DesktopController:
             imported=plan.name,
             scope=scope,
         )
+
+    def _sandbox(self, name, data):
+        if name != "sandbox_clean":
+            return self.sandboxes.request(name, data)
+        with self._lock:
+            self._poll()
+            if self._job or self._environment_busy:
+                raise ValueError("请等待当前任务或环境操作完成后再清理。")
+            self._environment_busy = True
+            self.revision += 1
+        try:
+            return self.sandboxes.request(name, data)
+        finally:
+            with self._lock:
+                self._environment_busy = False
+                self.revision += 1
 
     def _environment(self, data):
         from desktop_environment import environment_action
@@ -1533,6 +1554,7 @@ class DesktopController:
             raise ValueError("未知桌面操作。")
 
     def close(self):
+        self.sandboxes.closing.set()
         self._pool.shutdown(wait=True, cancel_futures=True)
         self._preference_pool.shutdown(wait=True)
         self._title_pool.shutdown(wait=True, cancel_futures=True)
@@ -1557,10 +1579,10 @@ def main():
     enable_native_dpi()
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CodingAgent.Desktop")
     try:
-        run_webview(
-            DesktopController(title_generator=generate_session_title),
-            ROOT / "scripts" / "desktop_web",
-        )
+        controller = DesktopController(title_generator=generate_session_title)
+        if controller.sandboxes.auto:
+            controller._pool.submit(controller.sandboxes.startup)
+        run_webview(controller, ROOT / "scripts" / "desktop_web")
     except Exception as exc:
         detail = str(exc)
         if isinstance(exc, ModuleNotFoundError) and exc.name == "webview":
