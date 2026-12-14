@@ -1,11 +1,10 @@
-"""Desktop expiry must preserve live tasks and frozen patches. No real Docker calls."""
+"""Keep interrupted workspaces and verify exports independently of host writeback."""
 
 import importlib
 import io
 import sqlite3
 import tarfile
 from contextlib import closing
-from datetime import timedelta
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -20,7 +19,6 @@ from coding_harness.contracts.types import (
     RunStatus,
     content_hash,
     new_id,
-    utc_now,
 )
 from coding_harness.core.application import Application
 from coding_harness.policy.approvals import ApprovalService
@@ -35,9 +33,7 @@ ENDPOINT = "npipe:////./pipe/test-only"
 @pytest.fixture
 def policy(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
-    module = importlib.import_module("desktop_retention")
-    monkeypatch.setattr(module, "utc_now", lambda: utc_now() + timedelta(days=8))
-    return module
+    return importlib.import_module("desktop_retention")
 
 
 def seed(
@@ -119,34 +115,39 @@ def test_preserve_recoverable_tasks(
     assert row.containers is settled and row.attempt == attempt and not row.volume
 
 
-def test_expiry_starts_at_completion(
+@pytest.mark.parametrize("changed", [False, True])
+def test_verified_export_is_immediately_eligible(
+    policy: ModuleType, tmp_path: Path, changed: bool
+) -> None:
+    state, rid, attempt = seed(tmp_path, changed=changed)
+    row = policy.retention(state, {rid})[rid]
+    assert row.volume and row.containers and row.attempt == attempt
+    (state / "runs" / rid / "changes" / "changes.patch").write_bytes(b"tampered")
+    assert not policy.retention(state, {rid})[rid].volume
+
+
+async def test_pending_patch_can_be_applied_after_retiring_the_volume(
     policy: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    state, rid, attempt = seed(tmp_path)
-    with closing(SQLiteStore.read_only(state / "state.sqlite3")) as store:
-        expiry = store.events(rid)[-1].timestamp + timedelta(days=7)
-    monkeypatch.setattr(policy, "utc_now", lambda: expiry - timedelta(microseconds=1))
-    row = policy.retention(state, {rid})[rid]
-    assert row.containers and row.attempt == attempt and not row.volume
-    monkeypatch.setattr(policy, "utc_now", lambda: expiry)
+    state, rid, attempt = seed(tmp_path, changed=True)
     assert policy.retention(state, {rid})[rid].volume
+    docker = importlib.import_module("test_cleanup").CleanupDocker(rid)
+    docker.volume_attempt = attempt
 
+    async def invoke(_: Any, args: list[str], **kwargs: Any) -> DockerOutput:
+        assert args[:2] == ["--host", ENDPOINT]
+        reply: DockerOutput = await docker.call(args[2:], **kwargs)
+        return reply
 
-async def test_pending_patch_needs_a_matching_successful_host_journal(
-    policy: ModuleType, tmp_path: Path
-) -> None:
-    state, rid, _ = seed(tmp_path, changed=True)
-    assert not policy.retention(state, {rid})[rid].volume
+    monkeypatch.setattr(DockerCLI, "call", invoke)
+    assert await policy.retire_volume(state, rid, ENDPOINT) and docker.missing_volume
+    assert not (tmp_path / "project" / "pending.txt").exists()
     view = await prepare_apply(state, rid, tmp_path / "project")
-    assert not policy.retention(state, {rid})[rid].volume
     with closing(SQLiteStore(state / "state.sqlite3")) as store:
         ApprovalService(store).decide(rid, view.operation.approval_id, True)
     applied = execute_apply(state, view.operation.operation_id)
     assert applied.status == "APPLIED"
-    assert policy.retention(state, {rid})[rid].volume
-    with closing(SQLiteStore(state / "state.sqlite3")) as store:
-        store.db.execute("DELETE FROM apply_events WHERE kind='file.completed'")
-    assert not policy.retention(state, {rid})[rid].volume
+    assert (tmp_path / "project" / "pending.txt").read_bytes() == b"new"
 
 
 @pytest.mark.parametrize("fault", ["ok", "foreign_mount", "attempt", "late_container", "tamper"])

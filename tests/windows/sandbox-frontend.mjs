@@ -14,9 +14,9 @@ function mockSandbox() {
       {key:'scorer',kind:'container',name:'sweb.eval.pytest-dev__pytest-5413',state:'已退出',size:685000,
         group:'SWE-bench',reason:'评分已结束，容器已停止',eligible:true},
       {key:'old',kind:'volume',name:'harness-run_95c7f1c4b887416cb65902bdff98e457',state:'已完成',size:84000000,
-        group:'桌面任务',reason:'任务结束已满 7 天',eligible:true},
+        group:'桌面任务',reason:'补丁已完整导出，续聊无需旧卷',eligible:true},
       {key:'protected',kind:'volume',name:'harness-run_f7dbb29017ea4d0a92491c2dd65fe16d',state:'已完成',size:3100000,
-        group:'桌面任务',reason:'补丁尚未应用到原项目',eligible:false},
+        group:'桌面任务',reason:'补丁或快照不完整，保留工作卷',eligible:false},
       {key:'busy',kind:'container',name:'harness-attempt_'+'b'.repeat(32),state:'运行中',size:null,
         group:'桌面任务',reason:'任务仍在执行',eligible:false},
       {key:'image',kind:'image',name:'swebench/sweb.eval.x86_64.pytest-dev_1776_pytest-5413:latest',
@@ -78,7 +78,7 @@ export async function testSandbox({evaluate,eventually,click,visible,resize,send
   await field('kind','container');
   await click('#sandbox-all');
   await field('kind','volume');
-  await field('search','补丁','input');
+  await field('search','不完整','input');
   assert.ok(await evaluate("document.querySelector('#sandbox-all').disabled && document.querySelectorAll('#sandbox-items li').length===1"));
   await field('search','','input');
   await click('#sandbox-all');

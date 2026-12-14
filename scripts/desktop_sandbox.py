@@ -51,8 +51,8 @@ def _graded(value: Any, local: bool) -> Iterator[str]:
             and (
                 (isinstance(value.get("passed"), bool) and value.get("checks"))
                 if local
-                else value.get("result")
-                in {"resolved", "unresolved", "empty", "patch_apply_failed"}
+                else value.get("stop") in {"COMPLETED", "stop"}
+                and value.get("result") in {"resolved", "unresolved", "empty", "patch_apply_failed"}
             )
             and CID.fullmatch(str(value.get("patch_sha256", "")))
         ):

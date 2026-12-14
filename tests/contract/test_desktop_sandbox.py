@@ -58,8 +58,14 @@ def api(ui: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
         json.dumps(
             {
                 "cases": [
-                    dict(run_id=RID, patch_sha256="a" * 64, result="resolved"),
+                    dict(run_id=RID, patch_sha256="a" * 64, result="resolved", stop="COMPLETED"),
                     dict(run_id=OTHER, patch_sha256="b" * 64, result="incomplete"),
+                    dict(
+                        run_id=OTHER,
+                        patch_sha256="b" * 64,
+                        result="unresolved",
+                        stop="MODEL_TOKEN_BUDGET",
+                    ),
                 ]
             }
         )

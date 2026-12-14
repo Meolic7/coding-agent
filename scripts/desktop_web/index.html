@@ -242,7 +242,7 @@
     <dl id="sandbox-totals"></dl>
     <label class="sandbox-policy">
       <input type="checkbox" id="sandbox-auto" aria-describedby="sandbox-policy-note">
-      <span>启动时自动清理<small id="sandbox-policy-note">只清理已结束桌面任务的停止容器和保留满 7 天的工作卷。未应用补丁、可恢复任务和评测卷均受保护。</small></span>
+      <span>启动时重试清理历史任务<small id="sandbox-policy-note">新任务正常完成并核验导出后会自动释放工作卷，未应用的补丁仍可续聊。打开此项可在启动时重试清理历史桌面任务。异常中断或导出不完整的工作卷会保留。</small></span>
     </label>
     <h3 id="sandbox-resources">本应用的资源 <small id="sandbox-count"></small></h3>
     <p class="muted" id="sandbox-notice" role="status" hidden></p>

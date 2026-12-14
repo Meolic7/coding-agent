@@ -156,7 +156,7 @@
     try {
       const result = await request('sandbox_auto',{enabled:auto.checked});
       auto.checked = result.auto;
-      message(status,auto.checked ? '已开启启动时清理。' : '已关闭启动时清理。');
+      message(status,auto.checked ? '已开启启动时重试清理。' : '已关闭启动时重试，新任务仍会在导出核验后清理。');
     } catch (e) {
       auto.checked = !auto.checked;
       message(status,'');
