@@ -6,6 +6,7 @@ import json
 import tempfile
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 
 from coding_harness import __version__
@@ -25,7 +26,7 @@ from coding_harness.contracts.workspace import ChangeSet
 from coding_harness.core.application import Application
 from coding_harness.evaluation.candidates import CandidateRejected, ValidatedCandidate
 from coding_harness.evaluation.catalog import FixtureBundle
-from coding_harness.evaluation.files import EvaluationDirectory, _json
+from coding_harness.evaluation.files import EvaluationDirectory, _json, parse_control_json
 from coding_harness.evaluation.reports import parse_junit, report_status
 from coding_harness.evaluation.sources import source_evidence
 from coding_harness.policy.workspace import WorkspacePolicy
@@ -86,6 +87,51 @@ def _materialize(bundle: FixtureBundle, candidate: ValidatedCandidate, project: 
         with path.open("xb") as stream:
             stream.write(item.data)
         path.chmod(0o755 if item.entry.executable else 0o644)
+
+
+def _verify_grade(
+    store: SQLiteStore, artifacts: LocalArtifacts, reference: str, grade: GradingResult
+) -> None:
+    """Require the exact scored result in the run, audit log and durable artifact."""
+    run = store.read_run(artifacts.run_id)
+    events = store.events(artifacts.run_id)
+    (start,) = [e for e in events if e.kind == "grading.prepared"]
+    (export,) = [e for e in events if e.kind == "workspace.exported"]
+    (result,) = [e for e in events if e.kind == "grading.result_prepared"]
+    (end,) = [e for e in events if e.kind == "run.completed"]
+    expected = grade.model_dump_json()
+    if (
+        run.run_id != grade.run_id
+        or run.run_id != artifacts.run_id
+        or run.purpose != "grader"
+        or run.status != RunStatus.COMPLETED
+        or run.error is not None
+        or run.final_output != expected
+        or not start.seq < export.seq < result.seq < end.seq
+        or start.payload
+        != {
+            "fixture_id": grade.fixture_id,
+            "fixture_version": grade.fixture_version,
+            "manifest_hash": grade.manifest_hash,
+            "candidate_hash": grade.final_manifest_hash,
+            "case": grade.case,
+            "image_id": grade.image_id,
+        }
+        or result.payload != {"artifact_id": reference, "status": grade.status}
+    ):
+        raise ValueError("GRADING_RESULT_AUDIT_MISMATCH")
+    data = expected.encode()
+    with EvaluationDirectory(artifacts.root) as directory:
+        raw = directory.read_relative(reference, len(data))
+        details = parse_control_json(directory.read_relative(f"{reference}.json", 1024))
+    if raw != data or details != {
+        "artifact_id": reference,
+        "run_id": grade.run_id,
+        "kind": "grading-result",
+        "size": len(data),
+        "content_hash": hashlib.sha256(data).hexdigest(),
+    }:
+        raise ValueError("GRADING_RESULT_ARTIFACT_MISMATCH")
 
 
 class DockerGrader:
@@ -203,6 +249,7 @@ class DockerGrader:
         preparation_seconds = execution_seconds = 0.0
         status, error_code, exit_code, tests = "INFRA_ERROR", None, None, []
         uncertain = monitor_failed = False
+        project_id: str | None = None
         with run_lock(self.state_dir / "locks", run.run_id):
             self.store.transition(run.run_id, RunStatus.RUNNING, phase="preparing")
             self.store.event(
@@ -236,6 +283,8 @@ class DockerGrader:
                         project = Path(temporary) / "project"
                         project.mkdir(mode=0o700)
                         _materialize(bundle, candidate, project)
+                        # Grader sessions identify the fixture, not this temporary input path.
+                        project_id = content_hash(str(project.absolute()))
                         await workspace.prepare(project)
                     preparation_seconds = time.perf_counter() - started
                     workspace.cancel_checkpoint()
@@ -381,4 +430,16 @@ class DockerGrader:
                     if error_code
                     else None,
                 )
+                if project_id and grade.status in {"PASSED", "FAILED_TESTS"}:
+                    # A failed test is a valid grade. A cleanup failure cannot reverse it.
+                    try:
+                        _verify_grade(self.store, artifacts, reference, grade)
+                        await workspace.cleanup_graded_volume(project_id)
+                    except Exception:
+                        with suppress(Exception):
+                            self.store.event(
+                                run.run_id,
+                                "workspace.cleanup_blocked",
+                                {"error_code": "GRADING_CLEANUP_UNCONFIRMED"},
+                            )
             return grade

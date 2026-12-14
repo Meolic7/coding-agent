@@ -77,6 +77,8 @@ async def test_scripted_agent_candidate_is_graded_in_a_new_volume_without_changi
         )
         assert grade.status == "PASSED" and grade.source.provider == "scripted"
         assert grade.run_id != source_run.run_id and grade.model_requests == 0
+        assert summary.run.cleanup_status == "CLEANED"
+        assert store.read_run(grade.run_id).cleanup_status == "CLEANED"
         assert (store.read_run(source_run.run_id), store.events(source_run.run_id)) == before
         assert (project / "pagination.py").read_bytes() == original.data
     finally:
