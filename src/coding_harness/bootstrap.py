@@ -60,6 +60,7 @@ from coding_harness.runtime.run_setup import (
     load_setup,
     save_setup,
 )
+from coding_harness.runtime.vision import VisualReviewer, vision_planner
 from coding_harness.runtime.workspaces import WorkspaceError
 from coding_harness.state.artifacts import LocalArtifacts
 from coding_harness.state.checkpoints import Checkpoints
@@ -242,7 +243,10 @@ def _initialize_agent(
     report: DockerReport,
     trial: TrialReference | None,
     parent: Run | None = None,
+    vision_profile_hash: str | None = None,
 ) -> Run:
+    if trial and config.visual:
+        raise RegistryRejected("EVALUATION_VISUAL_TOOLS_DISABLED")
     if trial is not None and config.memory is not None:
         raise RegistryRejected("EVALUATION_MEMORY_DISABLED")
     project_id = content_hash(str(project.resolve()))
@@ -267,6 +271,7 @@ def _initialize_agent(
         "docker",
         policy_revision=config.policy_revision,
         parent=parent,
+        vision_profile_hash=vision_profile_hash,
     )
 
 
@@ -520,6 +525,7 @@ def build_live_run(
     if config.model != planner.settings.config or config.pricing != planner.profile.price:
         raise ValueError("Live model setup configuration mismatch")
     planner.validate_budget(config.run)
+    vision = vision_planner(config, planner)
     run = _initialize_agent(
         store,
         task,
@@ -529,6 +535,7 @@ def build_live_run(
         report,
         trial,
         parent,
+        vision_profile_hash=vision.profile.identity_hash if vision else None,
     )
     if on_created is not None:
         on_created(run.run_id)
@@ -675,6 +682,14 @@ def _assemble_docker(
         if config.mcp_servers
         else None
     )
+    reviewer = None
+    if config.visual and model_budget and run.vision_profile_hash:
+        vision = vision_planner(config, model_budget)
+        if vision is None or vision.profile.identity_hash != run.vision_profile_hash:
+            raise SetupRejected("VISION_PROFILE_MISMATCH")
+        reviewer = VisualReviewer(
+            store, state_dir, _traced_model(vision, store), vision, config.visual.max_reviews
+        )
     gateway = Gateway(
         runner,
         WorkspacePolicy(
@@ -697,6 +712,8 @@ def _assemble_docker(
         dependency_approval=dependencies,
         request_dependency=request_dependency,
         investigations=investigations,
+        visual_tools=config.visual.tools if config.visual and model_budget else (),
+        reviewer=reviewer,
         planning=config.planning_enabled,
         compact_results=CompactResults(artifacts, mode=config.model.tool_result_format)
         if config.model and config.model.tool_result_format != "full"

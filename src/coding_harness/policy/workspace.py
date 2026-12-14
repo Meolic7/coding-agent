@@ -11,7 +11,15 @@ _READ = {
     "diagnostics",
     "workspace_diff",
 }
-_WRITE = {"edit_file", "run_command", "background_process", "delegate_task", "apply_subagent_patch"}
+_WRITE = {
+    "edit_file",
+    "run_command",
+    "background_process",
+    "delegate_task",
+    "apply_subagent_patch",
+    "browser",
+    "view_image",
+}
 
 
 class WorkspacePolicy:

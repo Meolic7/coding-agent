@@ -78,6 +78,7 @@ class Application:
         purpose: Literal["agent", "grader"] = "agent",
         policy_revision: str = "m0-workspace-v1",
         parent: Run | None = None,
+        vision_profile_hash: str | None = None,
     ) -> Run:
         if parent:
             session = store.read_session(parent.session_id)
@@ -90,6 +91,7 @@ class Application:
             run_id=new_id("run"),
             session_id=session.session_id,
             parent_run_id=parent.run_id if parent else None,
+            vision_profile_hash=vision_profile_hash,
             inherit_session_history=parent is not None,
             task_text=task,
             execution_mode=execution_mode,

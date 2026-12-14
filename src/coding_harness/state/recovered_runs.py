@@ -66,6 +66,7 @@ def _parent_ledger(
     usages: list[Usage],
     run_id: str,
     profile: ModelBudgetProfile | None,
+    vision_profile_hash: str | None = None,
 ) -> tuple[list[ModelRequestRecord], list[Usage]]:
     """Validate helper receipts by turn id. Parallel siblings may settle in reverse order."""
     helpers = {r.model_turn_id: r for r in requests if r.helper_id is not None}
@@ -84,7 +85,11 @@ def _parent_ledger(
                 or record is None
                 or record.helper_id != event.payload.get("helper_id")
                 or record.run_id != run_id
-                or record.reservation.profile != profile
+                or (
+                    record.reservation.profile.identity_hash != vision_profile_hash
+                    if record.helper_id and record.helper_id.startswith("vision_")
+                    else record.reservation.profile != profile
+                )
             ):
                 raise RecoveredRunRejected("RECOVERY_MODEL_HISTORY_UNSETTLED")
             if event.kind == "investigation.model_started":
@@ -406,7 +411,7 @@ class RecoveredRuns:
             usages = self.store.usages(run_id)
             requests = self.store.model_requests(run_id)
             main_requests, main_usages = _parent_ledger(
-                events, requests, usages, run_id, self.model_profile
+                events, requests, usages, run_id, self.model_profile, run.vision_profile_hash
             )
             message_turns = {message.message_id: message.model_turn_id for message in assistants}
             settled_turns: list[str | None] = []

@@ -32,6 +32,7 @@ from coding_harness.runtime.text_search_worker import (
     text_search_command,
     uses_extended_text_search,
 )
+from coding_harness.runtime.visual_tools import MAX_REPLY, visual_command, visual_result
 from coding_harness.runtime.workspace_diff_worker import (
     diff_frame,
     diff_input_payload,
@@ -94,6 +95,8 @@ def _library_path(request: ExecutionRequest) -> bool:
 
 
 def _worker_command(request: ExecutionRequest, *, global_skills: bool = False) -> list[str]:
+    if request.action.tool_name in {"browser", "view_image"}:
+        return visual_command()
     if request.action.tool_name in {"repo_map", "diagnostics"}:
         return static_command()
     if request.action.tool_name == "workspace_diff":
@@ -478,6 +481,7 @@ class DockerRunner:
             )
         command = request.action.tool_name == "run_command"
         reading = request.action.tool_name == "read_file"
+        visual = request.action.tool_name in {"browser", "view_image"}
         diffing = request.action.tool_name == "workspace_diff"
         if diffing and (
             self.baseline_snapshot_dir is None
@@ -541,7 +545,13 @@ class DockerRunner:
         else:
             worker_input = request.model_dump_json().encode("utf-8")
         output_limit = (
-            6 * 1024 * 1024 if diffing else MAX_FILE_BYTES + 1024 if reading else 1024 * 1024
+            MAX_REPLY
+            if visual
+            else 6 * 1024 * 1024
+            if diffing
+            else MAX_FILE_BYTES + 1024
+            if reading
+            else 1024 * 1024
         )
         task = asyncio.create_task(
             self.client.call(
@@ -601,7 +611,7 @@ class DockerRunner:
         if self.task_mode and error is None and not cancelled:
             if state.get("Status") != "running":
                 raise ExecutionUncertain("Task container stopped during execution")
-            if command and not workspace_control and self.managed_processes:
+            if (command or visual) and not workspace_control and self.managed_processes:
                 audit = await self.client.call(
                     ["exec", "-i", identity.execution_id, *CLIENT_COMMAND],
                     input_bytes=b'{"action":{"tool_name":"audit"}}',
@@ -610,7 +620,7 @@ class DockerRunner:
                 )
                 if audit.returncode and not await self._stop(identity):
                     raise ExecutionUncertain("Unowned process cleanup was not confirmed")
-            if command and not workspace_control and not self.managed_processes:
+            if (command or visual) and not workspace_control and not self.managed_processes:
                 # Even if a command terminated its supervisor, no surviving process
                 # may write into the next turn. PID 1 is the trusted keeper.
                 probe = (
@@ -641,6 +651,19 @@ class DockerRunner:
             raise ExecutionUncertain("Docker attach and exited state did not agree")
         if cancelled:
             error = CancellationRequested().error
+        if visual:
+            if error is not None:
+                return ToolResult(
+                    tool_call_id=request.tool_call_id,
+                    status="cancelled" if cancelled else "failed",
+                    error=error,
+                )
+            return await asyncio.to_thread(
+                visual_result,
+                request,
+                output.stdout if not output.truncated and not code else b"",
+                self.artifacts,
+            )
         if reading and output.stdout.startswith(b"READ/1 "):
             try:
                 if output.truncated or code != 0:

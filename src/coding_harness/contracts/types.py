@@ -215,6 +215,9 @@ class Session(Contract):
 
 
 class Run(Contract):
+    vision_profile_hash: str | None = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$", exclude_if=lambda v: v is None
+    )
     parent_run_id: str | None = Field(default=None, pattern=r"^run_[0-9a-f]{32}$")
     inherit_session_history: bool = Field(default=False, exclude_if=lambda value: not value)
     run_id: str
@@ -439,13 +442,20 @@ class ToolDefinition(Contract):
     parameters: dict[str, JsonValue]
 
 
+class VisionImage(Contract):
+    mime: Literal["image/png", "image/jpeg"]
+    data: str = Field(min_length=1, max_length=4194304, repr=False, exclude=True)
+
+
 class ModelRequest(Contract):
+    images: list[VisionImage] = Field(default_factory=list, max_length=4, repr=False, exclude=True)
+    vision_input_estimate: int | None = Field(default=None, ge=1, exclude=True)
     output_limit: int | None = Field(default=None, ge=1, exclude_if=lambda x: x is None)
     run_id: str
     model_turn_id: str
     messages: list[Message]
     tools: list[ToolDefinition]
-    purpose: Literal["agent", "context_summary", "investigation", "delegation"] = "agent"
+    purpose: Literal["agent", "context_summary", "investigation", "delegation", "vision"] = "agent"
 
 
 class TextDelta(Contract):

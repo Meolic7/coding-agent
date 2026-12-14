@@ -779,8 +779,16 @@ class SQLiteStore:
                 )
             if reservation is not None:
                 profile = reservation.profile
-                if profile.identity_hash != run.model_config_hash:
+                vision = bool(helper_id and helper_id.startswith("vision_"))
+                expected = run.vision_profile_hash if vision else run.model_config_hash
+                if profile.identity_hash != expected:
                     raise ValueError("Model reservation configuration mismatch")
+                parent_profile = profile
+                if vision:
+                    main = next((r for r in records if r.helper_id is None), None)
+                    if main is None:
+                        raise ValueError("Visual review needs a parent turn")
+                    parent_profile = main.reservation.profile
                 if run.budget.max_total_tokens is None:
                     raise ValueError("Live model requires a token budget")
                 price = profile.price
@@ -804,12 +812,12 @@ class SQLiteStore:
                 self._check_model_budget(
                     run,
                     [*records, record],
-                    profile
+                    parent_profile
                     if helper_id is not None
                     or reserve_follow_up
                     and reservation.estimated_input is None
                     else None,
-                    follow_up_room=parent_follow_up_room(profile, records)
+                    follow_up_room=parent_follow_up_room(parent_profile, records)
                     if helper_id is not None
                     else None,
                 )
@@ -937,11 +945,9 @@ class SQLiteStore:
         *,
         follow_up_room: tuple[int, int] | None = None,
     ) -> None:
-        profiles = [r.reservation.profile for r in records]
         costs = [r.accounted_cost_usd for r in records]
         tokens = sum(r.accounted_tokens for r in records)
         if next_profile is not None:
-            profiles.append(next_profile)
             # Recovery has no built request yet. The actual reservation is checked at dispatch.
             inputs, outputs = follow_up_room or (
                 (1, 1)
@@ -950,7 +956,17 @@ class SQLiteStore:
             )
             tokens += inputs + outputs
             costs.append(maximum_cost(next_profile, inputs, outputs))
-        if any(profile.identity_hash != run.model_config_hash for profile in profiles):
+        if (
+            next_profile is not None and next_profile.identity_hash != run.model_config_hash
+        ) or any(
+            r.reservation.profile.identity_hash
+            != (
+                run.vision_profile_hash
+                if r.helper_id and r.helper_id.startswith("vision_")
+                else run.model_config_hash
+            )
+            for r in records
+        ):
             raise ValueError("Model ledger configuration mismatch")
         code = None
         if run.budget.max_total_tokens is not None and tokens > run.budget.max_total_tokens:

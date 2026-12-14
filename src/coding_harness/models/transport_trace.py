@@ -83,6 +83,9 @@ class RequestProgress:
         # Estimate bytes at the same four bytes/token ratio as the context planner.
         # Only bytes from decoded model output contribute; SSE framing and heartbeats do not.
         inputs = (self.input_bytes + 3) // 4 if self.possibly_sent else 0
+        # Encoded image bytes are transport overhead, not text tokens.
+        if self.possibly_sent and self.request.images and self.request.vision_input_estimate:
+            inputs = self.request.vision_input_estimate
         outputs = (self.output_bytes + 3) // 4
         total = (inputs if receipt.input_tokens is None else receipt.input_tokens) + (
             outputs if receipt.output_tokens is None else receipt.output_tokens

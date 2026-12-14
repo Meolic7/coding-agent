@@ -17,6 +17,59 @@ desktop = desktop_fixture
 pytestmark = pytest.mark.contract
 
 
+def test_visual_preferences_and_separate_credential_dispatch(
+    desktop: tuple[Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ui, app = desktop
+    monkeypatch.setenv("SystemRoot", app.project)
+    monkeypatch.setenv("HARNESS_VISION_API_KEY", "unrelated")
+    options = app.state()["harness"]
+    assert not options["browser"] and not options["view_image"] and options["vision_mode"] == "off"
+    base = "http://127.0.0.1:8081/v1"
+    saved = app.action("save_connection", dict(name="Images", base_url=base, api_key=""))
+    assert saved["ok"], saved
+    options.update(
+        browser=True, view_image=True, vision_mode="separate", vision_model="vision-test"
+    )
+    assert not app.action("settings", dict(app.settings, harness=options))["ok"]
+    options["vision_connection"] = saved["connection"]["id"]
+    assert app.action("settings", dict(app.settings, harness=options))["ok"]
+    launches = []
+
+    def capture(
+        shell: Path, request: dict[str, Any], env: dict[str, str], announce: Any
+    ) -> tuple[None, str]:
+        path = Path(request["desktop_config"])
+        assert "visual_connection" not in request and base not in path.read_text(encoding="utf-8")
+        assert "HARNESS_VISION_API_KEY" not in env
+        launches.append((load_config(path, path), env))
+        return None, "fixture completed"
+
+    monkeypatch.setattr(ui, "_launch_request", capture)
+    with closing(ui.DesktopController()) as reopened:
+        assert reopened.state()["harness"] == options
+        reopened.project = app.project
+        for mode in ["execute", "readonly", "off"]:
+            if mode == "readonly":
+                assert reopened.action(
+                    "settings", dict(reopened.settings, harness=dict(options, plan_mode="readonly"))
+                )["ok"]
+            if mode == "off":
+                assert reopened.action(
+                    "settings", dict(reopened.settings, harness=dict(options, vision_mode="off"))
+                )["ok"]
+            assert reopened.action("send", {"text": "check"})["ok"]
+            reopened._job.result(timeout=10)
+    (config, env), (readonly, safe), (local, local_env) = launches
+    assert config.visual and config.visual.reviewer and local.visual
+    assert config.visual.tools == ("browser", "view_image") and config.visual.review == "separate"
+    assert env["HARNESS_VISION_ID"] == "vision-test" and env["HARNESS_VISION_BASE_URL"] == base
+    assert config.visual.reviewer.api_key_env is None
+    assert readonly.visual is None and "HARNESS_VISION_ID" not in safe
+    assert local.visual.reviewer is None and "HARNESS_VISION_ID" not in local_env
+    assert os.environ["HARNESS_VISION_API_KEY"] == "unrelated"
+
+
 def test_panel_preferences_persist_independently_of_profiles_and_other_windows(desktop):
     ui, first = desktop
     before = first.state()

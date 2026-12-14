@@ -1,6 +1,7 @@
 """Chinese Windows workbench for model runs and their local execution history."""
 
 import asyncio
+import base64
 import ctypes
 import json
 import os
@@ -10,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import asdict, dataclass, replace
@@ -117,7 +118,19 @@ def launch_task(project, task, budget, announce, *, model_options=None):
     harness = DesktopHarness.model_validate(request.pop("harness", {}))
     env["HARNESS_DESKTOP_REQUEST_DEPENDENCY"] = "1" if harness.request_dependency else "0"
     model_id = connection.model_id if connection else request.get("model", MODELS["Flash"])
-    profile, endpoints = harness.prepare_launch(ROOT / "model.deepseek.toml", connection, model_id)
+    vision = request.pop("visual_connection", None)
+    profile, endpoints = harness.prepare_launch(
+        ROOT / "model.deepseek.toml", connection, model_id, vision
+    )
+    for key in ("HARNESS_VISION_API_KEY", "HARNESS_VISION_BASE_URL", "HARNESS_VISION_ID"):
+        env.pop(key, None)
+    if vision and profile.visual and profile.visual.reviewer:
+        env.update(
+            {
+                k.replace("HARNESS_MODEL_", "HARNESS_VISION_"): v
+                for k, v in vision.environment().items()
+            }
+        )
     env.update(endpoints)
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "model.json"
@@ -572,7 +585,9 @@ class DesktopController:
             temp.unlink(missing_ok=True)
 
     @staticmethod
-    def _connection_choices(profiles, connections):
+    def _connection_choices(
+        profiles: Mapping[str, CustomModel], connections: Sequence[SavedConnection]
+    ) -> dict[str, SavedConnection]:
         choices = {c.id: c for c in (p.connection() for p in profiles.values())}
         choices.update((c.id, c) for c in connections)
         return choices
@@ -690,6 +705,7 @@ class DesktopController:
                 ROOT / "model.deepseek.toml",
                 connection,
                 connection.model_id if connection else MODELS[selected],
+                harness.visual_model(self._connection_choices(profiles, connections)),
             )
             saved.update(
                 limits,
@@ -1113,6 +1129,7 @@ class DesktopController:
                 notice="\n".join(filter(None, [self.notice, preference_notice])),
                 ruleSuggestion=self.rule_suggestion,
                 progressHint=trace.progress_hint if trace else "",
+                visuals=trace.visuals if trace else [],
                 result=result,
                 acceptance=trace.acceptance.model_dump(mode="json")
                 if trace and trace.acceptance
@@ -1198,6 +1215,23 @@ class DesktopController:
                     if self.trace and self.trace.acceptance and not self._reader:
                         self._reader = self.rid, self._pool.submit(read_trace, STATE, self.rid, -1)
                     return dict(ok=True)
+                if name == "visual_frame":
+                    from coding_harness.runtime.visual_tools import read_image
+
+                    self._require_run(data)
+                    ref = data.get("ref")
+                    if (
+                        not self.rid
+                        or not self.trace
+                        or not isinstance(ref, str)
+                        or not any(f["ref"] == ref for f in self.trace.visuals)
+                    ):
+                        raise ValueError("当前任务没有这张图片。")
+                    mime, raw = read_image(STATE, self.rid, ref)
+                    return dict(
+                        ok=True,
+                        image=f"data:{mime};base64," + base64.b64encode(raw).decode("ascii"),
+                    )
                 if name == "detail":
                     self._require_run(data)
                     step = (
@@ -1480,7 +1514,7 @@ class DesktopController:
         self.revision += 1
         return dict(ok=True)
 
-    def _require_run(self, data):
+    def _require_run(self, data: Mapping[str, object]) -> None:
         if not self.rid or data.get("id") != self.rid:
             raise ValueError("当前查看的提交已改变。")
 
@@ -1568,6 +1602,10 @@ class DesktopController:
                 read_timeout_seconds=s["read_timeout_seconds"],
             )
             selected = self._selected_model()
+            if vision := self.harness.visual_model(
+                self._connection_choices(self.profiles, self.connections)
+            ):
+                options["visual_connection"] = vision
             if isinstance(selected, CustomModel):
                 options["connection"] = selected
             else:

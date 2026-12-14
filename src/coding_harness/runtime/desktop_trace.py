@@ -4,7 +4,7 @@ import hashlib
 import json
 from collections.abc import Iterable
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -144,6 +144,7 @@ class Trace:
     acceptance: Acceptance | None = None
     dependency_request: dict[str, JsonValue] | None = None
     tokens: TokenBreakdown | None = None
+    visuals: list[dict[str, JsonValue]] = field(default_factory=list)
 
     @property
     def budget(self) -> str:
@@ -414,6 +415,7 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
             )
         elif event.kind == "investigation.model_started":
             helper_turn = str(data["model_turn_id"])
+            visual_request = str(data["helper_id"]).startswith("vision_")
             receipt = records.get(helper_turn)
             usage = receipt.usage if receipt else None
             helper_usage = "实际用量尚未返回"
@@ -426,8 +428,8 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
             steps.append(
                 Step(
                     helper_turn,
-                    str(data["helper_id"]),
-                    "助手模型请求",
+                    "" if visual_request else str(data["helper_id"]),
+                    "视觉模型请求" if visual_request else "助手模型请求",
                     PHASE_LABELS.get(network_stages.get(helper_turn, ""), "请求中")
                     if receipt and receipt.status == "RESERVED"
                     else receipt.status
@@ -491,6 +493,27 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
             }
             kind = event.kind.removeprefix("environment.")
             steps.append(Step(event.event_id, "", titles.get(kind, kind), when, pretty(data)))
+        if event.kind == "vision.review":
+            review_state = str(data.get("status"))
+            label = {
+                "reviewed": "已分析",
+                "failed": "分析失败",
+                "empty": "无分析结果",
+                "limit": "已达次数上限",
+                "unpriced": "未配置价格",
+                "skipped": "已跳过",
+                "too_large": "超出输入限制",
+                "unavailable": "仅本机预览",
+            }.get(review_state, review_state)
+            steps.append(
+                Step(
+                    event.event_id,
+                    str(data["call"]),
+                    "视觉分析 · " + str(data.get("model")),
+                    label,
+                    pretty(data),
+                )
+            )
         if event.kind.startswith("dependency."):
             titles = {
                 "requested": "等待验证依赖审批",
@@ -747,6 +770,23 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                         + str(result.data.get("previous_observation", "")),
                     )
                 )
+    visuals: list[dict[str, JsonValue]] = []
+    for a in attempts.values():
+        if a.action.tool_name not in {"browser", "view_image"} or not a.result:
+            continue
+        frames = a.result.data.get("frames")
+        if isinstance(frames, list):
+            for frame in frames:
+                if isinstance(frame, dict) and frame.get("ref") in a.result.artifact_refs:
+                    visuals.append(
+                        {
+                            **frame,
+                            "call": a.tool_call_id,
+                            "path": a.action.arguments.get("url") or a.action.arguments.get("path"),
+                            "vision": a.result.data.get("vision"),
+                            "review": a.result.data.get("review"),
+                        }
+                    )
     notes = verification_notes(attempts.values())
     if acceptance and (delivery := acceptance.delivery_check):
         steps.append(
@@ -801,4 +841,5 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
         if latest and run.status == "RUNNING"
         else "",
         dependency_request=dict(pending.payload) if pending else None,
+        visuals=visuals,
     )

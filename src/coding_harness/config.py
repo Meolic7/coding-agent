@@ -157,7 +157,29 @@ class SubagentConfig(Contract):
     max_delegations: int = Field(default=4, ge=1, le=16)
 
 
+class VisualConfig(Contract):
+    browser: bool = False
+    view_image: bool = False
+    review: Literal["off", "main", "separate"] = "off"
+    max_reviews: int = Field(default=3, ge=1, le=20)
+    reviewer: OpenAIModelConfig | None = None
+    price: ModelPrice | None = None
+
+    @property
+    def tools(self) -> tuple[str, ...]:
+        return tuple(name for name in ("browser", "view_image") if getattr(self, name))
+
+    @model_validator(mode="after")
+    def valid_review(self) -> "VisualConfig":
+        if not self.tools:
+            raise ValueError("Enable at least one visual tool")
+        if (self.review == "separate") != (self.reviewer is not None):
+            raise ValueError("Choose exactly one visual model")
+        return self
+
+
 class Config(Contract):
+    visual: VisualConfig | None = Field(default=None, exclude_if=lambda v: v is None)
     subagents: SubagentConfig | None = Field(default=None, exclude_if=lambda value: value is None)
     mcp_servers: dict[ServerName, MCPServerConfig] = Field(
         default_factory=dict, max_length=16, exclude_if=lambda v: not v
@@ -186,6 +208,8 @@ class Config(Contract):
 
     @model_validator(mode="after")
     def bounded_memory(self) -> "Config":
+        if self.visual and (not self.model or self.policy.profile == "plan_only"):
+            raise ValueError("Visual tools require a writable live run")
         if self.memory is not None and self.context is None:
             raise ValueError("Project memory requires an explicit bounded context")
         return self

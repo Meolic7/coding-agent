@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     from coding_harness.core.investigations import Investigations
     from coding_harness.core.subagents import Subagents
     from coding_harness.runtime.dependency_approval import DependencyApproval
+    from coding_harness.runtime.vision import VisualReviewer
 
 
 def _diagnostic(result: ToolResult) -> str:
@@ -232,6 +233,8 @@ class Gateway:
         post_tool_hooks: Sequence[PostToolUseHook] = (),
         read_only_ptc: bool = False,
         request_dependency: bool = False,
+        visual_tools: tuple[str, ...] = (),
+        reviewer: "VisualReviewer | None" = None,
     ) -> None:
         if runner.workspace_guard_required and guard is None:
             raise ValueError("Docker execution requires a workspace guard")
@@ -256,6 +259,8 @@ class Gateway:
         self.result_capture = result_capture
         self.dependency_approval = dependency_approval
         self.request_dependency = request_dependency and dependency_approval is not None
+        self.visual_tools = visual_tools
+        self.reviewer = reviewer
         if dependency_approval is not None:
             dependency_approval.explicit_enabled = self.request_dependency
         self.investigations = investigations
@@ -286,6 +291,8 @@ class Gateway:
             read_only_ptc=self.read_only_ptc,
             subagents=self.subagents is not None,
             desktop_checks=self.dependency_approval is not None,
+            visual_tools=self.visual_tools,
+            vision=self.reviewer is not None,
             request_dependency=self.request_dependency,
             investigations=self.investigations is not None,
             planning=self.planning,
@@ -329,6 +336,7 @@ class Gateway:
         return normalize(
             call.tool_name,
             args,
+            visual_tools=self.visual_tools,
             request_dependency=self.request_dependency,
             background_processes=self.background_processes,
             code_intelligence=self.code_intelligence,
@@ -1155,7 +1163,7 @@ class Gateway:
         dependencies = self.dependency_approval
         if dependencies is not None:
             await dependencies.initialize()
-            if (
+            if action.tool_name == "browser" or (
                 action.tool_name == "background_process"
                 and action.arguments.get("action") == "start"
             ):
@@ -1212,7 +1220,7 @@ class Gateway:
             action=action,
         )
         try:
-            if action.tool_name == "run_command" and self.guard is not None:
+            if action.tool_name in {"run_command", "browser"} and self.guard is not None:
                 await self.guard.check(context.run_id, attempt_id, "before")
             identity = await self.runner.prepare_execution(request)
         except HarnessError as exc:
@@ -1303,6 +1311,16 @@ class Gateway:
                 }
             )
         result = await self._after_tool(attempt_id, action, result, context)
+        if (
+            action.tool_name in self.visual_tools
+            and self.reviewer
+            and result.status == "succeeded"
+            and result.artifact_refs
+            and not self.store.read_run(context.run_id).cancel_requested
+        ):
+            result = await self.reviewer.review(
+                context.run_id, str(action.arguments.get("question", "")), result
+            )
         result = self.progress.observe(context.run_id, call.model_turn_id, action, result)
         result = _budget_feedback(self.store, context.run_id, result)
         if dependencies is not None:
@@ -1329,7 +1347,7 @@ class Gateway:
             self.store.event(context.run_id, "cleanup.failed", {"attempt_id": attempt_id})
         if result.error is not None and result.error.layer == "budget":
             raise HarnessError(result.error)
-        if action.tool_name == "run_command" and self.guard is not None:
+        if action.tool_name in {"run_command", "browser"} and self.guard is not None:
             await self.guard.check(context.run_id, attempt_id, "after")
         if dependencies is not None:
             dependencies.finished(result)

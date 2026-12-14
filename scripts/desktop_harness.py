@@ -10,8 +10,9 @@ from urllib.parse import urlsplit
 from pydantic import Field, ValidationError
 
 from coding_harness.config import Config
+from coding_harness.contracts.errors import HarnessError
 from coding_harness.contracts.types import Contract, UsdAmount, content_hash
-from coding_harness.runtime.desktop_models import CustomModel
+from coding_harness.runtime.desktop_models import CustomModel, SavedConnection
 from coding_harness.runtime.run_setup import SetupRejected, load_setup
 from coding_harness.state.sqlite import SQLiteStore
 from coding_harness.tools.plan import latest_plan
@@ -95,6 +96,13 @@ class DesktopHarness(Contract):
     persistent_shell: bool = False
     background_processes: bool = False
     request_dependency: bool = True
+    browser: bool = False
+    view_image: bool = False
+    vision_mode: Literal["off", "main", "separate"] = "off"
+    vision_connection: str = Field(default="", max_length=64)
+    vision_model: str = Field(default="", max_length=256)
+    vision_protocol: Literal["openai_compatible", "anthropic"] = "openai_compatible"
+    max_reviews: int = Field(default=3, ge=1, le=20)
     observation_masking: bool = False
     ruff_diagnostics: bool = False
     unresolved_syntax_stop: bool = False
@@ -104,11 +112,39 @@ class DesktopHarness(Contract):
     max_cost_usd: UsdAmount | None = None
     extra_toml: str = Field(default="", max_length=32768)
 
-    def profile(self, base, connection, model_id):
-        config, _ = self.prepare_launch(base, connection, model_id)
+    def visual_model(self, choices: dict[str, SavedConnection]) -> DesktopModel | None:
+        if (
+            self.vision_mode != "separate"
+            or self.plan_mode == "readonly"
+            or not (self.browser or self.view_image)
+        ):
+            return None
+        source = choices.get(self.vision_connection)
+        if source is None or not self.vision_model.strip():
+            raise ValueError("请在视觉分析中选择已保存的连接，填写视觉模型 ID。")
+        selected = DesktopModel(
+            source.name,
+            source.base_url,
+            self.vision_model.strip(),
+            32768,
+            30720,
+            2048,
+            "max_tokens",
+            True,
+            source.encrypted_key,
+            self.vision_protocol,
+        )
+        try:
+            selected.resolve()
+        except HarnessError:
+            raise ValueError("视觉模型配置无效，请核对模型 ID 和所选连接。") from None
+        return selected
+
+    def profile(self, base, connection, model_id, vision=None):
+        config, _ = self.prepare_launch(base, connection, model_id, vision)
         return config
 
-    def prepare_launch(self, base, connection, model_id):
+    def prepare_launch(self, base, connection, model_id, vision=None):
         with base.open("rb") as stream:
             profile = tomllib.load(stream)
         if connection:
@@ -118,8 +154,36 @@ class DesktopHarness(Contract):
             }
             profile.pop("pricing", None)
         extras = tomllib.loads(self.extra_toml)
+        vision_price = extras.pop("vision_pricing", None)
+        if (self.browser or self.view_image) and self.plan_mode != "readonly":
+            visual: dict[str, object] = dict(
+                browser=self.browser,
+                view_image=self.view_image,
+                review=self.vision_mode,
+                max_reviews=self.max_reviews,
+            )
+            if self.vision_mode == "separate":
+                if not vision or vision.connection().id != self.vision_connection:
+                    raise ValueError("请重新选择视觉模型连接。")
+                visual["reviewer"] = vision.config().model_dump() | {
+                    "base_url_env": "HARNESS_VISION_BASE_URL",
+                    "model_env": "HARNESS_VISION_ID",
+                    "api_key_env": "HARNESS_VISION_API_KEY" if vision.encrypted_key else None,
+                }
+                if vision_price is not None:
+                    if (
+                        not isinstance(vision_price, dict)
+                        or vision_price.get("model") != vision.model_id
+                    ):
+                        raise ValueError("vision_pricing.model 须与视觉模型 ID 一致。")
+                    visual["price"] = vision_price
+                elif self.max_cost_usd:
+                    raise ValueError("设置金额上限后，请在高级配置中填写 [vision_pricing]。")
+            profile["visual"] = visual
         if extras.keys() - {"pricing", "mcp_servers", "mcp_eager_tool_limit"}:
-            raise ValueError("高级 TOML 仅支持 pricing、mcp_servers 和 mcp_eager_tool_limit。")
+            raise ValueError(
+                "高级 TOML 仅支持 pricing、vision_pricing、mcp_servers 和 mcp_eager_tool_limit。"
+            )
         endpoints = _inline_endpoints(extras)
         profile.update(extras)
         profile["model"].update(
@@ -162,7 +226,9 @@ class DesktopHarness(Contract):
             raise ValueError("金额上限须大于零，并在高级 TOML 中配置对应模型的 pricing。")
         for server in config.mcp_servers.values():
             refs = {*server.env_allowlist, server.bearer_token_env, server.url_env}
-            if {"DEEPSEEK_API_KEY", "HARNESS_MODEL_API_KEY"} & {ref.upper() for ref in refs if ref}:
+            if {"DEEPSEEK_API_KEY", "HARNESS_MODEL_API_KEY", "HARNESS_VISION_API_KEY"} & {
+                ref.upper() for ref in refs if ref
+            }:
                 raise ValueError("MCP 服务请使用独立的环境变量，不能复用模型的 API Key。")
         if config.pricing and config.pricing.model != model_id:
             raise ValueError("pricing.model 必须与所选模型 ID 一致。")

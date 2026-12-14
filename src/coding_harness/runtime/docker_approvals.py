@@ -30,6 +30,7 @@ class DockerApprovalBinder:
             normalized = normalize(
                 action.tool_name,
                 action.arguments,
+                visual_tools=("browser", "view_image"),
                 background_processes=action.tool_name == "background_process",
                 subagents=action.tool_name in {"delegate_task", "apply_subagent_patch"},
             )

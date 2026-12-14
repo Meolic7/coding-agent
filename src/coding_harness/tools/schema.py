@@ -63,6 +63,52 @@ FilePath = Annotated[str, AfterValidator(relative_path)]
 DirectoryPath = Annotated[str, AfterValidator(lambda value: relative_path(value, directory=True))]
 
 
+class ViewImage(Contract):
+    path: FilePath = Field(description="Project-relative PNG or JPEG file.")
+    question: str = Field(default="", max_length=500)
+
+
+class BrowserStep(Contract):
+    action: Literal["click", "fill", "press", "wait", "evaluate"]
+    selector: str = Field(default="", max_length=512)
+    value: str = Field(default="", max_length=4096, description="Text, key or JS expression.")
+    ms: int = Field(default=200, ge=0, le=2000)
+
+
+class Browser(Contract):
+    url: str = Field(max_length=1024, description="Relative HTML path or http://127.0.0.1:PORT/")
+    steps: list[BrowserStep] = Field(default_factory=list, max_length=10)
+    width: int = Field(default=1100, ge=240, le=1920)
+    height: int = Field(default=760, ge=200, le=1440)
+    timestamps_ms: list[Annotated[int, Field(ge=0, le=10000)]] = Field(
+        default_factory=list,
+        max_length=4,
+        description="Up to four increasing animation times in ms after the steps.",
+    )
+    question: str = Field(default="", max_length=500)
+
+    @field_validator("url")
+    @classmethod
+    def local(cls, value: str) -> str:
+        match = re.fullmatch(r"http://(?:localhost|127\.0\.0\.1):([0-9]{1,5})(?:/[^\s\\]*)?", value)
+        if match and 1 <= int(match[1]) <= 65535:
+            return value
+        path = relative_path(value)
+        if not path.lower().endswith((".html", ".htm", ".svg")):
+            raise ValueError("Choose project HTML/SVG or a sandbox loopback server")
+        return path
+
+    @field_validator("timestamps_ms")
+    @classmethod
+    def ordered(cls, value: list[int]) -> list[int]:
+        if sorted(set(value)) != value:
+            raise ValueError("Use distinct ascending timestamps")
+        return value
+
+
+VISUAL_TOOLS: dict[str, type[Contract]] = {"browser": Browser, "view_image": ViewImage}
+
+
 class ListFiles(Contract):
     path: DirectoryPath = "."
     glob: str = Field(
@@ -378,6 +424,7 @@ def normalize(
     arguments: dict[str, JsonValue],
     *,
     request_dependency: bool = False,
+    visual_tools: tuple[str, ...] = (),
     investigations: bool = False,
     planning: bool = False,
     background_processes: bool = False,
@@ -392,6 +439,8 @@ def normalize(
         schema = UpdatePlan
     if request_dependency and tool_name == "request_dependency":
         schema = RequestDependency
+    if tool_name in visual_tools:
+        schema = VISUAL_TOOLS[tool_name]
     if subagents and tool_name in ROLE_SCHEMAS:
         schema = ROLE_SCHEMAS[tool_name]
     if code_intelligence and tool_name in STATIC_TOOLS:
@@ -454,6 +503,8 @@ def validation_feedback(tool_name: str, exc: ValidationError) -> str:
         if tool_name == "update_plan"
         else RequestDependency
         if tool_name == "request_dependency"
+        else VISUAL_TOOLS[tool_name]
+        if tool_name in VISUAL_TOOLS
         else BackgroundProcess
         if tool_name == "background_process"
         else ROLE_SCHEMAS[tool_name]
@@ -497,6 +548,8 @@ def definitions(
     *,
     desktop_checks: bool = False,
     request_dependency: bool = False,
+    visual_tools: tuple[str, ...] = (),
+    vision: bool = False,
     investigations: bool = False,
     legacy_edit: bool = False,
     include_write_hash: bool = True,
@@ -569,6 +622,20 @@ def definitions(
         schemas["edit_file"] = RequestedEdit
     if desktop_checks:
         schemas["run_command"] = DesktopCheckCommand
+    for name in visual_tools:
+        schemas[name] = VISUAL_TOOLS[name]
+        descriptions[name] = (
+            "Open project HTML/SVG or a sandbox loopback server in fresh offline Chromium. "
+            "Run optional steps in order, capture screenshots, JS results and console errors. "
+            "For animation sample timestamps_ms across the motion. "
+            if name == "browser"
+            else "Inspect a PNG or JPEG from the project workspace. "
+        ) + (
+            "Images and question go to the configured visual reviewer. Ask about specific "
+            "requirements. Act on visible defects and recheck after edits."
+            if vision
+            else "Local preview only. Pixels are not sent to you. Never claim visual inspection."
+        )
     if request_dependency:
         schemas["request_dependency"] = RequestDependency
         descriptions["request_dependency"] = (

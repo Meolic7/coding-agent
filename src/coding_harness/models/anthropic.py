@@ -63,6 +63,15 @@ def messages_body(request: ModelRequest, settings: ResolvedModel) -> bytes:
                     ),
                 }
             )
+        elif request.images:
+            blocks.append({"type": "text", "text": original.content})
+            for image in request.images:
+                blocks.append(
+                    {
+                        "type": "image",
+                        "source": {"type": "base64", "media_type": image.mime, "data": image.data},
+                    }
+                )
         elif original.anthropic_blocks:
             blocks = [dict(b) for b in original.anthropic_blocks]
             uses = [b for b in blocks if b["type"] == "tool_use"]
@@ -110,7 +119,11 @@ def messages_body(request: ModelRequest, settings: ResolvedModel) -> bytes:
     if settings.config.temperature is not None:
         body["temperature"] = settings.config.temperature
     encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
-    if len(encoded) > max(1024 * 1024, 24 * (settings.config.max_input_tokens or 0)):
+    if len(encoded) > (
+        10 * 1024 * 1024
+        if request.images
+        else max(1024 * 1024, 24 * (settings.config.max_input_tokens or 0))
+    ):
         raise wire_error("PROVIDER_REQUEST_TOO_LARGE")
     return encoded
 

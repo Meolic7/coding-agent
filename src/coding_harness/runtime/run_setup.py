@@ -51,6 +51,8 @@ def setup_tools(
     symbol_search: bool = True,
 ) -> list[ToolDefinition]:
     return definitions(
+        visual_tools=config.visual.tools if config and config.visual else (),
+        vision=bool(config and config.visual and config.visual.review != "off"),
         desktop_checks=desktop_checks,
         request_dependency=request_dependency,
         investigations=investigations,
@@ -68,11 +70,11 @@ def setup_tools(
 
 def _prompt_hash(config: Config, request_dependency: bool) -> str:
     # Existing setups pinned the base prompt without optional tool notes.
-    if not request_dependency:
+    if not request_dependency and not config.visual:
         return content_hash(system_prompt(config.model))
     tools = setup_tools(
-        desktop_checks=True,
-        request_dependency=True,
+        desktop_checks=request_dependency,
+        request_dependency=request_dependency,
         investigations=config.parallel_investigation,
         planning=config.planning_enabled,
         config=config,
