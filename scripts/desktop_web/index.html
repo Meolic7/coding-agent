@@ -65,7 +65,10 @@
       <input type="search" id="search-input" placeholder="搜索标题或首条任务" aria-label="搜索标题或首条任务" autocomplete="off">
       <button id="search-close" title="关闭搜索" aria-label="关闭搜索" class="icon-button"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
-    <h2 class="section-label">会话记录 <span id="session-count"></span></h2>
+    <div class="history-heading">
+      <h2 class="section-label">会话记录 <span id="session-count"></span></h2>
+      <button class="side-action" id="trash-open" title="回收站" aria-label="回收站" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg><span>回收站</span></button>
+    </div>
     <template id="delete-icon"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></template>
     <div id="sessions"></div>
     <nav class="side-bottom" aria-label="工作区设置">
@@ -227,6 +230,17 @@
 <dialog id="approval" aria-labelledby="confirmation-title">
   <h2 id="confirmation-title"></h2><p id="confirmation-body"></p>
   <form method="dialog"><button autofocus value="cancel">取消</button><button id="confirm" class="send" value="confirm">确认</button></form>
+</dialog>
+<dialog id="trash" aria-labelledby="trash-title" aria-describedby="trash-note">
+  <header class="row">
+    <h2 id="trash-title" tabindex="-1" autofocus>回收站 <small id="trash-count"></small></h2>
+    <button id="trash-refresh"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button>
+    <button class="icon-button" id="trash-close" aria-label="关闭回收站" title="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+  </header>
+  <p id="trash-note" class="muted">会话保留 7 天，之后自动清理。恢复后可以继续对话和修改未应用的补丁。</p>
+  <p id="trash-status" role="status" hidden></p>
+  <p id="trash-error" role="alert" hidden></p>
+  <ul id="trash-items" aria-label="已移入回收站的会话"></ul>
 </dialog>
 <dialog id="sandbox" aria-labelledby="sandbox-title">
   <header class="row">

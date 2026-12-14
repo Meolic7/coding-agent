@@ -50,7 +50,7 @@ class Checkpoints:
         ):
             raise CheckpointRejected("CHECKPOINT_BASELINE_NOT_RECORDED")
         session = self.store.read_session(run.session_id)
-        if session.session_id != run.session_id:
+        if session.session_id != run.session_id or session.purge_started_at:
             raise CheckpointRejected("CHECKPOINT_SESSION_MISMATCH")
         attempts = self.store.attempts(run_id)
         if any(attempt.result is None and attempt.status != "UNKNOWN" for attempt in attempts):

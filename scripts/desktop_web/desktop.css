@@ -41,7 +41,11 @@ button:disabled { background:transparent }
 #new .icon { color:var(--ink) }
 .side-action kbd { margin-left:auto; font:12px/1.5 "Segoe UI",sans-serif; color:var(--muted) }
 .side-action:hover:enabled,.side-action[aria-expanded=true] { background:var(--wash) }
-.section-label { display:flex; align-items:center; gap:8px; margin:24px 0 6px; padding-inline:12px; font-weight:600; letter-spacing:.02em }
+.history-heading { display:flex; align-items:center; justify-content:space-between; margin:16px 0 2px }
+.history-heading .section-label { display:flex; align-items:center; gap:8px; margin:0; padding:0 0 0 12px; font-weight:600; letter-spacing:.02em }
+#trash-open { width:auto; gap:5px; padding:5px 9px; color:var(--muted); font-size:12px }
+#trash-open:hover:enabled { color:var(--ink) }
+#trash-open .icon { width:15px; height:15px }
 #session-count { font-weight:400; font-variant-numeric:tabular-nums }
 #sessions { min-height:80px; overflow:auto; flex:1; scrollbar-width:thin }
 #sessions p { margin:10px 12px; font-size:13px }
@@ -63,6 +67,9 @@ button:disabled { background:transparent }
   .compact-sidebar:not(.studying) .brand :is(.mark,span),.compact-sidebar .side-action :is(span,kbd),
   .compact-sidebar :is(.section-label,#sessions,#history-search) { display:none }
   .compact-sidebar .side-action { padding-inline:0; justify-content:center }
+  .compact-sidebar .history-heading { margin:2px 0 }
+  .compact-sidebar #trash-open { width:100%; padding:9px 0 }
+  .compact-sidebar #trash-open .icon { width:18px; height:18px }
   .compact-sidebar #sidebar-toggle { margin:0 }
   .compact-sidebar .side-bottom { margin-top:auto }
   .trace-hidden .app-frame { grid-template-columns:var(--side-width) minmax(0,1fr) }
@@ -230,6 +237,25 @@ button:disabled { background:transparent }
 select,input { color:var(--ink); background:var(--paper); border:1px solid var(--control); border-radius:3px; padding:4px 6px; font:inherit }
 dialog { border-radius:4px }
 dialog::backdrop { background:rgb(0 0 0 / .4) }
+#trash { width:min(640px,94vw); max-width:94vw; max-height:90dvh; padding:clamp(14px,4vw,24px); font-size:14px; overflow-wrap:anywhere }
+#trash-title { margin-right:auto }
+#trash-count { font-weight:400 }
+#trash-refresh { display:flex; align-items:center; gap:6px; font-size:13px }
+#trash p { margin:8px 0; font-size:13px; white-space:pre-line }
+#trash-items { list-style:none; margin:16px 0 0; padding:0; max-height:56dvh; overflow:auto; scrollbar-width:thin }
+#trash-items li { display:flex; align-items:center; gap:10px; padding:14px 4px; border-top:1px solid var(--line) }
+#trash-items .empty { justify-content:center; padding:36px 0 }
+#trash-items strong { display:block; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#trash-items small { display:block; margin-top:4px; font-variant-numeric:tabular-nums }
+.trash-info { flex:1; min-width:0 }
+.trash-actions { display:flex; flex:none; gap:4px }
+.trash-actions button { font-size:13px }
+.trash-restore { border-color:var(--line) }
+.trash-purge:enabled,#trash-error,#trash-items .trash-warning { color:var(--error) }
+@media (max-width:560px) {
+  #trash-items li { display:block }
+  .trash-actions { justify-content:flex-end; margin-top:8px }
+}
 #environment { width:min(560px,94vw); max-width:94vw; max-height:90dvh; padding:20px 24px; font-size:14px; overflow-wrap:anywhere; scrollbar-width:thin }
 #environment header { gap:12px }
 #environment p { margin:6px 0; white-space:pre-line }

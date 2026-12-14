@@ -62,6 +62,9 @@ class RollbackOperations:
             source, journal, control_hash = ApplyOperations(self.store).evidence(
                 plan.source.operation_id
             )
+            run = self.store.read_run(source.plan.source_run_id)
+            if self.store.read_session(run.session_id).purge_started_at:
+                raise RollbackRejected("ROLLBACK_SOURCE_BEING_DELETED")
             if source != plan.source or control_hash != plan.source_review.control_evidence_hash:
                 raise RollbackRejected("ROLLBACK_SOURCE_CHANGED_BEFORE_PREPARATION")
             for index, entry in enumerate(plan.source_review.entries):

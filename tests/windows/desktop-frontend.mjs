@@ -61,6 +61,8 @@ function installFixture() {
   };
   window.recordedActions = [];
   window.showSessions = sessions => { state.sessions = sessions; state.revision++; };
+  const trash = [];
+  window.expireTrash = () => { trash[0].expired = true; };
   const experience = {enabled:false,project_enabled:true,version:'v1',items:[
     {id:'case1',kind:'验证命令',status:'有效',created:'2026-01-02T08:12:00+08:00',score:89,uses:4,
       summary:'运行 python -m pytest -q tests/test_importer.py 通过。',source:'run_'+'b'.repeat(32)},
@@ -187,6 +189,29 @@ function installFixture() {
         const session = state.sessions.find(row => row.id === payload.id);
         state.sessionId = session.id;
         state.title = session.title;
+      }
+      if (name === 'delete') {
+        const [session] = state.sessions.splice(state.sessions.findIndex(row => row.id === payload.id),1);
+        trash.unshift({...session,deletedAt:new Date().toISOString(),runs:2,purging:false,expired:false,
+          expiresAt:new Date(Date.now()+7*86400000).toISOString()});
+        state.sessionId = state.sessions[0]?.id || null;
+      }
+      if (name.startsWith('trash_')) {
+        if (name !== 'trash_list') {
+          const index = trash.findIndex(item => item.id === payload.id && item.deletedAt === payload.deletedAt);
+          if (index === -1) return {ok:false,error:'会话已更改'};
+          if (name === 'trash_purge' && !trash[index].purging) {
+            trash[index].purging = true;
+            return {ok:false,error:'Docker 暂不可用'};
+          }
+          const [session] = trash.splice(index,1);
+          if (name === 'trash_restore') {
+            state.sessions.unshift(session);
+            state.sessionId = session.id;
+            state.revision++;
+          }
+        }
+        return {ok:true,trash:{items:structuredClone(trash),notice:''}};
       }
       if (name === 'list_rules') return {ok:true,rules:structuredClone(rules),canProject:true,maxChars:2048};
       if (name === 'save_rule') {
@@ -704,8 +729,17 @@ try {
   assert.ok(!await visible('#search-input') && await visible('#sessions .session'));
   await click('#delete');
   assert.ok(await visible('#approval[open]'));
+  assert.match(await evaluate("document.querySelector('#confirmation-body').textContent"),/7 天/);
   await click('#approval button[value="cancel"]');
   assert.ok(!await evaluate("recordedActions.some(a => a.name==='delete')"));
+  await click('#delete');
+  await click('#confirm');
+  await eventually(()=>evaluate("document.querySelectorAll('.session').length===1 && !document.querySelector('#trash-open').disabled"),'move to trash');
+  await click('#trash-open');
+  await eventually(()=>visible('.trash-restore'),'restorable conversation');
+  assert.match(await evaluate("document.querySelector('#trash-items').textContent"),/2 次提交 · 剩余 7 天/);
+  await click('.trash-restore');
+  await eventually(()=>evaluate("!document.querySelector('#trash').open && document.querySelector('.session[aria-current=true]')?.dataset.sessionId==='session-1' && document.activeElement.id==='message'"),'restore opens chat');
   for (const [width,height,scale] of [[1440,900,1],[1280,720,1.5],[1024,768,1.25],[901,650,1],[768,600,1],[375,812,1.5]]) {
     await resize(width,height,scale);
     if (width < 900) await click('button[data-pane="center"]');
@@ -734,6 +768,33 @@ try {
   await send('Input.dispatchKeyEvent',{...enter,type:'keyDown',text:'\r'});
   await send('Input.dispatchKeyEvent',{...enter,type:'keyUp'});
   await eventually(() => evaluate("document.querySelector('#sessions .session[aria-current=true]').dataset.sessionId === 'session-2'"), 'open a summarized session with Enter');
+  await click('#delete');
+  await click('#confirm');
+  await eventually(()=>evaluate("document.querySelectorAll('.session').length===1 && !document.querySelector('#trash-open').disabled"),'second move to trash');
+  await click('#trash-open');
+  await eventually(()=>visible('.trash-purge'),'offer permanent removal');
+  await resize(375,650,1.25);
+  assert.ok(await evaluate("['trash','trash-items'].every(id=>{const e=document.getElementById(id);return e.scrollWidth<=e.clientWidth})"));
+  await click('.trash-purge');
+  assert.equal(await evaluate("document.activeElement.value"),'cancel');
+  assert.match(await evaluate("document.querySelector('#confirmation-body').textContent"),/不.*原项目/);
+  await click('#approval button[value=cancel]');
+  assert.ok(!await evaluate("recordedActions.some(a=>a.name==='trash_purge')"));
+  await evaluate('expireTrash()');
+  await click('#trash-refresh');
+  await eventually(()=>evaluate("document.querySelector('#trash-items').textContent.includes('已到期')"),'expired conversation');
+  assert.ok(!await visible('.trash-restore'),'expired sessions are no longer restorable');
+  await click('.trash-purge');
+  await click('#confirm');
+  await eventually(()=>visible('#trash-error'),'purge interruption');
+  assert.ok(!await visible('.trash-restore'),'interrupted purge can only retry');
+  assert.equal(await evaluate("document.querySelector('.trash-purge').textContent"),'重试清理');
+  await click('.trash-purge');
+  await click('#confirm');
+  await eventually(()=>visible('#trash-items .empty'),'purge retry completed');
+  console.log('Session trash, restore, expiry, confirmation and interrupted cleanup retry passed.');
+  await click('#trash-close');
+  await resize(1440,900);
   await evaluate("showSessions([{id:'session-1',title:'修复 CSV 空行导入'}])");
   await eventually(() => evaluate("document.querySelector('#sessions .session').title === '修复 CSV 空行导入'"), 'legacy session without preview');
   await click('#sessions .session');

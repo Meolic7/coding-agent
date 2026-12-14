@@ -228,6 +228,9 @@ class VersionCleanupOperations:
         plan = VersionCleanupPlan.model_validate_json(encoded)
         with self.store.transaction():
             source = self._verify_eligible(plan).source
+            run = self.store.read_run(source.plan.source_run_id)
+            if self.store.read_session(run.session_id).purge_started_at:
+                raise VersionCleanupRejected("VERSION_CLEANUP_SOURCE_BEING_DELETED")
             cleanup = VersionCleanupOperation(
                 cleanup_id=new_id("version_cleanup"),
                 plan=plan,

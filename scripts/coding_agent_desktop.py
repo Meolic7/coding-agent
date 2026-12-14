@@ -414,8 +414,11 @@ class DesktopController:
 
     def __init__(self, *, title_generator=None):
         from desktop_sandbox import SandboxManager
+        from desktop_trash import DesktopTrash
 
         self.sandboxes = SandboxManager(STATE)
+        self.trash = DesktopTrash(STATE)
+        self._purging = False
         self._lock = RLock()
         self._pool = ThreadPoolExecutor(max_workers=2)
         self._preference_pool = ThreadPoolExecutor(max_workers=1)
@@ -513,7 +516,11 @@ class DesktopController:
     @property
     def busy(self):
         with self._lock:
-            return self._environment_busy or (self._job is not None and not self._job.done())
+            return (
+                self._purging
+                or self._environment_busy
+                or (self._job is not None and not self._job.done())
+            )
 
     def _limits(self, data, window=None):
         inputs, outputs, total = validate_limits(
@@ -702,8 +709,8 @@ class DesktopController:
         label = self.settings["model"]
         return self.profiles[label] if label in self.profiles else MODELS[label]
 
-    def _chat_messages(self, store, head):
-        messages = []
+    def _chat_messages(self, store: SQLiteStore, head: str) -> list[dict[str, object]]:
+        messages: list[dict[str, object]] = []
         for turn in conversation_turns(store, store.read_run(head)):
             status = LABELS.get(turn.status, turn.status)
             messages.append(
@@ -739,12 +746,14 @@ class DesktopController:
             )
         return messages
 
-    def _open(self, sid, rid=None):
+    def _open(self, sid: str, rid: str | None = None) -> None:
         turns = self.sessions[sid]
         rid = rid or turns[0][0]
         if rid not in {item[0] for item in turns}:
             raise ValueError("此提交不属于当前会话。")
         with closing(SQLiteStore.read_only(STATE / "state.sqlite3")) as store:
+            if store.read_session(sid).deleted_at:
+                raise ValueError("此会话已移入回收站。")
             messages = self._chat_messages(store, turns[0][0])
             row = store.db.execute(
                 "SELECT json_extract(data,'$.payload.source_root_ref') FROM events "
@@ -760,7 +769,7 @@ class DesktopController:
         self._load_suggestion()
         self.revision += 1
 
-    def _new(self):
+    def _new(self) -> None:
         self.sid = self.rid = self.trace = self.patch = None
         self.messages = []
         self.notice = ""
@@ -785,7 +794,13 @@ class DesktopController:
         title = None
         try:
             with closing(SQLiteStore.read_only(STATE / "state.sqlite3")) as store:
-                if store.read_session(sid).deleted_at:
+                try:
+                    session = store.read_session(sid)
+                except KeyError:
+                    # Another window may have purged the session before this job started.
+                    self._title_cache.discard(sid)
+                    return None
+                if session.deleted_at:
                     self._title_cache.discard(sid)
                     return None
                 endpoint = (
@@ -812,7 +827,7 @@ class DesktopController:
             saved = self._title_cache.finish(sid, token, title)
         return title if saved else self._title_cache.get(sid)
 
-    def _load_suggestion(self):
+    def _load_suggestion(self) -> None:
         self.rule_suggestion = None
         try:
             if self.sid:
@@ -844,7 +859,11 @@ class DesktopController:
             candidate = extract_preference(model, recent, text, existing)
             if candidate:
                 matches = [r for r in existing if r.id in candidate.conflict_ids]
-                rules.propose(sid, origin, candidate.text, matches)
+                # The model request may have outlived the conversation.
+                with closing(SQLiteStore(STATE / "state.sqlite3")) as store, store.transaction():
+                    if store.read_session(sid).deleted_at:
+                        return False
+                    rules.propose(sid, origin, candidate.text, matches)
             return bool(candidate)
 
         self._preference_jobs[self._preference_pool.submit(extract)] = sid
@@ -1071,7 +1090,7 @@ class DesktopController:
                     status=patch.status,
                     warning=patch.warning(),
                 ),
-                busy=self._job is not None or self._environment_busy,
+                busy=self._job is not None or self._environment_busy or self._purging,
                 environmentNotice="依赖文件已写回，检查项目环境"
                 if "依赖文件已写回" in self.notice
                 else "",
@@ -1122,6 +1141,8 @@ class DesktopController:
                 return self._environment(data)
             if name in {"sandbox_scan", "sandbox_clean", "sandbox_auto"}:
                 return self._sandbox(name, data)
+            if name in {"trash_list", "trash_restore", "trash_purge"}:
+                return self._trash(name, data)
             if name in {"run_report", "run_trace_json"}:
                 with self._lock:
                     self._require_run(data)
@@ -1218,7 +1239,7 @@ class DesktopController:
                             )
                     self.revision += 1
                     return dict(ok=True)
-                if self._job or self._environment_busy:
+                if self._job or self._environment_busy or self._purging:
                     raise ValueError("请等待当前操作完成。")
                 if name == "save_connection":
                     return self._save_connection(data)
@@ -1227,6 +1248,36 @@ class DesktopController:
                 return dict(ok=True)
         except Exception as exc:
             return dict(ok=False, error=str(exc))
+
+    def _trash(self, name: str, data: dict[str, object]) -> dict[str, object]:
+        if name == "trash_list":
+            return dict(ok=True, trash=self.trash.view())
+        sid, stamp = data.get("id"), data.get("deletedAt")
+        if not isinstance(sid, str) or not isinstance(stamp, str):
+            raise ValueError("请刷新回收站后重试。")
+        with self._lock:
+            if self._job or self._environment_busy or self._purging:
+                raise ValueError("请等待当前操作完成。")
+            if name == "trash_restore":
+                self.trash.restore(sid, stamp)
+                self.sessions = session_history(STATE)
+                self._open(sid)
+                self.notice = "已恢复会话。"
+                return dict(ok=True, trash=self.trash.view())
+            self._purging = True
+            self.revision += 1
+        try:
+            self.trash.purge(sid, stamp)
+            with self._lock:
+                self._titles.pop(sid, None)
+                self.sessions = session_history(STATE)
+                if self.sid == sid:
+                    self._new()
+            return dict(ok=True, trash=self.trash.view("已彻底删除会话及其专属资源。"))
+        finally:
+            with self._lock:
+                self._purging = False
+                self.revision += 1
 
     def _skill_scope(self, data):
         self._poll()
@@ -1332,7 +1383,7 @@ class DesktopController:
             return self.sandboxes.request(name, data)
         with self._lock:
             self._poll()
-            if self._job or self._environment_busy:
+            if self._job or self._environment_busy or self._purging:
                 raise ValueError("请等待当前任务或环境操作完成后再清理。")
             self._environment_busy = True
             self.revision += 1
@@ -1348,7 +1399,7 @@ class DesktopController:
 
         with self._lock:
             self._poll()
-            if self._job or self._environment_busy:
+            if self._job or self._environment_busy or self._purging:
                 raise ValueError("请等待当前操作完成。")
             if (
                 not self.project
@@ -1474,6 +1525,8 @@ class DesktopController:
             self._open(data["id"])
             self._schedule_title(self.sid)
         elif name == "turn":
+            if not self.sid:
+                raise ValueError("请先打开会话。")
             self._open(self.sid, data["id"])
         elif name == "delete":
             if not self.sid or data.get("id") != self.sid:
@@ -1482,11 +1535,7 @@ class DesktopController:
                 store.delete_session(self.sid)
             if job := self._title_jobs.pop(self.sid, None):
                 job.cancel()
-            self._titles.pop(self.sid, None)
-            try:
-                self._title_cache.discard(self.sid)
-            except (OSError, sqlite3.Error):
-                pass  # A stale cache row cannot restore a deleted session in the history.
+            # Keep titles and pending patches available until the end of the grace period.
             self._new()
             self.sessions = session_history(STATE)
             if self.sessions:
@@ -1555,6 +1604,7 @@ class DesktopController:
 
     def close(self):
         self.sandboxes.closing.set()
+        self.trash.close()
         self._pool.shutdown(wait=True, cancel_futures=True)
         self._preference_pool.shutdown(wait=True)
         self._title_pool.shutdown(wait=True, cancel_futures=True)
@@ -1580,6 +1630,7 @@ def main():
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CodingAgent.Desktop")
     try:
         controller = DesktopController(title_generator=generate_session_title)
+        controller.trash.worker.start()
         if controller.sandboxes.auto:
             controller._pool.submit(controller.sandboxes.startup)
         run_webview(controller, ROOT / "scripts" / "desktop_web")

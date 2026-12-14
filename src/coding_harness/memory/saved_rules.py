@@ -117,6 +117,12 @@ class SavedRules:
                 ]
         return dict(id=row[0], origin=row[1], text=row[2], conflicts=conflicts)
 
+    def discard_suggestions(self, session: str) -> None:
+        """Discard drafts and their conflict snapshots. Saved rules are independent."""
+        if self.path.is_file():
+            with self._write() as db:
+                db.execute("DELETE FROM suggestions WHERE session=?", (session,))
+
     def dismiss(self, session: str, suggestion_id: str) -> None:
         with self._write() as db:
             if not db.execute(

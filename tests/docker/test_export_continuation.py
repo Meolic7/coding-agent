@@ -1,6 +1,7 @@
 """Run two real Docker turns, with a deterministic model and no external API."""
 
 import asyncio
+import importlib
 import json
 import os
 from collections.abc import AsyncIterator
@@ -30,8 +31,9 @@ from coding_harness.state.sqlite import SQLiteStore
 pytestmark = pytest.mark.docker
 
 
+@pytest.mark.parametrize("recycle", [False, True], ids=["auto", "trash"])
 def test_unapplied_export_survives_automatic_cleanup_and_continues(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recycle: bool
 ) -> None:
     image = os.environ.get("HARNESS_TEST_IMAGE")
     if not image:
@@ -86,9 +88,13 @@ def test_unapplied_export_survives_automatic_cleanup_and_continues(
     def turn(task: str, *args: str) -> dict[str, Any]:
         result = invoke("run", "--project", str(project), "--image", image, "--task", task, *args)
         run = result["run"]
-        assert run["status"] == "COMPLETED" and run["cleanup_status"] == "CLEANED"
+        assert run["status"] == "COMPLETED"
         assert all(item["status"] == "SUCCEEDED" for item in result["attempts"])
-        assert asyncio.run(observer.workspace_presence(run["run_id"])) == "MISSING"
+        present = asyncio.run(observer.workspace_presence(run["run_id"]))
+        if recycle and args:
+            assert run["cleanup_status"] != "CLEANED" and present == "AVAILABLE"
+        else:
+            assert run["cleanup_status"] == "CLEANED" and present == "MISSING"
         assert not draft.exists()
         return dict(run)
 
@@ -96,6 +102,25 @@ def test_unapplied_export_survives_automatic_cleanup_and_continues(
         first = turn("Create the draft.")
         before = invoke("diff", first["run_id"])
         assert before["status"] == "FROZEN_DIFF" and "+pending" in before["patch"]
+        if recycle:
+            monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+            ui = importlib.import_module("coding_agent_desktop")
+            monkeypatch.setattr(ui, "STATE", state)
+            session = {"id": first["session_id"]}
+            with closing(ui.DesktopController()) as desktop:
+                assert desktop.action("delete", session)["ok"]
+            with closing(ui.DesktopController()) as desktop:
+                (row,) = desktop.action("trash_list")["trash"]["items"]
+                assert desktop.action("trash_restore", row)["ok"]
+                assert desktop.sid == first["session_id"] and desktop.rid == first["run_id"]
+
+            # Simulate a previous version that left a detached volume after export.
+            async def retain(*args: object) -> bool:
+                return False
+
+            monkeypatch.setattr(
+                "coding_harness.runtime.docker_workspace.retire_exported_volume", retain
+            )
         unrelated.write_bytes(b"host edit\n")
         second = turn("Finish the previous draft.", "--continue-from", first["run_id"])
         assert first["session_id"] == second["session_id"]
@@ -114,6 +139,18 @@ def test_unapplied_export_survives_automatic_cleanup_and_continues(
         assert invoke("apply", operation["operation_id"])["status"] == "APPLIED"
         assert draft.read_bytes() == b"alpha\ndone\n"
         assert unrelated.read_bytes() == b"host edit\n"
+        if recycle:
+            with closing(ui.DesktopController()) as desktop:
+                assert desktop.action("delete", session)["ok"]
+                (row,) = desktop.action("trash_list")["trash"]["items"]
+                assert row["runs"] == 2
+                result = desktop.action("trash_purge", row)
+                assert result["ok"] and not result["trash"]["items"], result
+            assert asyncio.run(observer.workspace_presence(second["run_id"])) == "MISSING"
+            for rid in (first["run_id"], second["run_id"]):
+                assert not (state / rid).exists() and not (state / "runs" / rid).exists()
+            assert draft.read_bytes() == b"alpha\ndone\n"
+            assert unrelated.read_bytes() == b"host edit\n"
     finally:
         # Only this temporary state's runs are eligible for a fallback cleanup on failure.
         db = state / "state.sqlite3"

@@ -57,11 +57,13 @@ class ApplyOperations:
         plan = type(plan).model_validate_json(encoded)
         with self.store.transaction():
             run = self.store.read_run(plan.source_run_id)
+            session = self.store.read_session(run.session_id)
             if (
                 run.status not in {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.BUDGET_EXCEEDED}
                 or run.cancel_requested
                 or run.cleanup_status == "INCOMPLETE"
-                or self.store.read_session(run.session_id).project_id != plan.project_id
+                or session.project_id != plan.project_id
+                or session.purge_started_at is not None
                 or any(
                     a.result is None or a.status == "UNKNOWN"
                     for a in self.store.attempts(run.run_id)

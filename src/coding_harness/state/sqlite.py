@@ -5,7 +5,7 @@ import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, localcontext
 from pathlib import Path
 
@@ -63,6 +63,8 @@ from coding_harness.contracts.types import (
 )
 from coding_harness.state.accounting import maximum_cost, parent_follow_up_room, settle
 from coding_harness.tools.result_text import compact_tool_text
+
+TRASH_RETENTION = timedelta(days=7)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
@@ -301,6 +303,10 @@ class SQLiteStore:
     def delete_session(self, session_id: str) -> None:
         with self.transaction():
             session = self.read_session(session_id)
+            if session.session_id != session_id:
+                raise ValueError("会话标识不一致，请刷新后重试。")
+            if session.deleted_at or session.purge_started_at:
+                raise ValueError("会话已经移入回收站。")
             active = self.db.execute(
                 "SELECT 1 FROM runs WHERE session_id=? AND json_extract(data,'$.status') "
                 "IN ('CREATED','RUNNING','WAITING_APPROVAL') LIMIT 1",
@@ -308,11 +314,18 @@ class SQLiteStore:
             ).fetchone()
             if active:
                 raise ValueError("会话还有进行中或等待审批的任务，请结束后再删除。")
-            session = session.model_copy(update={"deleted_at": utc_now()})
-            self.db.execute(
-                "UPDATE sessions SET data=? WHERE session_id=?",
-                (session.model_dump_json(), session_id),
+            now = utc_now()
+            self.save_session(
+                session.model_copy(update={"deleted_at": now, "purge_after": now + TRASH_RETENTION})
             )
+
+    def save_session(self, session: Session) -> None:
+        if not self.db.in_transaction:
+            raise RuntimeError("Session update requires a transaction")
+        self.db.execute(
+            "UPDATE sessions SET data=? WHERE session_id=?",
+            (session.model_dump_json(), session.session_id),
+        )
 
     def read_run(self, run_id: str) -> Run:
         row = self.db.execute("SELECT data FROM runs WHERE run_id=?", (run_id,)).fetchone()
@@ -359,6 +372,7 @@ class SQLiteStore:
                 or run.execution_mode != "docker"
                 or run.purpose != "agent"
                 or session.project_id != memory.project_id
+                or session.purge_started_at is not None
                 or self._attempt(memory.source_attempt_id).run_id != run.run_id
             ):
                 raise ValueError("Memory source binding mismatch")

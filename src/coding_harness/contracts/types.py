@@ -207,6 +207,8 @@ class ModelRequestRecord(Contract):
 class Session(Contract):
     session_id: str
     deleted_at: datetime | None = Field(default=None, exclude_if=lambda value: value is None)
+    purge_after: datetime | None = Field(default=None, exclude_if=lambda value: value is None)
+    purge_started_at: datetime | None = Field(default=None, exclude_if=lambda value: value is None)
     project_id: str
     created_at: datetime = Field(default_factory=utc_now)
     schema_version: int = 1

@@ -205,6 +205,7 @@ function controls() {
   $('#project').disabled = busy || !!state?.sessionId;
   $('#project').title = state?.sessionId ? '新建对话后可选择其他项目' : '选择本地项目目录';
   $('#new').disabled = busy;
+  $('#trash-open').disabled = busy;
   $('#turn').disabled = busy;
   $('#environment-open').disabled = $('#environment-notice').disabled = busy || !state?.project;
   $('#environment-open').title = state?.project ? '项目环境' : '请先选择项目目录';
@@ -603,10 +604,10 @@ function renderHistory() {
     row.append(choose);
     if (selected) {
       const remove = button('','icon-button',() => {
-        confirmAction('删除这个会话？','将从会话记录中移除「'+session.title+'」及其全部提交。','删除会话',
+        confirmAction('移入回收站？','「'+session.title+'」及其全部提交将在回收站保留 7 天。到期前可恢复，之后自动清理。','移入回收站',
           () => mutate('delete',{id:session.id}));
       });
-      remove.id = 'delete'; remove.title = '删除会话'; remove.setAttribute('aria-label',remove.title);
+      remove.id = 'delete'; remove.title = '移入回收站'; remove.setAttribute('aria-label',remove.title);
       remove.append($('#delete-icon').content.cloneNode(true));
       row.append(remove);
     }
@@ -745,6 +746,101 @@ function confirmAction(title,body,confirm,callback) {
   $('#confirmation-title').textContent = title; $('#confirmation-body').textContent = body; $('#confirm').textContent = confirm;
   $('#approval').returnValue = 'cancel'; $('#approval').showModal();
 }
+
+(() => {
+  const dialog = $('#trash'), list = $('#trash-items'), reload = $('#trash-refresh');
+  const status = $('#trash-status'), error = $('#trash-error');
+  const date = new Intl.DateTimeFormat('zh-CN',{dateStyle:'medium',timeStyle:'short'});
+  let pending = false, timer;
+
+  function remaining(ms) {
+    if (ms >= 86400000) return '剩余 ' + Math.ceil(ms / 86400000) + ' 天';
+    if (ms >= 3600000) return '剩余 ' + Math.ceil(ms / 3600000) + ' 小时';
+    return '剩余 ' + Math.ceil(ms / 60000) + ' 分钟';
+  }
+
+  function render(trash) {
+    const nodes = document.createDocumentFragment();
+    const ticks = [];
+    for (const item of trash.items) {
+      const row = el('li'), info = el('div','trash-info'), actions = el('div','trash-actions');
+      const title = el('strong','',item.title), meta = el('small');
+      title.title = item.title;
+      const deadline = Date.parse(item.expiresAt);
+      const detail = date.format(Date.parse(item.deletedAt)) + ' 移入 · ' + item.runs + ' 次提交';
+      meta.title = '到期时间 ' + date.format(deadline);
+      info.append(title,meta);
+      const restore = button('恢复','trash-restore',() => update('trash_restore',item));
+      const purge = button(item.purging ? '重试清理' : '彻底删除','trash-purge',() => {
+        confirmAction('彻底删除这个会话？','「'+item.title+'」\n'+detail+
+          '\n\n将清理该会话的全部对话、轨迹、补丁、快照和专属沙箱资源。未应用的改动将丢失。\n\n此操作无法撤销，不会修改原项目或其他会话。','彻底删除',
+          () => update('trash_purge',item));
+      });
+      ticks.push(() => {
+        const ms = deadline - Date.now();
+        const expired = item.expired || ms <= 0;
+        restore.hidden = item.purging || expired;
+        meta.classList.toggle('trash-warning',restore.hidden || ms < 86400000);
+        meta.textContent = detail + ' · ' + (item.purging ? '清理未完成' : expired ? '已到期' : remaining(ms));
+      });
+      actions.append(restore,purge);
+      row.append(info,actions);
+      nodes.append(row);
+    }
+    if (!trash.items.length) nodes.append(el('li','empty','回收站为空'));
+    $('#trash-count').textContent = trash.items.length || '';
+    const tick = () => ticks.forEach(fn => fn());
+    tick();
+    if (dialog.open && ticks.length) timer = setInterval(tick,30000);
+    list.replaceChildren(nodes);
+    message(status,trash.notice);
+  }
+
+  async function update(name = 'trash_list', item) {
+    if (pending) return;
+    pending = reload.disabled = true;
+    clearInterval(timer);
+    list.setAttribute('aria-busy','true');
+    list.querySelectorAll('button').forEach(b => { b.disabled = true; });
+    message(error,'');
+    message(status,name === 'trash_purge' ? '正在核对并清理会话资源…' :
+      item ? '正在恢复会话…' : '正在读取回收站…');
+    try {
+      const {trash} = await request(name,item ? {id:item.id,deletedAt:item.deletedAt} : {});
+      if (name === 'trash_purge') drafts.delete(item.id);
+      if (name === 'trash_restore') {
+        await refresh();
+        if (dialog.open) {
+          dialog.close();
+          searchHistory(false);
+          selectTab('chat');
+          $('#message').focus();
+        }
+      } else render(trash);
+    } catch (e) {
+      // A purge can have started before Docker became unavailable. Never offer a stale restore.
+      list.replaceChildren();
+      $('#trash-count').textContent = '';
+      message(status,'');
+      if (item) {
+        try { render((await request('trash_list')).trash); }
+        catch { message(status,'请刷新回收站以核对最新状态。'); }
+      }
+      message(error,e.message || '操作未完成，请刷新重试。');
+    } finally {
+      list.setAttribute('aria-busy','false');
+      pending = reload.disabled = false;
+    }
+  }
+
+  $('#trash-open').addEventListener('click',() => {
+    dialog.showModal();
+    update();
+  });
+  $('#trash-close').addEventListener('click',() => dialog.close());
+  dialog.addEventListener('close',() => clearInterval(timer));
+  reload.addEventListener('click',() => update());
+})();
 
 // The manager and composer share the effective catalog. Only imports choose a destination.
 const projectSkills = (() => {

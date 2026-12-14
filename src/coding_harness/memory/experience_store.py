@@ -174,6 +174,19 @@ class ExperienceStore:
                 raise ValueError(_STALE)
             self._bump(db, self.project, settings.project_enabled)
 
+    def discard_sources(self, run_ids: Sequence[str]) -> None:
+        """Remove only observations whose supporting evidence is being purged."""
+        if not self.project or not self.path.is_file():
+            return
+        with self._db(write=True) as db:
+            result = db.execute(
+                "DELETE FROM entries WHERE project=? AND json_extract(data,'$.source') "
+                "IN (SELECT value FROM json_each(?))",
+                (self.project, json.dumps(run_ids)),
+            )
+            if result.rowcount:
+                self._bump(db, self.project, self._settings(db).project_enabled)
+
     def _rows(self, db: sqlite3.Connection) -> list[Entry]:
         rows = db.execute(
             "SELECT id,data FROM entries WHERE project=? ORDER BY id LIMIT ?",
