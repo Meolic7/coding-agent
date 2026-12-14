@@ -25,6 +25,8 @@ pytestmark = pytest.mark.contract
 
 
 class CleanupDocker(RecoveryDocker):
+    missing_volume: bool
+
     def __init__(self, run_id):
         super().__init__(run_id, [])
         self.created_at = "2026-11-18T00:00:00Z"
@@ -52,7 +54,10 @@ class CleanupDocker(RecoveryDocker):
                             "com.coding-harness.managed": "true",
                             "com.coding-harness.run": self.run_id,
                             **(
-                                {VOLUME_ATTEMPT_LABEL: self.volume_attempt}
+                                {
+                                    VOLUME_ATTEMPT_LABEL: self.volume_attempt,
+                                    "com.coding-harness.workspace-layout": "project",
+                                }
                                 if self.volume_attempt
                                 else {}
                             ),

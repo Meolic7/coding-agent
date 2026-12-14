@@ -44,20 +44,20 @@ async def test_cleanup_removes_only_the_selected_run_volume(docker_environment, 
                 client=client,
             )
             assert (await application.execute(run.run_id)).run.status == RunStatus.COMPLETED
-            assert await observer.workspace_presence(run.run_id) == "AVAILABLE"
+            assert await observer.workspace_presence(run.run_id) == "MISSING"
             patch = (workspace.root / "changes" / "changes.patch").read_bytes()
             brief = store.read_run(run.run_id)
 
             arguments = ["--state-dir", str(root), "cleanup", "--run", run.run_id, "--json"]
             cleaned = await asyncio.to_thread(CliRunner().invoke, app, arguments)
             assert cleaned.exit_code == 0, (cleaned.output, cleaned.exception)
-            assert json.loads(cleaned.stdout)["workspace"] == "REMOVED"
+            assert json.loads(cleaned.stdout)["workspace"] == "ALREADY_CLEANED"
             assert await observer.workspace_presence(run.run_id) == "MISSING"
             assert await observer.workspace_presence(fixture["run"].run_id) == "AVAILABLE"
             assert (workspace.root / "changes" / "changes.patch").read_bytes() == patch
-            assert store.read_run(run.run_id) == brief.model_copy(
-                update={"cleanup_status": "CLEANED"}
-            )
+            assert brief.cleanup_status == "CLEANED" and store.read_run(run.run_id) == brief
+            await workspace.cleanup()
+            assert sum(e.kind == "workspace.cleaned" for e in store.events(run.run_id)) == 1
             review = await asyncio.to_thread(
                 CliRunner().invoke, app, ["--state-dir", str(root), "diff", run.run_id, "--json"]
             )

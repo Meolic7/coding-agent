@@ -36,6 +36,7 @@ from coding_harness.runtime.docker_recovery import (
     committed_ptc_read,
 )
 from coding_harness.runtime.docker_runner import VOLUME_LAYOUT_LABEL, DockerRunner
+from coding_harness.runtime.export_cleanup import retire_exported_volume
 from coding_harness.runtime.export_recovery import (
     prepare_export,
     preserve_export,
@@ -850,9 +851,21 @@ class DockerWorkspace:
         if not any(e.kind == "workspace.volume_created" for e in self.store.events(run_id)):
             return  # Preparation stopped before this run could create a container.
         await cleanup_stopped_containers(self.store, self.runner.client, run_id)
+        if self.store.read_run(run_id).status == RunStatus.COMPLETED:
+            await retire_exported_volume(self.store, self.runner.client, self.root, run_id)
+
+    async def cleanup_graded_volume(self, project_id: str) -> None:
+        """The grader verifies and records the score before releasing its temporary inputs."""
+        rid = self.runner.run_id
+        await cleanup_stopped_containers(self.store, self.runner.client, rid)
+        await retire_exported_volume(
+            self.store, self.runner.client, self.root, rid, grader_project_id=project_id
+        )
 
     async def cleanup(self) -> None:
-        # Explicit cleanup only; artifacts and database records remain available.
+        # A caller's teardown may follow automatic cleanup. Never touch a replacement volume.
+        if self.store.read_run(self.runner.run_id).cleanup_status == "CLEANED":
+            return
         for manager in (self.runner, self.exporter):
             await manager.ensure_quiescent()
             for identity in list(manager.identities.values()):
