@@ -18,6 +18,7 @@ class Receipt:
     tokens: int
     complete: bool
     cost_usd: Decimal | None
+    finished: bool = True
 
 
 def receipt(
@@ -55,7 +56,7 @@ def receipt(
     ):
         raise ValueError("Unexpected solver, configuration, history or workspace")
 
-    complete = len(ledger) == run.model_turns
+    complete = bool(ledger) and len(ledger) == run.model_turns
     tokens = 0
     priced = profile.pricing is not None
     with localcontext() as context:
@@ -80,7 +81,13 @@ def receipt(
                 cost += Decimal(usage.cost_usd)
             else:
                 priced = False
-    return Receipt(str(prepared[0]["manifest_hash"]), tokens, complete, cost if priced else None)
+    return Receipt(
+        str(prepared[0]["manifest_hash"]),
+        tokens,
+        complete,
+        cost if priced else None,
+        run.status in {"COMPLETED", "BUDGET_EXCEEDED"},
+    )
 
 
 @dataclass(frozen=True)
@@ -98,6 +105,7 @@ def _summary(arm: Mapping[str, Trial], priced: bool) -> dict[str, Any]:
         for iid, trial in arm.items()
         if not trial.usage
         or not trial.usage.complete
+        or not trial.usage.finished
         or (priced and trial.usage.cost_usd is None)
         or trial.outcome not in {"resolved", "unresolved", "empty"}
     ]

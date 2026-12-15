@@ -199,7 +199,7 @@ def candidate(folder, issue):
         raise ValueError(f"{folder.name}: unexpected solver identity or task")
     info["solver"] = (run.get("error") or {}).get("code", run["status"])
     ledger = summary["model_requests"]
-    info["complete_usage"] = len(ledger) == run["model_turns"]
+    info["complete_usage"] = bool(ledger) and len(ledger) == run["model_turns"]
     for record in ledger:
         receipt = record.get("usage") or {}
         counts = [receipt.get(key) for key in ("input_tokens", "output_tokens")]
@@ -223,28 +223,20 @@ def candidate(folder, issue):
     return info, patch
 
 
-def run_arm(args):
-    from coding_harness.config import load_config
-
-    runtime = args.runtime.resolve()
-    if (
-        not (runtime / "src/coding_harness/__main__.py").is_file()
-        or Path(git(runtime, "rev-parse", "--show-toplevel")).resolve() != runtime
-    ):
-        raise ValueError("Select a harness source checkout for --runtime")
-    rows = select_cases(args.split, read(args.dataset))
-    resources = read(args.resources)
+def check_inputs(split, dataset, resources_file, out):
+    rows = select_cases(split, read(dataset))
+    resources = read(resources_file)
     workspaces, images = {}, {}
     environments = {}
     for row in rows:
         iid = row["instance_id"]
         spec = resources[iid]
-        project = (args.resources.resolve().parent / spec["project"]).resolve(strict=True)
-        if args.out.resolve().is_relative_to(project) or not re.fullmatch(
+        project = (resources_file.resolve().parent / spec["project"]).resolve(strict=True)
+        if out.resolve().is_relative_to(project) or not re.fullmatch(
             r"sha256:[0-9a-f]{64}", spec["image"]
         ):
             raise ValueError(f"{iid}: use an external output directory and an immutable image ID")
-        if args.split == "lite":
+        if split == "lite":
             from lite_env import preflight
 
             environments[iid] = preflight(iid, project, spec["image"])
@@ -255,6 +247,21 @@ def run_arm(args):
         ):
             raise ValueError(f"{iid}: expected a pristine checkout at {row['base_commit']}")
         workspaces[iid], images[iid] = project, spec["image"]
+    return rows, workspaces, images, environments
+
+
+def run_arm(args, *, stop_on_unknown_usage=False):
+    from coding_harness.config import load_config
+
+    runtime = args.runtime.resolve()
+    if (
+        not (runtime / "src/coding_harness/__main__.py").is_file()
+        or Path(git(runtime, "rev-parse", "--show-toplevel")).resolve() != runtime
+    ):
+        raise ValueError("Select a harness source checkout for --runtime")
+    rows, workspaces, images, environments = check_inputs(
+        args.split, args.dataset, args.resources, args.out
+    )
     # Persist only validated settings (credential variable names, never TOML comments).
     try:
         profile = load_config(args.config, args.config)
@@ -360,6 +367,12 @@ def run_arm(args):
             )
             predictions.flush()
             print(iid, info["solver"], info["export"], flush=True)
+            if stop_on_unknown_usage and (
+                not info["complete_usage"] or info["known_tokens"] > profile.run.max_total_tokens
+            ):
+                # Later tasks remain in the planned denominator. No more calls
+                # after an overrun or a missing provider receipt.
+                break
 
 
 def score(arm, logs):
@@ -497,6 +510,10 @@ def strategy_arm(arm, logs, split, seen):
             )
             if (usage.tokens, usage.complete) != (info["known_tokens"], info["complete_usage"]):
                 raise ValueError(f"{iid}: usage differs from solver ledger")
+            if not usage.finished:
+                outcomes[iid] = "infra_failure"
+            elif usage.tokens > profile.run.max_total_tokens:
+                outcomes[iid] = "token_overrun"
         trials[iid] = Trial(outcomes[iid], usage)
     return StrategyArm(metadata, trials, profile)
 

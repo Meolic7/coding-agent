@@ -42,6 +42,7 @@ def test_no_trade_of_regressions_for_net_wins_or_token_savings():
         Trial("missing", None),
         trial("ungraded"),
         trial("infra_failure"),
+        Trial("empty", Receipt("same", 0, True, None, finished=False)),
         trial("unresolved", complete=False),
     ],
 )
