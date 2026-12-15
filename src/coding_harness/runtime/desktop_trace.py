@@ -610,6 +610,8 @@ def read_trace(state: Path, rid: str, previous_seq: int = -1) -> Trace | None:
                 "BUDGET": "上下文空间不足",
                 "MUTATED": "工作区可能已变更，停止引用",
             }.get(str(data.get("reason")), "暂不可用，已跳过")
+            if isinstance(skill := data.get("skill"), dict):
+                experience_reason += f" · 技能 {skill.get('name')} v{skill.get('version')}"
             detail = pretty({key: value for key, value in data.items() if key != "message"})
             steps.append(Step(event.event_id, "", "项目经验 · " + experience_reason, when, detail))
         elif event.kind == "context.compacted":

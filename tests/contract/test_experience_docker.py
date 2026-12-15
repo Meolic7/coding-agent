@@ -51,7 +51,15 @@ async def test_learn_then_recall_in_new_session_then_disable(
     sessions = set()
     source = ""
     with closing(SQLiteStore(state / "state.sqlite3")) as store:
-        for step in ("learn", "recall", "disabled"):
+        for step in ("learn", "recall", "approved", "disabled"):
+            if step == "approved":
+                cfg, rows, (track,) = experiences.catalog()
+                assert track.versions[0].status == "pending"
+                assert sum(row.feedback.counts()["passed"] for row in rows) == 1
+                experiences.decide_skill(cfg.version, track.spec.id, 1, "activate_skill")
+                # The historical facts must expire on a changed workspace, but the
+                # reviewed command workflow remains applicable across code versions.
+                (project / "test_sum.py").write_bytes(b"def test_sum():\n    assert 1 + 2 == 3\n")
             if step == "disabled":
                 experiences.configure(experiences.settings().version, False, True)
             app, run, workspace = build_docker_run(
@@ -96,6 +104,17 @@ async def test_learn_then_recall_in_new_session_then_disable(
                     text = item["summary"]
                     assert isinstance(text, str) and " ".join(command) in text
                     assert len(received) == 1 and text in received[0]
+                    assert (
+                        "reflection" in received[0] and "reviewed_project_skill" not in received[0]
+                    )
+                elif step == "approved":
+                    assert saved == 1 and len(received) == 1
+                    assert "reviewed_project_skill" in received[0]
+                    assert " ".join(command) in received[0]
+                    assert events[0]["items"] == [] and events[0]["skill"]
+                    (track,) = experiences.catalog()[2]
+                    assert track.active and track.active.uses == 1
+                    assert track.active.feedback.counts()["passed"] == 1
                 else:
                     assert saved == 0 and not events and not received
             finally:

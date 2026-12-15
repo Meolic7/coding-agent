@@ -12,7 +12,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from coding_harness.memory.experience_encoder import Encoder
 
@@ -57,8 +57,12 @@ def _age(item: Candidate, now: datetime) -> float:
     return max(0.0, (_utc(now) - _utc(item.created)).total_seconds() / 86400)
 
 
+def expires_at(item: Candidate) -> datetime:
+    return _utc(item.created) + timedelta(days=_TTL.get(item.kind, 0))
+
+
 def expired(item: Candidate, now: datetime) -> bool:
-    return _age(item, now) >= _TTL.get(item.kind, 0)
+    return _utc(now) >= expires_at(item)
 
 
 def importance(item: Candidate, now: datetime) -> float:

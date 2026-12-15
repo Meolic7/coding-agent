@@ -7,7 +7,7 @@ import re
 import sys
 from contextlib import closing
 from dataclasses import asdict
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from pydantic import Field
@@ -17,8 +17,9 @@ from coding_harness.contracts.types import Contract, Event, Run, RunStatus, utc_
 from coding_harness.evaluation.candidates import manifest_hash
 from coding_harness.memory.experience_encoder import local_encoder
 from coding_harness.memory.experience_extract import extract
-from coding_harness.memory.experience_rank import expired, rank_with_method
+from coding_harness.memory.experience_rank import Candidate, expired, rank, rank_with_method
 from coding_harness.memory.experience_store import Entry, ExperienceStore
+from coding_harness.memory.learned_skills import Proof, SkillView, Track, workflow
 from coding_harness.runtime.frozen_export import conversation_files
 from coding_harness.runtime.run_setup import validate_snapshot
 from coding_harness.state.sqlite import SQLiteStore
@@ -42,6 +43,11 @@ class Selection(Contract):
     scanned: int = Field(default=0, ge=0)
     skipped: int = Field(default=0, ge=0)
     hits: tuple[Hit, ...] = Field(default=(), max_length=3)
+    skill: SkillView | None = None
+
+    @property
+    def available(self) -> bool:
+        return bool(self.hits or self.skill)
 
 
 def eligible(store: SQLiteStore, run: Run) -> bool:
@@ -129,7 +135,9 @@ def learn(state: Path, run_id: str, version: str | None = None) -> int:
         return ledger.record(cfg.version, items)
 
 
-def _baseline(state: Path, run: Run, project: str, events: list[Event]) -> tuple[str, str] | None:
+def _baseline(
+    state: Path, run: Run, project: str, events: list[Event]
+) -> tuple[str, str, set[str]] | None:
     prepared = [e.payload for e in events if e.kind == "workspace.prepared"]
     if len(prepared) != 1 or any(
         e.kind in {"workspace.exported", "workspace.cleaned"} for e in events
@@ -150,7 +158,55 @@ def _baseline(state: Path, run: Run, project: str, events: list[Event]) -> tuple
     files = snapshot.files
     if run.parent_run_id:
         files, _ = conversation_files(snapshot, state / "runs" / run.parent_run_id)
-    return image, manifest_hash([entry.model_dump() for entry in files])
+    paths = {entry.path for entry in files}
+    paths.update({str(p) for path in paths for p in PurePosixPath(path).parents})
+    return image, manifest_hash([entry.model_dump() for entry in files]), paths
+
+
+def _choose_skill(
+    run: Run, tracks: list[Track], rows: list[Entry], image: str, environment: str, paths: set[str]
+) -> SkillView | None:
+    now = utc_now()
+    eligible_rows = {r.id: r for r in rows if not expired(r.candidate(), now)}
+    views: dict[str, SkillView] = {}
+    candidates = []
+    for track in tracks:
+        spec, revision = track.spec, track.active
+        if (
+            not revision
+            or spec.image_id != image
+            or spec.environment != environment
+            or spec.policy_revision != run.policy_revision
+            or (spec.cwd != "." and spec.cwd not in paths)
+        ):
+            continue
+        if "pytest" in spec.argv:
+            args = spec.argv[1 if spec.argv[0] == "pytest" else 3 :]
+            if any(
+                not arg.startswith("-") and str(PurePosixPath(spec.cwd) / arg) not in paths
+                for arg in args
+            ):
+                continue
+        view = track.view()
+        if not view or any(
+            p.source == run.run_id or p.entry_id not in eligible_rows for p in view.proofs
+        ):
+            continue
+        views[spec.id] = view
+        markers = tuple(p.marker for p in view.proofs if p.marker)
+        candidates.append(
+            Candidate(
+                spec.id,
+                spec.kind,
+                spec.name,
+                (spec.name, spec.cwd, *spec.argv, *markers),
+                max(eligible_rows[p.entry_id].created for p in view.proofs),
+                occurrences=len(view.proofs),
+                feedback=revision.feedback.adjustment,
+            )
+        )
+    matches = rank(run.task_text, candidates, now, limit=1)
+    return views[matches[0].id] if matches else None
 
 
 def select(state: Path, run_id: str, version: str) -> Selection:
@@ -158,7 +214,7 @@ def select(state: Path, run_id: str, version: str) -> Selection:
         run = store.read_run(run_id)
         project = store.read_session(run.session_id).project_id
         result = Selection(run_id=run_id, project=project, version=version, reason="DISABLED")
-        cfg, rows = ExperienceStore(state, project).inspect()
+        cfg, rows, tracks = ExperienceStore(state, project).catalog()
         if (
             not cfg.active
             or version != cfg.version
@@ -178,6 +234,8 @@ def select(state: Path, run_id: str, version: str) -> Selection:
         baseline = _baseline(state, run, project, events)
         if not baseline:
             return result.model_copy(update={"reason": "UNAVAILABLE"})
+        image, manifest, paths = baseline
+        skill = _choose_skill(run, tracks, rows, image, environment, paths)
         now = utc_now()
         valid = {
             row.id: row
@@ -185,7 +243,7 @@ def select(state: Path, run_id: str, version: str) -> Selection:
             if row.source != run_id
             and row.environment == environment
             and row.policy_revision == run.policy_revision
-            and (row.image_id, row.manifest_hash) == baseline
+            and (row.image_id, row.manifest_hash) == (image, manifest)
             and not expired(row.candidate(), now)
         }
         skipped = len(rows) - len(valid)
@@ -194,6 +252,19 @@ def select(state: Path, run_id: str, version: str) -> Selection:
             run.task_text, [row.candidate() for row in valid.values()], now, embed=encoder, limit=6
         )
         sources: dict[str, list[Entry]] = {}
+        if skill:
+            spec = skill.workflow
+            for proof in skill.proofs:
+                sources[proof.source] = _entries(store, state, project, proof.source)
+                if not any(
+                    item.id == proof.entry_id
+                    and workflow(item) == spec
+                    and not expired(item.candidate(), now)
+                    and Proof.from_entry(item) == proof
+                    for item in sources[proof.source]
+                ):
+                    skill = None
+                    break
         hits: list[Hit] = []
         for match in top:
             row = valid[match.id]
@@ -218,9 +289,10 @@ def select(state: Path, run_id: str, version: str) -> Selection:
             version=version,
             scanned=len(rows),
             skipped=skipped,
-            method="hybrid" if embedded else "local" if valid else "none",
-            reason="SELECTED" if hits else "STALE" if not valid or top else "NO_MATCH",
+            method="hybrid" if embedded else "local" if valid or skill else "none",
+            reason="SELECTED" if hits or skill else "STALE" if not valid or top else "NO_MATCH",
             hits=tuple(hits),
+            skill=skill,
         )
 
 

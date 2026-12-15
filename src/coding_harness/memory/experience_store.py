@@ -19,6 +19,14 @@ from coding_harness.contracts.types import Contract, content_hash, utc_now
 from coding_harness.memory.experience_extract import CheckEvidence
 from coding_harness.memory.experience_rank import Candidate, expired, importance
 from coding_harness.memory.feedback import Feedback
+from coding_harness.memory.learned_skills import (
+    Proof,
+    SkillView,
+    Track,
+    load_tracks,
+    save_track,
+    workflow,
+)
 from coding_harness.memory.skill_template import reflection
 
 CAPACITY = 64
@@ -27,6 +35,10 @@ CREATE TABLE IF NOT EXISTS controls (
     scope TEXT PRIMARY KEY, enabled INTEGER NOT NULL, revision INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS entries (
+    project TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY(project,id)
+);
+CREATE TABLE IF NOT EXISTS skills (
     project TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
     PRIMARY KEY(project,id)
 );
@@ -196,6 +208,7 @@ class ExperienceStore:
                 raise ValueError(_STALE)
             if entry_id is None:
                 db.execute("DELETE FROM entries WHERE project=?", (self.project,))
+                db.execute("DELETE FROM skills WHERE project=?", (self.project,))
             elif (
                 db.execute(
                     "DELETE FROM entries WHERE project=? AND id=?", (self.project, entry_id)
@@ -203,20 +216,40 @@ class ExperienceStore:
                 != 1
             ):
                 raise ValueError(_STALE)
+            else:
+                self._remove_tracks(db, {entry_id}, set())
             self._bump(db, self.project, settings.project_enabled)
+
+    def _remove_tracks(self, db: sqlite3.Connection, ids: set[str], runs: set[str]) -> bool:
+        if not self.project:
+            return False
+        changed = False
+        for key, track in load_tracks(db, self.project).items():
+            if any(p.entry_id in ids or p.source in runs for p in track.proofs):
+                db.execute("DELETE FROM skills WHERE project=? AND id=?", (self.project, key))
+                changed = True
+            elif any(runs.intersection(v.feedback.recent) for v in track.versions):
+                versions = tuple(
+                    v.model_copy(update={"feedback": v.feedback.discard(runs)})
+                    for v in track.versions
+                )
+                save_track(db, track.model_copy(update={"versions": versions}))
+                changed = True
+        return changed
 
     def discard_sources(self, run_ids: Sequence[str]) -> None:
         """Remove only observations whose supporting evidence is being purged."""
         if not self.project or not self.path.is_file():
             return
         with self._db(write=True) as db:
+            removed = set(run_ids)
+            affected = {row.id for row in self._rows(db) if row.source in removed}
             result = db.execute(
                 "DELETE FROM entries WHERE project=? AND json_extract(data,'$.source') "
                 "IN (SELECT value FROM json_each(?))",
                 (self.project, json.dumps(run_ids)),
             )
-            changed = bool(result.rowcount)
-            removed = set(run_ids)
+            changed = self._remove_tracks(db, affected, removed) or bool(result.rowcount)
             for entry in self._rows(db):
                 if removed.intersection(entry.feedback.recent):
                     entry = entry.model_copy(update={"feedback": entry.feedback.discard(removed)})
@@ -244,13 +277,57 @@ class ExperienceStore:
         return items
 
     def inspect(self, *, manage: bool = False) -> tuple[Settings, list[Entry]]:
+        settings, entries, _ = self.catalog(manage=manage)
+        return settings, entries
+
+    def catalog(self, *, manage: bool = False) -> tuple[Settings, list[Entry], list[Track]]:
         if not self.path.exists():
-            return self._settings(None), []
+            return self._settings(None), [], []
         with self._db() as db:
             settings = self._settings(db)
             if self.project and (manage or settings.active):
-                return settings, self._rows(db)
-            return settings, []
+                tracks = load_tracks(db, self.project)
+                return settings, self._rows(db), [t for t in tracks.values() if t.versions]
+            return settings, [], []
+
+    def decide_skill(self, version: str, key: str, revision: int, action: str) -> None:
+        if not self.project or type(revision) is not int or not isinstance(key, str):
+            raise ValueError("请选择当前项目的技能版本。")
+        with self._db(write=True) as db:
+            cfg = self._settings(db)
+            track = load_tracks(db, self.project).get(key)
+            if (
+                not track
+                or cfg.version != version
+                or (action == "activate_skill" and not cfg.active)
+            ):
+                raise ValueError(_STALE)
+            save_track(db, track.decide(revision, action))
+            self._bump(db, self.project, cfg.project_enabled)
+
+    def _learn_skills(
+        self, db: sqlite3.Connection, observations: Sequence[Entry], now: datetime
+    ) -> bool:
+        if not self.project or not observations:
+            return False
+        tracks = load_tracks(db, self.project)
+        changed = False
+        for row in observations:
+            if not row.check or not (spec := workflow(row)):
+                continue
+            previous = tracks.get(spec.id)
+            track = previous.prune(now) if previous else None
+            if track:
+                updated = track.observe(row)
+            elif row.check.code == 0:
+                updated = Track(project=self.project, spec=spec, seed=Proof.from_entry(row))
+            else:
+                continue
+            if previous != updated:
+                save_track(db, updated)
+                tracks[spec.id] = updated
+                changed = True
+        return changed
 
     def record(
         self, version: str, observations: Sequence[Entry], now: datetime | None = None
@@ -297,7 +374,10 @@ class ExperienceStore:
                     reverse=True,
                 )
                 after = {v.id: v for v in top[:CAPACITY]}
-            for key in before.keys() - after.keys():
+            dropped = before.keys() - after.keys()
+            if dropped:
+                self._remove_tracks(db, dropped, set())
+            for key in dropped:
                 db.execute("DELETE FROM entries WHERE project=? AND id=?", (self.project, key))
             for key in after:
                 if before.get(key) == after[key]:
@@ -306,13 +386,21 @@ class ExperienceStore:
                     "INSERT OR REPLACE INTO entries VALUES(?,?,?)",
                     (self.project, key, after[key].model_dump_json()),
                 )
-            if before != after:
+            # Runs may finish out of order. Keep the newest row for retrieval,
+            # but credit each independent verified run to its workflow.
+            observed = [
+                v for v in observations if v.id in after and not expired(v.candidate(), now)
+            ]
+            learned = self._learn_skills(db, observed, now)
+            if learned or before != after:
                 self._bump(db, self.project, True)
             return len(changed & after.keys())
 
-    def confirm(self, version: str, entries: Sequence[Entry], run_id: str) -> bool:
+    def confirm(
+        self, version: str, entries: Sequence[Entry], run_id: str, skill: SkillView | None = None
+    ) -> bool:
         """Check scope, freshness and revocation immediately before materializing a view."""
-        if not self.project or not self.path.exists() or not entries:
+        if not self.project or not self.path.exists() or not (entries or skill):
             return False
         with self._db(write=True) as db:
             settings = self._settings(db)
@@ -327,6 +415,21 @@ class ExperienceStore:
                 for item in entries
             ):
                 return False
+            if skill:
+                track = load_tracks(db, self.project).get(skill.workflow.id)
+                if (
+                    not track
+                    or track.view() != skill
+                    or any(
+                        p.entry_id not in rows or expired(rows[p.entry_id].candidate(), now)
+                        for p in skill.proofs
+                    )
+                ):
+                    return False
+                versions = tuple(
+                    v.shown(run_id) if v.version == skill.version else v for v in track.versions
+                )
+                save_track(db, track.model_copy(update={"versions": versions}))
             for item in entries:
                 prior = rows[item.id]
                 if prior.last_use != run_id and run_id not in prior.feedback.recent:

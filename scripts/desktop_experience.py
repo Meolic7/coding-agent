@@ -37,9 +37,11 @@ def experience_action(state: Path, project: str | None, data: dict[str, Any]) ->
         store.forget(str(version), entry_id)
     elif op == "clear":
         store.forget(str(version), None)
+    elif op in {"activate_skill", "reject_skill", "disable_skill"}:
+        store.decide_skill(str(version), data.get("id"), data.get("revision"), op)
     elif op != "inspect":
         raise ValueError("未知的项目经验操作。")
-    cfg, rows = store.inspect(manage=True)
+    cfg, rows, skills = store.catalog(manage=True)
     now = utc_now()
     items = []
     for row in sorted(rows, key=lambda e: e.created, reverse=True):
@@ -69,6 +71,7 @@ def experience_action(state: Path, project: str | None, data: dict[str, Any]) ->
         has_project=cfg.has_project,
         active=cfg.active,
         items=items,
+        skills=[track.response() for track in skills],
         notice="已引用的内容会随正常请求发给所选模型。忘记经验会保留原始运行轨迹。"
         if cfg.active or items
         else "",
