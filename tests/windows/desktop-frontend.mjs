@@ -68,6 +68,7 @@ function installFixture() {
   window.expireTrash = () => { trash[0].expired = true; };
   const experience = {enabled:false,project_enabled:true,version:'v1',items:[
     {id:'case1',kind:'验证命令',status:'有效',created:'2026-01-02T08:12:00+08:00',score:89,uses:4,
+      reflection:'下次修改后请复验。<img src=x>',passed:2,detected:1,invalid:0,
       summary:'运行 python -m pytest -q tests/test_importer.py 通过。',source:'run_'+'b'.repeat(32)},
     {id:'case2',kind:'失败经验',status:'已过期',created:'2026-01-01T08:12:00+08:00',score:28,uses:1,
       summary:'检查导入参数 <img src=x> 后重试。',source:'run_'+'c'.repeat(32)}
@@ -515,6 +516,8 @@ try {
   assert.deepEqual((await experienceActions()).at(-1),{operation:'configure',project:'D:\\Projects\\ledger-tools',
     session:'session-1',enabled:true,project_enabled:true,version:'v1'});
   await click('#exp-list summary');
+  assert.match(await evaluate("document.querySelector('#exp-list .exp-reflection').innerText"),/下次修改后请复验。<img src=x>/);
+  assert.match(await evaluate("document.querySelector('#exp-list').innerText"),/通过 2 次.*发现失败用例 1 次.*未找到测试 0 次/);
   assert.match(await evaluate("document.querySelector('#exp-list').innerText"),/89 \/ 100.*引用 4 次/);
   assert.match(await evaluate("document.querySelector('#exp-list').innerText"),/run_b{32}/);
   if (screenshotDirectory) {

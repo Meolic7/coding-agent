@@ -321,6 +321,7 @@ dialog::backdrop { background:rgb(0 0 0 / .4) }
 #exp-list details { flex:1; min-width:0 }
 #exp-list summary { padding-inline:3px }
 #exp-list summary:focus-visible { outline-offset:-2px }
+#exp-list .exp-reflection { white-space:pre-line; background:var(--rail); padding:8px 10px; margin:8px 0 }
 #exp-list code { font-size:12px; white-space:pre-wrap }
 #exp-list button,#experience footer button,#exp-clear { flex:none; font-size:13px }
 #exp-list button:hover:enabled,#exp-clear:hover:enabled,#exp-error { color:var(--error) }

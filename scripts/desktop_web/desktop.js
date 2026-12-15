@@ -1091,6 +1091,11 @@ const projectSkills = (() => {
   const status = $('#exp-status'), error = $('#exp-error'), reload = $('#exp-refresh');
   let context, current, serial = 0;
 
+  function verificationCounts({passed = 0, detected = 0, invalid = 0}) {
+    if (!passed && !detected && !invalid) return '引用后暂无可核对的同命令复验记录。';
+    return '引用后复验同一命令 · 通过 '+format.format(passed)+' 次 · 发现失败用例 '+
+      format.format(detected)+' 次 · 用法错误或未找到测试 '+format.format(invalid)+' 次';
+  }
   function entry(item) {
     const row = el('li'), details = el('details');
     const summary = el('summary','',item.summary);
@@ -1098,7 +1103,13 @@ const projectSkills = (() => {
       '引用 '+format.format(item.uses)+' 次'].filter(Boolean).join(' · '));
     const created = new Date(item.created);
     const when = Number.isNaN(created.getTime()) ? item.created : created.toLocaleString('zh-CN');
-    details.append(summary,info,el('p','muted',when),el('code','','来源 '+item.source));
+    details.append(summary);
+    if (item.reflection) details.append(el('p','exp-reflection',item.reflection));
+    details.append(info);
+    if (item.reflection || item.passed || item.detected || item.invalid) {
+      details.append(el('p','muted',verificationCounts(item)));
+    }
+    details.append(el('p','muted',when),el('code','','来源 '+item.source));
     const forget = button('忘记','',()=>confirmAction('忘记这条经验？',item.summary,'确认忘记',
       ()=>perform('forget',{id:item.id})));
     forget.setAttribute('aria-label','忘记经验 '+item.summary);
