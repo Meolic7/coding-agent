@@ -3,6 +3,7 @@
 import os
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 _GRADER = Path(__file__).resolve().with_name("grade.py")
@@ -26,14 +27,50 @@ def _environment(work: Path) -> dict[str, str]:
     return env
 
 
-def grade(arm: Path, *, python: Path, timeout: int) -> Path:
-    """Return the run log root expected by paired.score. The timeout covers the whole arm."""
-    if type(timeout) is not int or timeout <= 0:
-        raise ValueError("Grader timeout must be a positive number of seconds")
+def _executable(python: Path) -> Path:
     # Resolving the final symlink would bypass a POSIX virtual environment.
     python = python.expanduser().absolute()
     if not python.is_file() or (os.name == "nt" and python.suffix.lower() != ".exe"):
         raise ValueError("Expected the Python executable of the SWE-bench grading environment")
+    return python
+
+
+def preflight(python: Path) -> None:
+    """Detect a missing grading environment before spending the first solver token."""
+    python = _executable(python)
+    with TemporaryDirectory() as directory:
+        work = Path(directory)
+        try:
+            subprocess.run(
+                [
+                    str(python),
+                    "-I",
+                    "-X",
+                    "utf8",
+                    "-c",
+                    "from docker.models.containers import ContainerCollection; "
+                    "from importlib.util import find_spec; "
+                    "raise SystemExit(find_spec('swebench.harness.run_evaluation') is None)",
+                ],
+                cwd=work,
+                env=_environment(work),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+                check=True,
+            )
+        except subprocess.SubprocessError:
+            raise ValueError(
+                "Check the isolated grading Python environment for docker and swebench"
+            ) from None
+
+
+def grade(arm: Path, *, python: Path, timeout: int) -> Path:
+    """Return the run log root expected by paired.score. The timeout covers the whole arm."""
+    if type(timeout) is not int or timeout <= 0:
+        raise ValueError("Grader timeout must be a positive number of seconds")
+    python = _executable(python)
     arm = arm.absolute()
     dataset = arm / "grader-dataset.json"
     predictions = arm / "predictions.jsonl"

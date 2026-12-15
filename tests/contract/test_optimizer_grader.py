@@ -113,3 +113,17 @@ def test_limits_and_missing_inputs(grading, monkeypatch):
     (arm / "predictions.jsonl").rename(arm / "partial.jsonl")
     with pytest.raises(ValueError, match="inputs"):
         grader.grade(arm, python=Path(sys.executable), timeout=12)
+
+
+def test_missing_grader_detected_in_isolated_environment(grading, monkeypatch):
+    grader, _ = grading
+    monkeypatch.setenv("MODEL_KEY", "private")
+
+    def fail(argv, **kwargs):
+        assert "-I" in argv and "MODEL_KEY" not in kwargs["env"]
+        assert "swebench.harness.run_evaluation" in argv[-1]
+        raise subprocess.CalledProcessError(1, argv)
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(ValueError, match="docker and swebench"):
+        grader.preflight(Path(sys.executable))
