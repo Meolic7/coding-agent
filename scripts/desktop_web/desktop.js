@@ -1088,12 +1088,23 @@ const projectSkills = (() => {
 (() => {
   const dialog = $('#experience'), controls = $('#exp-controls');
   const enabled = $('#exp-enabled'), allowed = $('#exp-allowed'), list = $('#exp-list');
+  const skillList = $('#exp-skill-list'), workflows = $('#exp-workflows'), records = $('#exp-records');
   const status = $('#exp-status'), error = $('#exp-error'), reload = $('#exp-refresh');
   let context, current, serial = 0;
 
-  function verificationCounts({passed = 0, detected = 0, invalid = 0}) {
-    if (!passed && !detected && !invalid) return '引用后暂无可核对的同命令复验记录。';
-    return '引用后复验同一命令 · 通过 '+format.format(passed)+' 次 · 发现失败用例 '+
+  function showSkills(visible) {
+    workflows.setAttribute('aria-pressed',String(visible));
+    records.setAttribute('aria-pressed',String(!visible));
+    $('#exp-observations').hidden = visible;
+    $('#exp-skills').hidden = !visible;
+  }
+  workflows.addEventListener('click',()=>showSkills(true));
+  records.addEventListener('click',()=>showSkills(false));
+
+  function verificationCounts({uses, passed = 0, detected = 0, invalid = 0}) {
+    const scope = uses > 32 ? '最近 32 次引用' : '引用';
+    if (!passed && !detected && !invalid) return scope+'后暂无可核对的同命令复验记录。';
+    return scope+'后复验同一命令 · 通过 '+format.format(passed)+' 次 · 发现失败用例 '+
       format.format(detected)+' 次 · 用法错误或未找到测试 '+format.format(invalid)+' 次';
   }
   function entry(item) {
@@ -1106,14 +1117,49 @@ const projectSkills = (() => {
     details.append(summary);
     if (item.reflection) details.append(el('p','exp-reflection',item.reflection));
     details.append(info);
-    if (item.reflection || item.passed || item.detected || item.invalid) {
-      details.append(el('p','muted',verificationCounts(item)));
-    }
+    if (item.passed != null && item.uses) details.append(el('p','muted',verificationCounts(item)));
     details.append(el('p','muted',when),el('code','','来源 '+item.source));
-    const forget = button('忘记','',()=>confirmAction('忘记这条经验？',item.summary,'确认忘记',
-      ()=>perform('forget',{id:item.id})));
+    const forget = button('忘记','',()=>confirmAction('忘记这条经验？',
+      item.summary+'\n\n关联的提炼技能及其版本也会移除。','确认忘记',()=>perform('forget',{id:item.id})));
     forget.setAttribute('aria-label','忘记经验 '+item.summary);
     row.append(details,forget);
+    return row;
+  }
+  function skillRow(skill) {
+    const row = el('li'), names = {pending:'待确认',active:'已启用',archived:'已归档',rejected:'未采纳'};
+    const active = skill.versions.find(v=>v.status === 'active');
+    const title = (skill.cwd && skill.cwd !== '.' ? skill.cwd+' · ' : '')+(skill.command || skill.name);
+    row.append(el('h4','',title));
+    for (const v of [...skill.versions].sort((a,b)=>b.version-a.version)) {
+      const details = el('details'), sources = el('details','exp-sources');
+      const label = 'v'+v.version, target = {id:skill.id,revision:v.version};
+      details.dataset.status = v.status;
+      details.append(el('summary','',label+' · '+names[v.status]+' · 引用 '+format.format(v.uses)+' 次'),
+        el('pre','',v.markdown));
+      if (v.uses) details.append(el('p','muted',verificationCounts(v)));
+      sources.append(el('summary','muted','来源任务 '+v.sources.length+' 次'),
+        el('code','',v.sources.join('\n')));
+      details.append(sources);
+      const actions = el('div','dialog-actions');
+      function action(operation,verb,text) {
+        const activating = operation === 'activate_skill';
+        const btn = button(verb,activating ? 'send' : '',()=>confirmAction(
+          verb+'技能 '+label+'？',context.project+'\n'+title+'\n\n'+text,'确认'+verb,
+          ()=>perform(operation,target)));
+        btn.disabled = activating && !current.active;
+        btn.setAttribute('aria-label',verb+' '+skill.name+' '+label);
+        actions.append(btn);
+      }
+      if (v.status === 'active') action('disable_skill','停用','此版本将归档，之后可以恢复。');
+      if (v.status === 'pending') action('reject_skill','拒绝','此版本将保留供查看，不能再启用。');
+      if (v.status === 'pending' || v.status === 'archived') {
+        action('activate_skill',v.status === 'pending' ? '启用' : '恢复',
+          (active ? '当前启用的 v'+active.version+' 将归档。' : '')+
+          '相关任务可将此版本的技能内容发给所选模型。只在当前项目生效，不写入仓库。');
+      }
+      if (actions.childElementCount) details.append(actions);
+      row.append(details);
+    }
     return row;
   }
   function present(info, operation) {
@@ -1126,11 +1172,19 @@ const projectSkills = (() => {
       : !info.has_project ? '总开关已开启，选择项目后可单独调整。'
       : info.active ? '当前项目已开启自动记忆。' : '当前项目已暂停记录和引用。';
     const items = info.has_project ? info.items : [];
+    const skills = info.has_project ? info.skills || [] : [];
+    const awaitingReview = skill => skill.versions.some(v=>v.status === 'pending');
+    const pending = skills.filter(awaitingReview);
     $('#exp-count').textContent = format.format(items.length);
     $('#exp-empty').hidden = items.length > 0;
-    $('#exp-clear').hidden = !items.length;
+    $('#exp-clear').hidden = !items.length && !skills.length;
+    $('#exp-skill-count').textContent = pending.length ? pending.length+' 待确认' : format.format(skills.length);
+    $('#exp-skills-empty').hidden = skills.length > 0;
+    $('#exp-skills-paused').hidden = info.active;
     list.replaceChildren(...items.map(entry));
-    const done = {configure:'设置已保存。',forget:'已忘记这条经验。',clear:'已清空当前项目的经验。'};
+    skillList.replaceChildren(...pending.concat(skills.filter(skill=>!awaitingReview(skill))).map(skillRow));
+    const done = {configure:'设置已保存。',forget:'已忘记这条经验。',clear:'已清空项目经验和提炼的技能。',
+      activate_skill:'已启用所选技能版本。',disable_skill:'已停用并归档。',reject_skill:'已拒绝候选版本。'};
     message(status,[done[operation],info.notice].filter(Boolean).join(' '));
   }
   function sameContext() {
@@ -1139,11 +1193,13 @@ const projectSkills = (() => {
   async function perform(operation, changes = {}) {
     if (!dialog.open || reload.disabled) return;
     if (operation === 'inspect') {
+      if (!context || !sameContext()) showSkills(false);
       context = {project:state.project,session:state.sessionId};
       $('#exp-project').textContent = context.project || '尚未选择项目';
       current = null;
       controls.hidden = true;
       list.replaceChildren();
+      skillList.replaceChildren();
     }
     const token = ++serial;
     controls.disabled = reload.disabled = true;
@@ -1175,12 +1231,14 @@ const projectSkills = (() => {
   enabled.addEventListener('change',configure);
   allowed.addEventListener('change',configure);
   $('#exp-clear').addEventListener('click',()=>confirmAction(
-    '清空当前项目的经验？',context.project+'\n将删除本项目的 '+current.items.length+' 条经验，无法撤销。其他项目、对话和手动规则会保留。',
+    '清空当前项目的经验和提炼的技能？',context.project+'\n将删除 '+current.items.length+' 条经验、'+
+    (current.skills?.length || 0)+' 个提炼的技能及全部版本，无法撤销。其他项目、对话和手动规则会保留。',
     '确认清空',()=>perform('clear')));
   $('#experience-open').addEventListener('click',()=>{
     reload.disabled = false;
     dialog.showModal();
     dialog.scrollTop = 0;
+    showSkills(false);
     perform('inspect');
   });
   reload.addEventListener('click',()=>perform('inspect'));
@@ -1190,6 +1248,7 @@ const projectSkills = (() => {
     serial++;
     current = null;
     list.replaceChildren();
+    skillList.replaceChildren();
     reload.disabled = false;
   });
 })();

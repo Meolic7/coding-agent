@@ -72,8 +72,20 @@ function installFixture() {
       summary:'运行 python -m pytest -q tests/test_importer.py 通过。',source:'run_'+'b'.repeat(32)},
     {id:'case2',kind:'失败经验',status:'已过期',created:'2026-01-01T08:12:00+08:00',score:28,uses:1,
       summary:'检查导入参数 <img src=x> 后重试。',source:'run_'+'c'.repeat(32)}
+  ],skills:[
+    {id:'test-flow',name:'learned-pytest-test-abcdef012345',command:'pytest -q',cwd:'src',
+      versions:['active','pending'].map((status,i)=>({
+      version:1+i,status,uses:i ? 0 : 37,passed:i ? 0 : 3,detected:i ? 0 : 1,invalid:i ? 0 : 2,
+      sources:['run_'+'d'.repeat(32),'run_'+'e'.repeat(32)],
+      markdown:'---\nname: learned-pytest-test-abcdef012345\ndescription: 复验测试\n---\n\n请执行 pytest <img src=x>。'
+    }))}
   ]};
   window.invalidateExperience = () => { experience.version+='X'; };
+  window.proposeNextVersion = () => {
+    const versions = experience.skills[0].versions;
+    versions.push({...versions.at(-1), status:'pending',version:versions.length+1});
+    window.invalidateExperience();
+  };
   window.setSession = id => {state.sessionId = id; state.revision++;};
   window.switchSkillProject = other => {state.project = other ? 'D:\\Projects\\second' : project; state.revision++;};
   const skill = (name,description,implicit,scope='project') => ({name,description,implicit,scope,path:'.agents/skills/'+name+'/SKILL.md'});
@@ -160,13 +172,23 @@ function installFixture() {
         return {ok:true,skills:skillList()};
       }
       if (name === 'experience') {
-        const {operation,version,project,session,enabled,project_enabled,id} = payload;
+        const {operation,version,project,session,enabled,project_enabled,id,revision} = payload;
         if (project !== state.project || session !== state.sessionId) return {ok:false,error:'会话已切换'};
         if (operation !== 'inspect') {
           if (version !== experience.version) return {ok:false,error:'内容已更新，请刷新。'};
           if (operation === 'configure') Object.assign(experience,{enabled,project_enabled});
           if (operation === 'forget') experience.items = experience.items.filter(item=>item.id!==id);
-          if (operation === 'clear') experience.items = [];
+          if (operation === 'clear') { experience.items = []; experience.skills = []; }
+          if (operation.endsWith('_skill')) {
+            const {versions} = experience.skills.find(item=>item.id===id);
+            const target = versions.find(v=>v.version===revision);
+            if (operation === 'activate_skill') {
+              for (const v of versions) if (v.status==='active') v.status = 'archived';
+              target.status = 'active';
+            }
+            if (operation === 'disable_skill') target.status = 'archived';
+            if (operation === 'reject_skill') target.status = 'rejected';
+          }
           experience.version += '1';
         }
         return {ok:true,experience:{...structuredClone(experience),has_project:!!project,
@@ -524,10 +546,60 @@ try {
     const {data} = await send('Page.captureScreenshot',{format:'png'});
     await writeFile(path.join(screenshotDirectory,'desktop-experience.png'),Buffer.from(data,'base64'));
   }
+  const flow = status => '#exp-skill-list details[data-status='+status+']';
+  const changeVersion = async (selector,operation,revision,expected) => {
+    await click(selector);
+    await click('#confirm');
+    await eventually(() => visible(flow(expected)),operation+' resulted in '+expected);
+    const call = (await experienceActions()).at(-1);
+    assert.equal(call.id,'test-flow');
+    assert.equal(call.operation,operation);
+    assert.equal(call.revision,revision);
+    assert.ok(call.version);
+  };
+  assert.match(await evaluate("document.querySelector('#exp-skill-count').textContent"),/1 待确认/);
+  await click('#exp-workflows');
+  assert.equal(await evaluate("document.querySelector('#exp-skill-list h4').innerText"),'src · pytest -q');
+  await click(flow('pending')+' > summary');
+  if (screenshotDirectory) {
+    const {data} = await send('Page.captureScreenshot',{format:'png'});
+    await writeFile(path.join(screenshotDirectory,'desktop-skill-versions.png'),Buffer.from(data,'base64'));
+  }
+  await click(flow('pending')+' .exp-sources summary');
+  assert.match(await evaluate("document.querySelector('#exp-skill-list').innerText"),/run_e{32}/);
+  assert.match(await evaluate("document.querySelector('#exp-skill-list pre').textContent"),/pytest <img src=x>/);
+  assert.ok(!await visible('#exp-skill-list img'));
+  await click(flow('pending')+' .send');
+  assert.match(await evaluate("document.querySelector('#confirmation-body').innerText"),/v1 将归档/);
+  await click('#approval button[value=cancel]');
+  assert.ok(!(await experienceActions()).some(a=>a.operation==='activate_skill'));
+  await changeVersion(flow('pending')+' .send','activate_skill',2,'archived');
+  await click(flow('archived')+' > summary');
+  assert.match(await evaluate("document.querySelector('#exp-skill-list').innerText"),/最近 32 次引用.*通过 3 次.*发现失败用例 1 次.*未找到测试 2 次/);
+  await click(flow('archived')+' .send');
+  await click('#confirm');
+  await eventually(() => evaluate("document.querySelector('#exp-skill-list [data-status=active] > summary').textContent.startsWith('v1')"),'rollback to v1');
+  assert.equal((await experienceActions()).at(-1).revision,1);
   await click('#exp-allowed');
   await eventually(() => visible('#exp-state[data-active=false]'),'project memory off');
   assert.equal((await experienceActions()).at(-1).project_enabled,false);
   assert.ok((await experienceActions()).at(-1).enabled);
+  assert.ok(await visible('#exp-skills-paused'));
+  await click(flow('archived')+' > summary');
+  assert.ok(await visible(flow('archived')+' button:disabled'));
+  await click(flow('active')+' > summary');
+  await click(flow('active')+' button');
+  await click('#confirm');
+  await eventually(() => evaluate("document.querySelectorAll('#exp-skill-list [data-status=archived]').length===2"),'disable while paused');
+  assert.equal((await experienceActions()).at(-1).operation,'disable_skill');
+  await evaluate("proposeNextVersion()");
+  await click('#exp-refresh');
+  await eventually(() => visible(flow('pending')),'new candidate while paused');
+  await click(flow('pending')+' > summary');
+  assert.ok(await visible(flow('pending')+' button.send:disabled'));
+  await changeVersion(flow('pending')+' button:not(.send)','reject_skill',3,'rejected');
+  assert.ok(!await evaluate("!!document.querySelector('#exp-skill-list [data-status=rejected] button')"));
+  await click('#exp-records');
   await evaluate("invalidateExperience()");
   await click('#exp-allowed');
   await eventually(() => visible('#exp-error'),'concurrent settings update');
@@ -535,6 +607,7 @@ try {
   await click('#exp-refresh');
   await eventually(() => visible('#exp-controls:enabled'),'experience refreshed');
   await click('#exp-list button');
+  assert.match(await evaluate("document.querySelector('#confirmation-body').innerText"),/关联的提炼技能/);
   await click('#approval button[value=cancel]');
   assert.ok(!(await experienceActions()).some(a=>a.operation==='forget'));
   await click('#exp-list button');
@@ -542,8 +615,14 @@ try {
   await eventually(() => evaluate("document.querySelectorAll('#exp-list li').length===1"),'forgot a single experience');
   assert.equal((await experienceActions()).at(-1).id,'case1');
   await resize(375,650,1.25);
+  await click('#exp-workflows');
+  await click(flow('archived')+' > summary');
+  await click(flow('archived')+' .exp-sources summary');
+  assert.ok(await evaluate("document.querySelector('#exp-skill-list').scrollWidth <= document.querySelector('#exp-skill-list').clientWidth"));
+  await click('#exp-records');
   assert.ok(await evaluate("document.querySelector('#experience').scrollWidth <= document.querySelector('#experience').clientWidth"));
   await click('#exp-clear');
+  assert.match(await evaluate("document.querySelector('#confirmation-body').innerText"),/1 个提炼的技能及全部版本/);
   await click('#approval button[value=cancel]');
   assert.ok(!(await experienceActions()).some(a=>a.operation==='clear'));
   await click('#exp-clear');
@@ -558,6 +637,8 @@ try {
   await click('#confirm');
   await eventually(() => visible('#exp-empty'),'cleared project experience');
   assert.equal((await experienceActions()).at(-1).operation,'clear');
+  await click('#exp-workflows');
+  assert.ok(await visible('#exp-skills-empty') && !await visible('#exp-clear'));
   await click('#exp-close');
   await resize(1440,900);
   assert.ok(await visible('#environment-open'));

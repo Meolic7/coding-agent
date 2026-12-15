@@ -315,14 +315,28 @@ dialog::backdrop { background:rgb(0 0 0 / .4) }
 #exp-state { font-weight:600 }
 #exp-state[data-active=true] { color:var(--success) }
 #exp-history { margin-top:18px; padding-top:12px; border-top:1px solid var(--line) }
-#exp-count { margin-inline-start:4px; font-weight:400 }
-#exp-list { padding:0; margin:6px 0 0; list-style:none; max-height:34dvh; overflow:auto; scrollbar-width:thin }
+#exp-history header { flex-wrap:wrap; gap:4px }
+#exp-views { display:flex; flex-wrap:wrap; gap:12px }
+#exp-views button { padding:6px 0; border:0; border-bottom:2px solid transparent; border-radius:0; color:var(--muted) }
+#exp-views button[aria-pressed=true] { color:var(--ink); font-weight:600; border-color:var(--ink) }
+#exp-views span { margin-inline-start:2px; font-size:12px; font-weight:400 }
+#exp-list,#exp-skill-list { padding:0; margin:6px 0 0; list-style:none; max-height:34dvh; overflow:auto; scrollbar-width:thin }
+#exp-skill-list li { border-top:1px solid var(--line); padding:10px 0 }
+#exp-skill-list h4 { margin:0; font:600 13px var(--mono) }
+#exp-skill-list > li > details { margin-top:4px }
+#exp-skill-list summary { padding:4px; outline-offset:-2px }
+#exp-skill-list details[data-status=active] > summary { color:var(--success) }
+#exp-skill-list details[data-status=pending] > summary { font-weight:600 }
+#exp-skill-list pre { white-space:pre-wrap; margin:4px 0 8px; padding:10px; font:13px/1.65 var(--mono); background:var(--rail) }
+#exp-skill-list .dialog-actions { margin:4px 0 10px }
+#exp-skill-list button { font-size:13px; border-color:var(--line) }
+#exp-skills > .muted { margin-block:10px }
 #exp-list li { border-top:1px solid var(--line); padding:10px 0; display:flex; align-items:start; gap:10px }
 #exp-list details { flex:1; min-width:0 }
 #exp-list summary { padding-inline:3px }
 #exp-list summary:focus-visible { outline-offset:-2px }
 #exp-list .exp-reflection { white-space:pre-line; background:var(--rail); padding:8px 10px; margin:8px 0 }
-#exp-list code { font-size:12px; white-space:pre-wrap }
+#exp-history code { font-size:12px; white-space:pre-wrap }
 #exp-list button,#experience footer button,#exp-clear { flex:none; font-size:13px }
 #exp-list button:hover:enabled,#exp-clear:hover:enabled,#exp-error { color:var(--error) }
 #experience footer button { border-color:var(--line) }
