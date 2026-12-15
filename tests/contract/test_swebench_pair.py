@@ -199,7 +199,7 @@ def solver_arms(paired, tmp_path, monkeypatch):
         encoding="utf-8",
     )
     environment(monkeypatch)
-    streams = (stream for _ in range(4) for stream in (edit(CREATE), final(), final()))
+    streams = (stream for _ in range(6) for stream in (edit(CREATE), final(), final()))
 
     def wire_reply(request):
         assert b"private grader sentinel" not in request.content
@@ -399,6 +399,149 @@ def test_verified_baseline_reused_across_axes_only_for_one_real_change(
     both = arm("both", "tool_result_format", 'system_prompt_version=8\ntool_result_format="lean"\n')
     with pytest.raises(ValueError, match="one varied setting"):
         paired.assess_pair(baseline, both)
+
+
+def test_optimizer_mines_live_dev_then_freezes_one_winner_and_rechecks_on_export(
+    paired, solver_arms, tmp_path, monkeypatch, capsys
+):
+    import optimize
+
+    options, ids = solver_arms
+    monkeypatch.setattr(paired, "ROOT", options.runtime)
+    rows = paired.read(options.dataset)
+    held = []
+    for row in rows:
+        iid = row["instance_id"].replace("demo", "other")
+        held.append({**row, "instance_id": iid, "problem_statement": "Fix " + iid})
+    suite = paired.read(paired.SUITE)
+    suite["holdout"] = {
+        r["instance_id"]: {
+            "issue_sha256": paired.digest(r["problem_statement"].encode()),
+            "base_commit": r["base_commit"],
+        }
+        for r in held
+    }
+    paired.save(paired.SUITE, suite)
+    paired.save(options.dataset, rows + held)
+    resources = paired.read(options.resources)
+    resources.update({iid: resources[ids[0]] for iid in suite["holdout"]})
+    paired.save(options.resources, resources)
+    original = options.config.read_bytes()
+    out = tmp_path / "cycle"
+    started = []
+
+    def grade(arm, *, python, timeout):
+        assert python == Path(sys.executable) and timeout > 0
+        started.append((arm.parent.name, arm.name))
+        if arm.parent.name == "holdout":
+            assert paired.read(out / "selection.json")["winner"] == "candidate-2"
+        prediction = json.loads((arm / "predictions.jsonl").read_text().splitlines()[0])
+        logs = arm / "logs"
+        iid = prediction["instance_id"]
+        evidence = logs / prediction["model_name_or_path"] / iid
+        evidence.mkdir(parents=True)
+        paired.save(evidence / "report.json", {iid: {"resolved": arm.name == "candidate-2"}})
+        (evidence / "patch.diff").write_bytes(prediction["model_patch"].encode())
+        return logs
+
+    monkeypatch.setattr(optimize.optimizer_grader, "preflight", lambda _: None)
+    monkeypatch.setattr(optimize.optimizer_grader, "grade", grade)
+
+    def cli(*argv):
+        capsys.readouterr()
+        monkeypatch.setattr(sys, "argv", ["optimize", *map(str, argv)])
+        optimize.main()
+        return json.loads(capsys.readouterr().out)
+
+    run_args = [
+        "run",
+        "--out",
+        out,
+        "--config",
+        options.config,
+        "--dataset",
+        options.dataset,
+        "--resources",
+        options.resources,
+        "--grader-python",
+        sys.executable,
+        "--token-limit",
+    ]
+    with pytest.raises(SystemExit):
+        cli(*run_args, 500000)
+    with pytest.raises(SystemExit):
+        cli(*run_args, 499999, "--live")
+    paired.save(options.resources, {i: resources[i] for i in ids})
+    with pytest.raises(SystemExit):
+        cli(*run_args, 500000, "--live")
+    paired.save(options.resources, resources)
+    assert not started and not out.exists()
+    result = cli(*run_args, 500000, "--live")
+    assert started == [
+        ("dev", "baseline"),
+        ("dev", "candidate-1"),
+        ("dev", "candidate-2"),
+        ("holdout", "baseline"),
+        ("holdout", "candidate-2"),
+    ]
+    assert result["decision"] == "review_candidate"
+    assert result["dev"]["candidate-2"]["gains"] == ids[:1]
+    assert "private grader sentinel" not in str(result)
+    assert paired.read(out / "plan.json")["history"] == {"unresolved": 1, "empty": 1}
+    rerun = cli(
+        "plan",
+        "--dev",
+        out / "dev/baseline",
+        out / "dev/baseline/logs",
+        "--config",
+        options.config,
+        "--out",
+        tmp_path / "rerun",
+    )
+    assert rerun == paired.read(out / "plan.json")
+    assert cli("review", out) == result
+    assert len(started) == 5
+    export = tmp_path / "approved.json"
+    cli("review", out, "--export", export)
+    assert optimize.profile(export).model.system_prompt_version == 7
+    assert options.config.read_bytes() == original
+    with pytest.raises(SystemExit):
+        cli("review", out, "--export", export)
+
+    saved = paired.read(out / "report.json")
+    paired.save(out / "report.json", {**saved, "decision": "keep_baseline"})
+    with pytest.raises(SystemExit):
+        cli("review", out)
+    paired.save(out / "report.json", saved)
+    patch = next((out / "holdout/candidate-2/logs").rglob("patch.diff"))
+    patch.write_bytes(b"tampered")
+    with pytest.raises(SystemExit):
+        cli("review", out, "--export", tmp_path / "untrusted.json")
+    assert not (tmp_path / "untrusted.json").exists() and len(started) == 5
+
+
+def test_optimizer_stops_before_the_next_task_on_missing_receipts(
+    paired, solver_arms, tmp_path, monkeypatch
+):
+    options, ids = solver_arms
+    original = paired.subprocess.run
+
+    def lose_receipt(argv, *, stdout, **kwargs):
+        import io
+
+        output = io.BytesIO()
+        original(argv, stdout=output, **kwargs)
+        summary = json.loads(output.getvalue())
+        summary["model_requests"] = []
+        summary["run"]["model_turns"] = 0
+        stdout.write(json.dumps(summary).encode())
+
+    monkeypatch.setattr(paired.subprocess, "run", lose_receipt)
+    paired.run_arm(options, stop_on_unknown_usage=True)
+    info = paired.read(options.out / ids[0] / "attempt.json")
+    assert not info["complete_usage"]
+    assert not (options.out / ids[1]).exists()
+    assert paired.score(options.out, tmp_path / "logs")["outcomes"][ids[1]] == "not_recorded"
 
 
 def test_compare_counts_missing_evidence_and_rejects_changed_controls(paired, tmp_path):
