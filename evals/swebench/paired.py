@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 from collections import Counter
@@ -13,6 +14,7 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
 SUITE = Path(__file__).with_name("paired-suite.json")
+STRATEGIES = ("model.system_prompt_version", "model.tool_result_format")
 
 
 def read(path):
@@ -29,6 +31,28 @@ def digest(value):
 
 def fingerprint(data):
     return digest(json.dumps(data, sort_keys=True, ensure_ascii=True).encode())
+
+
+def strategy_controls(profile, vary):
+    """Only remove the declared setting. Its default may be absent from serialized TOML."""
+    if profile.memory or profile.mcp_servers or profile.visual:
+        raise ValueError("Strategy trials require isolated runs without memory, MCP or vision")
+    if not profile.model or not profile.run.max_total_tokens or vary not in STRATEGIES:
+        raise ValueError("Expected a model, a token budget and one supported strategy")
+    config = profile.model_dump(mode="json")
+    setting = vary.split(".")[1]
+    config["model"].pop(setting, None)
+    return config, getattr(profile.model, setting)
+
+
+def check_splits():
+    suite = read(SUITE)
+    dev, holdout = suite["dev"], suite["holdout"]
+    issues = {row["issue_sha256"] for row in dev.values()}
+    if not dev.keys().isdisjoint(holdout) or any(
+        row["issue_sha256"] in issues for row in holdout.values()
+    ):
+        raise ValueError("Development and holdout cases overlap")
 
 
 def git(project, *args):
@@ -238,6 +262,10 @@ def run_arm(args):
     if profile.model is None or profile.run.max_total_tokens is None:
         raise ValueError("Configure a model and per-issue max_total_tokens in the TOML")
     config = profile.model_dump(mode="json")
+    varied = None
+    if args.vary in STRATEGIES:
+        config, varied = strategy_controls(profile, args.vary)
+        check_splits()
     model = config["model"]
     model_id = os.environ[model.get("model_env", "HARNESS_MODEL_ID")]
     url = os.environ[model.get("base_url_env", "HARNESS_MODEL_BASE_URL")]
@@ -246,7 +274,6 @@ def run_arm(args):
     revision = git(runtime, "rev-parse", "HEAD")
     if git(runtime, "status", "--porcelain", "--", "src/coding_harness"):
         raise ValueError("Commit the runtime being evaluated first")
-    varied = None
     if args.vary == "parallel_investigation":
         varied = config.pop("parallel_investigation", False)
     elif args.vary == "context.strategy":
@@ -272,7 +299,7 @@ def run_arm(args):
         "images": images,
         "config": fingerprint(config),
         "model": model_id,
-        "endpoint_hash": digest(url.encode()),
+        "endpoint_hash": digest((url.rstrip("/") if args.vary in STRATEGIES else url).encode()),
         "vary": args.vary,
     }
     if prompt_mode != "baseline":
@@ -285,6 +312,8 @@ def run_arm(args):
     )
     save(args.out / "grader-dataset.json", rows)
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": str(runtime / "src")}
+    if args.vary in STRATEGIES:
+        env = {key: value for key, value in env.items() if not key.startswith("HARNESS_DESKTOP_")}
     with (args.out / "predictions.jsonl").open("x", encoding="utf-8", newline="\n") as predictions:
         for row in rows:
             iid, issue = row["instance_id"], task_text(args.split, row, prompt_mode=prompt_mode)
@@ -399,6 +428,106 @@ def compare(arms):
     return result
 
 
+def _strategy_arm(arm, logs, split, seen):
+    from coding_harness.config import Config
+    from coding_harness.evolution.strategy import Trial, receipt
+
+    metadata = read(arm / "arm.json")
+    controls = metadata["controls"]
+    if (
+        controls["split"] != split
+        or controls.get("exclude_test_patches")
+        or not re.fullmatch("harness-[a-f0-9]{32}", metadata["label"])
+        or metadata["label"] in seen
+        or not re.fullmatch("[a-f0-9]{40,64}", metadata["revision"])
+    ):
+        raise ValueError("Expected distinct runs with raw patches on the requested split")
+    seen.add(metadata["label"])
+    try:
+        profile = Config.model_validate_json((arm / "solver.json").read_bytes())
+    except ValueError:
+        raise ValueError("Invalid frozen solver profile") from None
+    config, value = strategy_controls(profile, controls["vary"])
+    dataset = read(arm / "grader-dataset.json")
+    rows = select_cases(split, dataset)
+    if (
+        dataset != rows
+        or controls["instances"] != [row["instance_id"] for row in rows]
+        or controls["dataset"] != fingerprint(rows)
+        or controls["config"] != fingerprint(config)
+        or metadata["varied_value"] != value
+    ):
+        raise ValueError("Changed dataset, model configuration, budget or varied value")
+    outcomes = score(arm, logs)["outcomes"]
+    trials = {}
+    for row in rows:
+        iid = row["instance_id"]
+        folder = arm / iid
+        if outcomes[iid] == "not_recorded":
+            trials[iid] = Trial("not_recorded", None)
+            continue
+        issue = task_text(split, row, prompt_mode=controls.get("prompt_mode", "baseline"))
+        info, patch = candidate(folder, issue)
+        info["patch_sha256"] = digest(patch.encode())
+        if info != read(folder / "attempt.json"):
+            raise ValueError(f"{iid}: attempt differs from solver evidence")
+        usage = None
+        if info["export"] in {"empty", "submitted"}:
+            run_id = read(folder / "agent.json")["run"]["run_id"]
+            if run_id in seen:
+                raise ValueError("Reused solver run")
+            seen.add(run_id)
+            usage = receipt(
+                folder / "state",
+                run_id,
+                issue,
+                profile,
+                controls["images"][iid],
+                controls["model"],
+                controls["endpoint_hash"],
+            )
+            if (usage.tokens, usage.complete) != (info["known_tokens"], info["complete_usage"]):
+                raise ValueError(f"{iid}: usage differs from solver ledger")
+        trials[iid] = Trial(outcomes[iid], usage)
+    return metadata, trials, profile.pricing is not None
+
+
+def _evaluate_split(arms, split, seen):
+    from coding_harness.evolution.strategy import assess
+
+    if len(arms) != 2:
+        raise ValueError(f"Supply exactly two {split} arms, baseline first")
+    before, after = [_strategy_arm(arm, logs, split, seen) for arm, logs in arms]
+    a, b = before[0], after[0]
+    if (
+        a["controls"] != b["controls"]
+        or a["revision"] != b["revision"]
+        or a["varied_value"] == b["varied_value"]
+    ):
+        raise ValueError("Expected one varied setting on the same revision and controls")
+    strategy = {k: a["controls"][k] for k in ("model", "config", "endpoint_hash", "vary")}
+    strategy["prompt_mode"] = a["controls"].get("prompt_mode", "baseline")
+    strategy.update(revision=a["revision"], baseline=a["varied_value"], candidate=b["varied_value"])
+    return strategy, assess(before[1], after[1], priced=before[2])
+
+
+def evaluate(dev, holdout=None):
+    """Only consult the disjoint holdout after a development win; never publish a change."""
+    check_splits()
+    seen = set()
+    strategy, result = _evaluate_split(dev, "dev", seen)
+    report = {"strategy": strategy, "dev": result, "decision": "keep_baseline"}
+    if result["passed"]:
+        report["decision"] = "evaluate_holdout"
+        if holdout:
+            frozen, acceptance = _evaluate_split(holdout, "holdout", seen)
+            if frozen != strategy:
+                raise ValueError("Holdout did not use the frozen development strategies")
+            report["holdout"] = acceptance
+            report["decision"] = "review_candidate" if acceptance["passed"] else "keep_baseline"
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -407,7 +536,12 @@ def main():
     run.add_argument("--runtime", type=Path, default=ROOT, help="Harness Git checkout to execute")
     run.add_argument(
         "--vary",
-        choices=["parallel_investigation", "context.strategy", "model.deepseek_thinking"],
+        choices=[
+            "parallel_investigation",
+            "context.strategy",
+            "model.deepseek_thinking",
+            *STRATEGIES,
+        ],
         help="Declare a single configuration setting for same-revision comparisons",
     )
     run.add_argument(
@@ -432,15 +566,35 @@ def main():
         action="append",
         required=True,
     )
+    gate = commands.add_parser("evaluate", help="Check a frozen strategy pair offline")
+    for split in ("dev", "holdout"):
+        gate.add_argument(
+            "--" + split,
+            nargs=2,
+            metavar=("ARM_DIR", "GRADER_RUN_LOG_DIR"),
+            type=Path,
+            action="append",
+            required=split == "dev",
+            help="Supply twice, baseline first",
+        )
     args = parser.parse_args()
     try:
         if args.command == "run":
             run_arm(args)
+        elif args.command == "evaluate":
+            print(json.dumps(evaluate(args.dev, args.holdout), indent=2))
         elif len(args.arm) in (1, 2):
             print(json.dumps(compare(args.arm), indent=2))
         else:
             parser.error("Use one arm or one baseline/candidate pair")
-    except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as exc:
+    except (
+        KeyError,
+        TypeError,
+        ValueError,
+        OSError,
+        sqlite3.Error,
+        subprocess.CalledProcessError,
+    ) as exc:
         parser.exit(2, f"paired: {exc}\n")
 
 

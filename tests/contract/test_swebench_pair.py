@@ -129,7 +129,8 @@ def test_lite_rejects_unverified_input_before_extraction(paired, tmp_path, monke
     assert not (out / "resources.json").exists()
 
 
-def test_paired_runner_through_cli_and_patch_bound_score(paired, tmp_path, monkeypatch):
+@pytest.fixture
+def solver_arms(paired, tmp_path, monkeypatch):
     project = tmp_path / "project"
     project.mkdir()
     package = project / "src" / "coding_harness"
@@ -198,7 +199,7 @@ def test_paired_runner_through_cli_and_patch_bound_score(paired, tmp_path, monke
         encoding="utf-8",
     )
     environment(monkeypatch)
-    streams = iter([edit(CREATE), final(), final()])
+    streams = (stream for _ in range(4) for stream in (edit(CREATE), final(), final()))
 
     def wire_reply(request):
         assert b"private grader sentinel" not in request.content
@@ -229,6 +230,11 @@ def test_paired_runner_through_cli_and_patch_bound_score(paired, tmp_path, monke
     monkeypatch.setattr(
         paired, "subprocess", SimpleNamespace(check_output=subprocess.check_output, run=dispatch)
     )
+    return options, ids
+
+
+def test_paired_runner_through_cli_and_patch_bound_score(paired, tmp_path, solver_arms):
+    options, ids = solver_arms
     paired.run_arm(options)
     predictions = [
         json.loads(line)
@@ -250,6 +256,118 @@ def test_paired_runner_through_cli_and_patch_bound_score(paired, tmp_path, monke
     (evidence / "patch.diff").write_bytes(b"other candidate")
     with pytest.raises(ValueError, match="grader patch differs"):
         paired.score(options.out, logs)
+
+
+def test_strategy_evaluation_rechecks_real_cli_arms_and_gates_holdout(
+    paired, tmp_path, solver_arms, monkeypatch, capsys
+):
+    options, ids = solver_arms
+    suite = paired.read(paired.SUITE)
+    suite["holdout"] = {i.replace("demo", "other"): suite["dev"][i] for i in ids}
+    paired.save(paired.SUITE, suite)
+    with pytest.raises(ValueError, match="overlap"):
+        paired.evaluate([])
+    suite["holdout"] = {
+        i: {**pin, "issue_sha256": paired.digest(f"Fix {i}".encode())}
+        for i, pin in suite["holdout"].items()
+    }
+    paired.save(paired.SUITE, suite)
+    settings = (
+        '[pricing]\nmodel="cli-fixture"\ninput_per_million="1"\noutput_per_million="1"\n'
+        'source="test"\nvalid_from="2020-01-01"\nvalid_until="2099-12-31"\n'
+        + options.config.read_text(encoding="utf-8")
+    )
+    options.vary = "model.system_prompt_version"
+    logs = tmp_path / "logs"
+
+    def run_pair(split):
+        options.split = split
+        pair = []
+        for version in (7, 8):
+            options.out = tmp_path / f"{split}-{version}"
+            options.config.write_text(settings + f"system_prompt_version={version}\n")
+            paired.run_arm(options)
+            metadata = paired.read(options.out / "arm.json")
+            iid = metadata["controls"]["instances"][0]
+            patch = json.loads((options.out / "predictions.jsonl").read_text().splitlines()[0])
+            evidence = logs / metadata["label"] / iid
+            evidence.mkdir(parents=True)
+            paired.save(evidence / "report.json", {iid: {"resolved": version == 8}})
+            (evidence / "patch.diff").write_bytes(patch["model_patch"].encode())
+            pair.append((options.out, logs))
+        return pair
+
+    dev = run_pair("dev")
+    assert paired.evaluate(dev)["decision"] == "evaluate_holdout"
+    with pytest.raises(ValueError, match="distinct runs"):
+        paired.evaluate(dev, dev)
+    with pytest.raises(ValueError, match="distinct runs"):
+        paired.evaluate([dev[0], dev[0]])
+    assert paired.evaluate(dev[::-1], [None])["decision"] == "keep_baseline"
+    rows = paired.read(options.dataset)
+    for row in rows:
+        row["instance_id"] = row["instance_id"].replace("demo", "other")
+        row["problem_statement"] = "Fix " + row["instance_id"]
+    paired.save(options.dataset, rows)
+    paired.save(
+        options.resources,
+        {i: {"project": "project", "image": report().image_id} for i in suite["holdout"]},
+    )
+    holdout = run_pair("holdout")
+    with pytest.raises(ValueError, match="frozen development"):
+        paired.evaluate(dev, holdout[::-1])
+    capsys.readouterr()
+    argv = ["paired", "evaluate"]
+    for split, pair in (("dev", dev), ("holdout", holdout)):
+        for folder, source in pair:
+            argv.extend(["--" + split, str(folder), str(source)])
+    monkeypatch.setattr(sys, "argv", argv)
+    paired.main()
+    result = json.loads(capsys.readouterr().out)
+    assert "private grader sentinel" not in str(result)
+    assert result["decision"] == "review_candidate"
+    assert result["dev"]["gains"] == ids[:1]
+    assert result["holdout"]["candidate"]["tokens_per_resolved"] == 36
+    assert result["holdout"]["candidate"]["usd_per_resolved"] == "0.000036"
+    assert result["dev"]["candidate"]["pass_rate"] == 0.5
+
+    path = dev[1][0] / "arm.json"
+    original = paired.read(path)
+    metadata = paired.read(path)
+    metadata["controls"]["model"] = "different"
+    paired.save(path, metadata)
+    with pytest.raises(ValueError, match="Unexpected solver"):
+        paired.evaluate(dev)
+    paired.save(path, original)
+    config = dev[1][0] / "solver.json"
+    profile = paired.read(config)
+    profile["run"]["max_total_tokens"] += 1
+    paired.save(config, profile)
+    with pytest.raises(ValueError, match="budget"):
+        paired.evaluate(dev)
+
+
+def test_strategy_controls_isolate_memory_and_preserve_other_settings(paired, solver_arms):
+    from coding_harness.config import load_config
+
+    options, _ = solver_arms
+    config = load_config(options.config, options.config)
+    vary = "model.tool_result_format"
+    default, version = paired.strategy_controls(config, vary)
+    assert version == "full"
+    lean = config.model.model_copy(update={"tool_result_format": "lean"})
+    assert paired.strategy_controls(config.model_copy(update={"model": lean}), vary) == (
+        default,
+        "lean",
+    )
+    with options.config.open("a", encoding="utf-8") as f:
+        f.write(
+            '[context]\nstrategy="none"\nmax_input_tokens=2048\n[memory]\nmode="observed_all"\n'
+        )
+    options.vary = vary
+    with pytest.raises(ValueError, match="without memory"):
+        paired.run_arm(options)
+    assert not options.out.exists()
 
 
 def test_compare_counts_missing_evidence_and_rejects_changed_controls(paired, tmp_path):
