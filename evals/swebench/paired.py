@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
@@ -428,7 +429,15 @@ def compare(arms):
     return result
 
 
-def _strategy_arm(arm, logs, split, seen):
+@dataclass(frozen=True)
+class StrategyArm:
+    metadata: dict
+    trials: dict
+    profile: object
+
+
+def strategy_arm(arm, logs, split, seen):
+    """Rebuild one scored arm from the raw patch, ledger and pinned task evidence."""
     from coding_harness.config import Config
     from coding_harness.evolution.strategy import Trial, receipt
 
@@ -489,26 +498,32 @@ def _strategy_arm(arm, logs, split, seen):
             if (usage.tokens, usage.complete) != (info["known_tokens"], info["complete_usage"]):
                 raise ValueError(f"{iid}: usage differs from solver ledger")
         trials[iid] = Trial(outcomes[iid], usage)
-    return metadata, trials, profile.pricing is not None
+    return StrategyArm(metadata, trials, profile)
+
+
+def assess_pair(before, after):
+    """Compare to one verified baseline even across different optimization axes."""
+    from coding_harness.evolution.strategy import assess
+
+    a, b = before.metadata, after.metadata
+    # A baseline was recorded under just one --vary. Derive the other comparison
+    # fingerprint from its verified *full* profile; never edit solver.json or arm.json.
+    vary = b["controls"]["vary"]
+    config, value = strategy_controls(before.profile, vary)
+    controls = {**a["controls"], "vary": vary, "config": fingerprint(config)}
+    if controls != b["controls"] or a["revision"] != b["revision"] or value == b["varied_value"]:
+        raise ValueError("Expected one varied setting on the same revision and controls")
+    strategy = {k: controls[k] for k in ("model", "config", "endpoint_hash", "vary")}
+    strategy["prompt_mode"] = controls.get("prompt_mode", "baseline")
+    strategy.update(revision=a["revision"], baseline=value, candidate=b["varied_value"])
+    return strategy, assess(before.trials, after.trials, priced=before.profile.pricing is not None)
 
 
 def _evaluate_split(arms, split, seen):
-    from coding_harness.evolution.strategy import assess
-
     if len(arms) != 2:
         raise ValueError(f"Supply exactly two {split} arms, baseline first")
-    before, after = [_strategy_arm(arm, logs, split, seen) for arm, logs in arms]
-    a, b = before[0], after[0]
-    if (
-        a["controls"] != b["controls"]
-        or a["revision"] != b["revision"]
-        or a["varied_value"] == b["varied_value"]
-    ):
-        raise ValueError("Expected one varied setting on the same revision and controls")
-    strategy = {k: a["controls"][k] for k in ("model", "config", "endpoint_hash", "vary")}
-    strategy["prompt_mode"] = a["controls"].get("prompt_mode", "baseline")
-    strategy.update(revision=a["revision"], baseline=a["varied_value"], candidate=b["varied_value"])
-    return strategy, assess(before[1], after[1], priced=before[2])
+    before, after = [strategy_arm(arm, logs, split, seen) for arm, logs in arms]
+    return assess_pair(before, after)
 
 
 def evaluate(dev, holdout=None):

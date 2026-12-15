@@ -370,6 +370,37 @@ def test_strategy_controls_isolate_memory_and_preserve_other_settings(paired, so
     assert not options.out.exists()
 
 
+def test_verified_baseline_reused_across_axes_only_for_one_real_change(
+    paired, solver_arms, tmp_path
+):
+    options, _ = solver_arms
+    suite = paired.read(paired.SUITE)
+    paired.save(paired.SUITE, {**suite, "holdout": {}})
+    initial = options.config.read_text()
+    seen = set()
+
+    def arm(name, axis, settings):
+        options.vary = "model." + axis
+        options.out = tmp_path / name
+        options.config.write_text(initial + settings, encoding="utf-8")
+        paired.run_arm(options)
+        return paired.strategy_arm(options.out, tmp_path / "logs", "dev", seen)
+
+    baseline = arm("baseline", "system_prompt_version", "system_prompt_version=7\n")
+    original = (options.out / "arm.json").read_bytes()
+    variant = arm(
+        "balanced", "tool_result_format", 'system_prompt_version=7\ntool_result_format="balanced"\n'
+    )
+    strategy, assessment = paired.assess_pair(baseline, variant)
+    assert strategy["vary"] == "model.tool_result_format"
+    assert strategy["baseline"] == "full" and strategy["candidate"] == "balanced"
+    assert assessment["reason"] == "incomplete_evidence"
+    assert (tmp_path / "baseline/arm.json").read_bytes() == original
+    both = arm("both", "tool_result_format", 'system_prompt_version=8\ntool_result_format="lean"\n')
+    with pytest.raises(ValueError, match="one varied setting"):
+        paired.assess_pair(baseline, both)
+
+
 def test_compare_counts_missing_evidence_and_rejects_changed_controls(paired, tmp_path):
     arms = []
     ids = ["one", "two"]
