@@ -26,6 +26,7 @@ class Candidate:
     created: datetime
     uses: int = 0
     occurrences: int = 1
+    feedback: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -68,7 +69,8 @@ def importance(item: Candidate, now: datetime) -> float:
     frequency = min(4, max(0, item.occurrences - 1)) / 4
     uses = min(5, max(0, item.uses)) / 5
     decay = math.exp2(-2 * _age(item, now) / _TTL[item.kind])
-    return (0.7 + 0.2 * frequency + 0.1 * uses) * decay
+    weight = 0.7 + 0.2 * frequency + 0.1 * uses + item.feedback
+    return min(1.0, max(0.0, weight)) * decay
 
 
 _INTENTS = {

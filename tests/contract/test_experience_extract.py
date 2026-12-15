@@ -37,17 +37,17 @@ SOURCE = "src/calculator.py"
 
 
 class Trace:
-    def __init__(self, state: Path, store: SQLiteStore, project: Path) -> None:
+    def __init__(self, state: Path, store: SQLiteStore, project: Path, task: str = SECRET) -> None:
         self.state = state
         self.store = store
         self.project_id = content_hash(str(project.resolve()))
         self.run = Application.initialize_run(
-            store, SECRET, Budget(), content_hash("model"), self.project_id, "docker"
+            store, task, Budget(), content_hash("model"), self.project_id, "docker"
         )
         self.rid = self.run.run_id
         self.root = state / "runs" / self.rid
         self.files = {SOURCE: "old", "tests/test_value.py": "# test"}
-        project.mkdir()
+        project.mkdir(exist_ok=True)
         for name, text in self.files.items():
             path = project / name
             path.parent.mkdir(parents=True, exist_ok=True)

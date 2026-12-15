@@ -130,6 +130,7 @@ class ExperienceContext:
                             {
                                 "kind": x.entry.kind,
                                 "summary": x.entry.summary,
+                                "reflection": x.entry.lesson,
                                 "source": x.entry.source,
                             }
                             for x in proposed
@@ -168,6 +169,7 @@ class ExperienceContext:
                         "kind": x.entry.kind,
                         "source": x.entry.source,
                         "summary": x.entry.summary,
+                        "reflection": x.entry.lesson,
                         "score": x.score,
                         "relevance": x.relevance,
                         "importance": x.importance,

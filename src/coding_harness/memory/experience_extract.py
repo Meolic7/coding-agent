@@ -6,8 +6,10 @@ import re
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import Literal
 
 from coding_harness.contracts.types import (
+    Contract,
     Event,
     Run,
     RunStatus,
@@ -21,6 +23,27 @@ from coding_harness.state.sqlite import SQLiteStore
 from coding_harness.tools.schema import DesktopCheckCommand, ListFiles, normalize
 
 
+class CheckEvidence(Contract):
+    """Only the normalized, allowlisted command. Never copy free-form tool arguments."""
+
+    kind: Literal["test", "build"]
+    argv: tuple[str, ...]
+    cwd: str
+    code: int
+    marker: str
+
+    def outcome(self) -> Literal["passed", "detected", "invalid"] | None:
+        if self.code == 0:
+            return "passed"
+        if self.argv[:1] == ("pytest",) or self.argv[:3] == ("python", "-m", "pytest"):
+            if self.code == 1:
+                return "detected"
+            if self.code in (4, 5):
+                return "invalid"
+        # Interrupts and ambiguous failures are not evidence against a workflow.
+        return None
+
+
 @dataclass(frozen=True)
 class Observation:
     kind: str
@@ -31,6 +54,7 @@ class Observation:
     image_id: str
     policy_revision: str
     evidence_hash: str
+    check: CheckEvidence | None = None
 
 
 @dataclass(frozen=True)
@@ -311,7 +335,13 @@ def _extract(store: SQLiteStore, state: Path, project_id: str, run_id: str) -> l
 
     observations = []
 
-    def add(kind: str, summary: str, terms: tuple[str, ...], proofs: tuple[_Proof, ...]) -> None:
+    def add(
+        kind: str,
+        summary: str,
+        terms: tuple[str, ...],
+        proofs: tuple[_Proof, ...],
+        check: CheckEvidence | None = None,
+    ) -> None:
         if len(summary) > 480:
             return
         digest = content_hash(final + run.status.value + "".join(p.digest for p in proofs))
@@ -325,6 +355,7 @@ def _extract(store: SQLiteStore, state: Path, project_id: str, run_id: str) -> l
                 base,
                 run.policy_revision,
                 digest,
+                check,
             )
         )
 
@@ -407,7 +438,16 @@ def _extract(store: SQLiteStore, state: Path, project_id: str, run_id: str) -> l
                 ),
                 None,
             )
-            add(*_describe(last, previous, edits))
+            evidence = CheckEvidence(
+                kind="test" if last.kind == "test" else "build",
+                argv=tuple(last.command.argv),
+                cwd=last.command.cwd,
+                code=last.code,
+                marker=previous.marker
+                if previous and previous.code and not last.code
+                else last.marker,
+            )
+            add(*_describe(last, previous, edits), evidence)
     if run.status == RunStatus.COMPLETED:
         if edits:
             selected = tuple(sorted(edits))[:4]

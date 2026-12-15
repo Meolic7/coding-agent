@@ -16,7 +16,10 @@ from pydantic import AwareDatetime, Field
 
 from coding_harness.contracts.memory import Digest
 from coding_harness.contracts.types import Contract, content_hash, utc_now
+from coding_harness.memory.experience_extract import CheckEvidence
 from coding_harness.memory.experience_rank import Candidate, expired, importance
+from coding_harness.memory.feedback import Feedback
+from coding_harness.memory.skill_template import reflection
 
 CAPACITY = 64
 _SCHEMA = """
@@ -59,6 +62,12 @@ class Entry(Contract):
     occurrences: int = Field(default=1, ge=1)
     uses: int = Field(default=0, ge=0)
     last_use: str = ""
+    check: CheckEvidence | None = None
+    feedback: Feedback = Feedback()
+
+    @property
+    def lesson(self) -> str:
+        return reflection(self.kind, self.check.marker if self.check else "")
 
     @property
     def id(self) -> str:
@@ -79,13 +88,35 @@ class Entry(Contract):
 
     def candidate(self) -> Candidate:
         return Candidate(
-            self.id, self.kind, self.summary, self.terms, self.created, self.uses, self.occurrences
+            self.id,
+            self.kind,
+            self.summary,
+            self.terms,
+            self.created,
+            self.uses,
+            self.occurrences,
+            self.feedback.adjustment,
         )
 
     def matches(self, other: Entry) -> bool:
-        return self.model_dump(exclude={"occurrences", "uses", "last_use"}) == other.model_dump(
-            exclude={"occurrences", "uses", "last_use"}
-        )
+        exclude = {"occurrences", "uses", "last_use", "feedback"}
+        # Entries from before structured feedback have no command metadata.
+        if self.check is None:
+            exclude.add("check")
+        return self.model_dump(exclude=exclude) == other.model_dump(exclude=exclude)
+
+    def rechecked(self, item: Entry) -> Feedback:
+        if (
+            self.check
+            and item.check
+            and self.check.argv == item.check.argv
+            and self.check.cwd == item.check.cwd
+            and self.image_id == item.image_id
+            and self.environment == item.environment
+            and self.policy_revision == item.policy_revision
+        ):
+            return self.feedback.settle(item.source, item.check)
+        return self.feedback
 
 
 class ExperienceStore:
@@ -184,7 +215,17 @@ class ExperienceStore:
                 "IN (SELECT value FROM json_each(?))",
                 (self.project, json.dumps(run_ids)),
             )
-            if result.rowcount:
+            changed = bool(result.rowcount)
+            removed = set(run_ids)
+            for entry in self._rows(db):
+                if removed.intersection(entry.feedback.recent):
+                    entry = entry.model_copy(update={"feedback": entry.feedback.discard(removed)})
+                    db.execute(
+                        "UPDATE entries SET data=? WHERE project=? AND id=?",
+                        (entry.model_dump_json(), self.project, entry.id),
+                    )
+                    changed = True
+            if changed:
                 self._bump(db, self.project, self._settings(db).project_enabled)
 
     def _rows(self, db: sqlite3.Connection) -> list[Entry]:
@@ -230,6 +271,11 @@ class ExperienceStore:
                     raise ValueError("项目经验与当前项目不匹配。")
                 if expired(item.candidate(), now):
                     continue
+                if item.check:
+                    for key, row in after.items():
+                        updated = row.rechecked(item)
+                        if updated != row.feedback:
+                            after[key] = row.model_copy(update={"feedback": updated})
                 prior = after.get(item.id)
                 if prior:
                     if prior.source == item.source or prior.created > item.created:
@@ -239,6 +285,7 @@ class ExperienceStore:
                             "occurrences": prior.occurrences + 1,
                             "uses": prior.uses,
                             "last_use": prior.last_use,
+                            "feedback": prior.feedback,
                         }
                     )
                 after[item.id] = item
@@ -252,7 +299,9 @@ class ExperienceStore:
                 after = {v.id: v for v in top[:CAPACITY]}
             for key in before.keys() - after.keys():
                 db.execute("DELETE FROM entries WHERE project=? AND id=?", (self.project, key))
-            for key in changed & after.keys():
+            for key in after:
+                if before.get(key) == after[key]:
+                    continue
                 db.execute(
                     "INSERT OR REPLACE INTO entries VALUES(?,?,?)",
                     (self.project, key, after[key].model_dump_json()),
@@ -280,8 +329,14 @@ class ExperienceStore:
                 return False
             for item in entries:
                 prior = rows[item.id]
-                if prior.last_use != run_id:
-                    updated = prior.model_copy(update={"last_use": run_id, "uses": prior.uses + 1})
+                if prior.last_use != run_id and run_id not in prior.feedback.recent:
+                    updated = prior.model_copy(
+                        update={
+                            "last_use": run_id,
+                            "uses": prior.uses + 1,
+                            "feedback": prior.feedback.shown(run_id),
+                        }
+                    )
                     db.execute(
                         "UPDATE entries SET data=? WHERE project=? AND id=?",
                         (updated.model_dump_json(), self.project, item.id),

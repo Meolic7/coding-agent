@@ -53,6 +53,8 @@ def experience_action(state: Path, project: str | None, data: dict[str, Any]) ->
                 created=row.created.isoformat(),
                 uses=row.uses,
                 source=row.source,
+                reflection=row.lesson,
+                **(row.feedback.counts() if row.check else {}),
                 status="已过期"
                 if expired(candidate, now)
                 else "引用前重新校验"
