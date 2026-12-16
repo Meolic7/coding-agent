@@ -1,4 +1,6 @@
-# Windows PowerShell 验收
+# Windows 命令行与验收
+
+双击启动和使用图形界面的步骤见[桌面使用指南](DESKTOP.md)。本页记录如何在 PowerShell 中构建镜像、运行真实任务并核验写回。
 
 ## 运行第一个真实任务
 
@@ -95,7 +97,7 @@ GitHub Actions 的 Windows 离线任务运行同一入口和 unit/contract 套�
 ## Docker Desktop、导出和审批回写
 
 Docker Desktop 使用 Linux 容器与 WSL2 后端。在当前 Docker context 准备好本地固定执行镜像后，
-将实际 image ID 或仓库 digest 传给脚本。 [镜像构建](../README.md)
+将实际 image ID 或仓库 digest 传给脚本。详见[镜像构建](../docker/README.md)。
 
 构建或导入镜像后，在 PowerShell 中取其不可变 ID：
 
