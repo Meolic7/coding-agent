@@ -224,12 +224,11 @@ data, truncated = build_workspace_diff(
       level: "高分亮点",
       question: "工具越多越好吗？你在 SWE-bench 评测中遇到过“工具过多导致弱模型/非思考模型变差”的现象吗？怎么解决的？",
       answer: [
-        "<strong>绝对不是越多越好——我们有非常扎实的一手实测对比数据！</strong>",
-        "在 28 题 SWE-bench Lite 关闭思考模式（<code>deepseek-flash</code>）的配对评测中：极简工具的 <code>pi 1.5.2</code>（只有 <code>bash + edit</code>）总 Token 仅 12.4M，而我们 7 个强类型工具产生了 26 次 <code>INVALID_TOOL_ARGUMENTS</code>（其中 <code>search</code> 占 13 次）。",
-        "但一旦<strong>开启思考模式（8 题消融 <code>lite-upgrade-31</code>）</strong>，结构化工具优势立刻爆发：解决率从关闭思考的 3/8（37.5%）飙升至 <strong>5/8（62.5%）</strong>，并发只读达 58 批（+38.1%），<code>repo_map</code> 命中 4/8、<code>diagnostics</code> 命中 7/8，净新增解出 <code>pylint-7228</code> 且单题 Token 反而降低 23.6%！",
-        "<strong>工程对策：</strong> ① 对高频误用参数（如 <code>search</code> 的 <code>pattern</code> 别名、<code>def foo</code> 前缀、空 <code>path</code>）做确定性归一化降低非思考模型摩擦；② 外部 MCP 工具超过阈值自动切换 <code>search_tools</code> 延迟按需加载，不撑爆工具 Schema 上下文。"
+        "增加工具会改变模型的选择和每轮输入的长度。可以先检查模型用没用到新工具，以及调用失败的原因。",
+        "在早期 28 题中，<code>search</code> 有 13 次参数错误。为此增加了 <code>pattern</code> 别名、函数名前缀和空路径的规范化处理。工具数量较多时，也可以用 <code>search_tools</code> 按需加载 MCP 工具。",
+        "八题子集上，关闭思考的 balanced 版本通过 3 题，开启思考的 v7 版本通过 5 题。版本和模型设置同时变化，无法从这两次运行单独估计工具数量的影响。"
       ],
-      evidence: "README.md (L41-L60) · tools/schema.py (L301-L318) · mcp/registry.py (L91-L137)",
+      evidence: "evals/swebench/lite-pair-50.md · tools/schema.py · mcp/registry.py",
       followups: [
         "<strong>面试官追问：既然 <code>bash</code> 万能，为什么还要专门做 <code>read_file / search / edit_file / repo_map</code>？</strong><br>答：因为 <code>bash</code> 无法做细粒度只读并发（不知道一条 shell 命令有没有副作用）、无法挂 <code>ask_writes</code> 审批与 <code>plan_only</code> 只读策略、无法做编辑后精确语法 Hook 和 <code>content_hash</code> 乐观锁、也无法做有界分页与 OTLP 细粒度审计。"
       ]

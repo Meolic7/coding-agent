@@ -235,7 +235,7 @@ def read_only(cls, path: Path) -> SQLiteStore:
         "忽略取消请求直到整轮模型结束"
       ],
       answer: 1,
-      explain: "见 README.md 与 core/application.py:153-169：两阶段取消确认确保绝不在容器仍在写入时虚报取消成功。"
+      explain: "见 docs/CANCELLATION.md 和 core/application.py。控制器先记录取消请求，再核对相关容器是否已停止。"
     }
   ]
 });

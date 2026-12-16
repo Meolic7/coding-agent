@@ -185,9 +185,9 @@ if not request.done() and self.store.read_run(self.run_id).cancel_requested:
         "看 <code>runtime/subagent_workspace.py:85-90</code> 和 <code>142-155</code> 的经典 <code>asyncio.shield</code> 写法：",
         "1. 在发起 <code>docker volume create</code> 之前就先记下 <code>self.sessions[helper].volume = name</code> 并打上 <code>com.coding-harness.parent={parent_run_id}</code> 标签。",
         "2. 用 <code>await asyncio.shield(creation)</code> 包裹创建命令——如果期间外层收到 <code>CancelledError</code>，先 <code>await creation</code> 等 Docker daemon 返回确定结果（绝不半途丢弃 RPC），再 re-raise 触发外层 <code>finally: await self.workspace.close(helper)</code> 把刚创建的卷彻底删除！",
-        "这也是为什么我们的 Windows Docker Desktop 全量 52 项集成验收结束后，宿主机残留容器和卷严格为 <strong>0</strong>。"
+        "可在 Docker 集成测试中核对取消后的容器和克隆卷清理结果。"
       ],
-      evidence: "runtime/subagent_workspace.py (L84-L93, L142-L155) · README.md (L40)",
+      evidence: "runtime/subagent_workspace.py · tests/docker/test_subagent_volumes.py",
       followups: []
     }
   ],

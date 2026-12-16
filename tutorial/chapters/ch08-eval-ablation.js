@@ -43,9 +43,9 @@ window.TUTORIAL_CHAPTERS.push({
         sub: "SWE-bench 50题 vs pi\n4步消融 + local10",
         color: "#818cf8",
         detail: {
-          files: "README.md · swebench-results/lite-pair-50/compare_50.py",
-          role: "① local10 首次 10/10 + 30 项三对照验证评分器；② 50 题跨五仓同预算双边对照 pi 1.5.2（21/50 Raw / 22/50 Flt vs 19/50 / 20/50）；③ 10 题单变量消融（2/10→6/10）与 8 题思考模式消融（5/8=62.5%）。",
-          interviewPoint: "为什么一定要在 50 题大样本上双边同预算重跑？小样本容易受单题波动影响，50 题跨 5 个仓库全部追平或领先才能站稳脚跟！"
+          files: "evals/swebench/lite-pair-50.md · evals/swebench/lite-pair-50.csv",
+          role: "用 local10 的 30 项对照验证评分器，再按题号配对比较两个代理。50 题原始补丁通过数为 21 和 19，过滤测试变更后为 22 和 20。",
+          interviewPoint: "两边都通过 14 题，仅 Harness 通过 7 题，仅 pi 通过 5 题。每题只运行一次，怎样区分策略差异和模型波动？"
         }
       },
       {
@@ -161,14 +161,14 @@ if grade == "unresolved":
       level: "面试必问",
       question: "你怎么评估你的 Coding Agent 做得好不好？为什么不能只靠跑几个 Demo 或者看 Agent 自己说“测试全部通过”？",
       answer: [
-        "我们建立了<strong>三层可复现评测体系 + 离线归因闭环</strong>：",
-        "1. <strong>离线单测/契约测试（秒级）：</strong> 用 <code>ScriptedModel + InMemoryRunner</code> 覆盖协议、状态机、预算、审批与故障注入。",
-        "2. <strong>自建 local10 端到端防作弊开发集：</strong> 首次实测 10/10（20/20 评分测试通过，约 ¥0.0381），并且用独立 <code>DockerGrader</code> 先跑 30 项对照（10 原始全败 / 10 空候选全败 / 10 参考全过）证明评分器无假阳性，且禁用 <code>conftest.py</code> 与插件自动加载防作弊。",
-        "3. <strong>真实仓库 SWE-bench Lite 50 题双边对照 + 四步受控消融：</strong> 在 50 道跨五仓未见题目上与 <code>pi 1.5.2</code> 同条件对照，通过 <code>analyze_trajectories.py</code> 驱动 <code>search</code> 归一化、200 行读页、<code>workspace_diff</code> 与 <code>balanced</code> 尾偏压缩四步迭代，最终 50 题达成 <strong>42.0% Raw / 44.0% Flt</strong>（反超 <code>pi</code> +4.0 pp），8 题开思考消融达 <strong>62.5%</strong>！"
+        "三组检查分别回答不同的问题。",
+        "1. <strong>控制器是否按约定工作？</strong> 用 <code>ScriptedModel</code> 和 <code>InMemoryRunner</code> 检查流式协议、状态机、预算和审批，并模拟故障。",
+        "2. <strong>评分器能否区分候选？</strong> 在自建 local10 上，10 份原始代码和 10 份空补丁都被拒绝，10 份参考修复都通过。模型另行首次作答通过 20/20 个评分测试。",
+        "3. <strong>在真实仓库上表现如何？</strong> SWE-bench Lite 50 题子集上，原始补丁通过 21/50，对照 <code>pi 1.5.2</code> 通过 19/50。两组都包含失败时消耗的 token。"
       ],
-      evidence: "evaluation/docker_grader.py · scripts/analyze_trajectories.py · README.md",
+      evidence: "evaluation/docker_grader.py · scripts/analyze_trajectories.py · evals/swebench/lite-pair-50.md",
       followups: [
-        "<strong>面试官追问：50 题里你们通过率反超了 <code>pi 1.5.2</code>（21/50 vs 19/50），但总 Token 消耗比 <code>pi</code> 高（36.7M vs 22.2M），怎么解释这个权衡？</strong><br>答：<strong>主动拆解 trade-off 是高分关键！</strong> ① <code>pi</code> 只有 4 个极简工具（bash/read/edit/write），我们暴露 8 个强类型工具（含 <code>repo_map / diagnostics / workspace_diff</code>）且验证轮次更充分（均 37.2 轮 vs 32.3 轮）；② 得益于 <strong>96.62%</strong> 的 KV Cache 命中率，多出的主要是极廉价缓存命中输入，50 题总费用仅 <strong>$1.70</strong>（均 $0.034/题），换来了 <strong>+4.0 pp 解决率、更高补丁洁净度（如 flask-4992 原样一次通过而 pi 需滤测）以及强安全审计边界</strong>！"
+        "<strong>为什么 Harness 的总 token 比 pi 多了 65.5%？</strong><br>Harness 共发出 1,860 次请求，pi 发出 1,617 次。平均每次输入分别为 19,538 和 13,529 token。97.4% 的总量差额来自已命中缓存的输入。按同一历史单价估算，平均每通过一题分别花费 $0.081 和 $0.061。"
       ]
     },
     {
@@ -208,7 +208,7 @@ if grade == "unresolved":
         "Python 语法错误未修复"
       ],
       answer: 1,
-      explain: "见 README.md:50：28 题实现了 0 基础设施/导出/语法故障，但 100 万总 Token 上限不区分廉价缓存命中与新鲜输出，促使项目在 commit 41cce8d 新增 --max-cost-usd 精确美元预算控制。"
+      explain: "见 docs/TOKEN_EFFICIENCY.md。命中缓存的输入仍会消耗总 token 预算。提交 41cce8d 引入了 --max-cost-usd，可按配置价格另设费用上限。"
     },
     {
       q: "DockerGrader 运行评分 pytest 时，加上 --noconftest 和 -c /dev/null 的目的是？",
