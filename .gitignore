@@ -14,3 +14,7 @@ dist/
 *.db-*
 .harness/
 artifacts/
+
+# Local evaluation workspaces, model traces and grading logs
+/local10-results/
+/swebench-results/
