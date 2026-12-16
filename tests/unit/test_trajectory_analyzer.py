@@ -1,5 +1,7 @@
 import importlib.util
 import json
+from contextlib import closing
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -206,6 +208,19 @@ def _seed_run(
         return run.run_id
     finally:
         store.close()
+
+
+def test_analyze_state_dir_orders_agent_runs_and_excludes_grading(tmp_path):
+    latest = _seed_run(tmp_path)
+    with closing(SQLiteStore(tmp_path / "state.sqlite3")) as store:
+        run = store.read_run(latest)
+        earlier = run.created_at - timedelta(seconds=1)
+        for rid in ("run_z", "run_y"):
+            store.create_run(run.model_copy(update={"run_id": rid, "created_at": earlier}))
+        store.create_run(run.model_copy(update={"run_id": "run_grader", "purpose": "grader"}))
+
+    rows = analyzer.analyze_state_dir(tmp_path)
+    assert [row["run_id"] for row in rows] == ["run_y", "run_z", latest]
 
 
 def test_analyze_state_dir_and_failure_taxonomy(tmp_path):

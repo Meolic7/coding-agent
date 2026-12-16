@@ -16,6 +16,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from coding_harness.contracts.types import Run
 from coding_harness.state.sqlite import SQLiteStore
 
 READ_TOOLS = frozenset(
@@ -233,15 +234,10 @@ def analyze_run(
 
 def _list_agent_runs(db_path: Path) -> list[str]:
     with closing(SQLiteStore.read_only(db_path)) as store:
-        rows = store.db.execute(
-            "SELECT run_id FROM runs ORDER BY created_at ASC, run_id ASC"
-        ).fetchall()
-        run_ids: list[str] = []
-        for (rid,) in rows:
-            run = store.read_run(rid)
-            if run.purpose == "agent":
-                run_ids.append(rid)
-        return run_ids
+        rows = store.db.execute("SELECT data FROM runs")
+        runs = (Run.model_validate_json(data) for (data,) in rows)
+        ordered = sorted((run.created_at, run.run_id) for run in runs if run.purpose == "agent")
+        return [rid for _, rid in ordered]
 
 
 def analyze_state_dir(state_dir: Path, *, run_id: str | None = None) -> list[dict[str, Any]]:
