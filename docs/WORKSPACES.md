@@ -1,4 +1,4 @@
-# M1 工作区模块（部分实现）
+# 任务工作区与冻结补丁
 
 Runner、任务卷生命周期、硬超时、脚本 CLI 和监测已在 Windows Docker Desktop 的 Linux 引擎上运行。
 新任务卷需要本机 Docker CLI 和引擎支持命名卷的 `volume-subpath` 挂载。实测版本见 [Windows 验收](WINDOWS.md)。
@@ -8,8 +8,9 @@ Runner、任务卷生命周期、硬超时、脚本 CLI 和监测已在 Windows 
 Git HEAD、不加载项目模块、不运行 hooks/filter。输出包含 manifest.json 和以 SHA-256 命名的
 blobs。控制输出目录不能与项目重叠。没有成功 manifest 的部分目录不能用作有效快照。
 
-源目录遍历使用目录描述符及 O_NOFOLLOW，逐个核对文件类型、inode、hardlink 数和读取前后的
-元信息。排除凭据、.env 类文件、缓存、构建产物、链接、特殊文件和嵌套 Git 仓库，保留排除
+POSIX 目录遍历使用目录描述符及 O_NOFOLLOW，逐个核对文件类型、inode、hardlink 数和读取前后的
+元信息。[Windows 快照](../src/coding_harness/runtime/windows_snapshot.py)使用原生目录句柄、文件标识和版本检查。
+排除凭据路径、.env 类文件、缓存、构建产物、链接、特殊文件和嵌套 Git 仓库，保留排除
 清单。默认单文件 2 MiB、总量 100 MiB、10,000 个枚举项；大小写/路径类型碰撞拒绝。
 文件名排除无法发现所有源码中的秘密，不能等同于秘密扫描。
 
@@ -22,9 +23,7 @@ blobs。控制输出目录不能与项目重叠。没有成功 manifest 的部�
 与换行类型。二进制内容只提供差异提示，未实现回写。diff 默认上限 1 MiB；超限或无效归档
 均标记 complete=false，不得用于 apply。原项目不会被导出操作修改。
 
-当前安全快照需要 Linux/POSIX descriptor API；缺少该能力的平台明确拒绝。Windows 上相关
-新增测试会报告明确 skip 原因，保留 M0 的独立平台测试；这不代表 Windows 快照已支持。
-本轮在 Linux 上没有 skip，真实 Windows 保持 NOT_RUN_PLATFORM。
+缺少所需文件系统能力时，任务会停止。平台相关的验证结果见[Windows 验收](WINDOWS.md)。
 
 `runtime.docker_plan.create_plan` 只构造固定参数：非 root、断网、只读 rootfs、volume、
 内存/CPU/PID 限制、cap-drop、no-new-privileges、tmpfs、有限日志和可定位 labels。仅接受
@@ -49,7 +48,7 @@ pytest 等生成的缓存有界计数后忽略，不作为候选文件；敏感�
 
 Application 现通过 DockerWorkspace 协调显式取消。准备/导出与命令前后都有取消检查；
 创建或导入回复不确定时不确认 CANCELLED。确认阶段核对两个 Runner 的 RPC/实体、卷归属
-和最终资源 inventory。任务卷与已有证据保留，清理另记；完整恢复决策仍待后续实现。
+和最终资源 inventory。取消后保留任务卷与已有证据，清理另记。详见[中断恢复](RECOVERY.md)。
 
 脚本 CLI 已接通。工作区命令前后由只读 helper 测量，长命令执行期间每两秒测量；
 软限额为 200 MiB / 10,000 枚举项，不是磁盘硬配额。后置测量失败时命令的真实结果已经提交。
@@ -84,7 +83,7 @@ harness --state-dir PATH diff RUN_ID --json
 变更清单与原补丁文本。完整导出返回 FROZEN_DIFF。不完整导出返回 INCOMPLETE_DIFF，
 保留枚举失败或补丁截断的原因及可核实的内容。
 
-读取使用现有 POSIX 安全目录接口。变更和快照清单分别限制为 8 MiB，补丁上限 1 MiB。
+读取使用平台对应的安全目录接口。变更和快照清单分别限制为 8 MiB，补丁上限 1 MiB。
 固定子进程核对发生变更的文件内容并重新生成补丁，随后与 SQLite 事件及命令读取的
 产物比对。缺少已提交的导出或核对失败时退出 6，缺少安全读取能力的平台退出 4。
 

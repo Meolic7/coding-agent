@@ -1,8 +1,8 @@
-# 审查、审批与受控回写（M5 部分实现）
+# 审查、审批与受控回写
 
 当前提供 POSIX 和 Windows 的只读审查及方案准备。经显式审批，Linux 可进行文本回写和独立回滚，
 Windows 提供文本新建、原子更新、删除，以及对应的独立回滚。恢复核对、取消和多代续写
-保留已确认结果及逐文件日志。保留版本可独立审查、审批与清理，Windows 实机验收待运行。
+保留已确认结果及逐文件日志。保留版本可独立审查、审批与清理。已验证的场景见 [Windows 验收](WINDOWS.md)。
 
 ```sh
 harness --state-dir /CONTROL review-apply RUN_ID --project /ORIGINAL/PROJECT --json
@@ -14,7 +14,7 @@ harness --state-dir /CONTROL review-apply RUN_ID --project /ORIGINAL/PROJECT --j
 
 ## 来源和当前文件核对
 
-使用一致性只读 SQLite 快照，不升级数据库；当前读取 schema 3/4/5/6。来源必须为 Docker
+使用一致性只读 SQLite 快照，兼容 schema 3–7，不升级数据库。来源必须为 Docker
 agent 的 COMPLETED、FAILED 或 BUDGET_EXCEEDED，不能有取消、未决 attempt 或 incomplete
 清理状态。完整冻结快照、全部旧/新 blobs、change set 与 prepared/exported 审计的 ID/hash
 必须匹配。默认排除项可保留，其他不完整快照、截断 diff、损坏/缺失字节均拒绝。
@@ -140,7 +140,7 @@ file.intent 未有结果或操作中断时 files_written=null，保留 INTENT/�
 未知写入数量当零。固定 -I 工作进程具有 60 秒期限和 64 KiB 控制响应上限；退出/被回收后
 仅在操作锁空闲时将 APPLYING 标为 APPLY_INCOMPLETE，不继续文件操作。崩溃后再次 apply
 同样先标记未完成；CONFLICT/APPLY_INCOMPLETE 都拒绝普通重跑，不自动回滚、重放或清理。
-明确的恢复决策与回滚入口仍待后续实现，当前使用 inspect-apply 和保留材料人工核对。
+先用 `inspect-apply` 和[恢复核对](#中断后的只读恢复核对)检查保留材料，再决定是否续写或回滚。
 
 apply 退出 0 代表持久 APPLIED，3 待审批，4 平台不支持，6 为控制者活动/中断/未完成，
 7 为冲突/拒绝，2 为无效操作 ID，130 为持久 CANCELLED。Ctrl+C 不声明整个多文件应用
@@ -168,8 +168,8 @@ cancel/apply 只返回历史结果；之后再批准原请求也不能复活该�
 控制器已退出且锁空闲时，只有没有未决 INTENT 才确认取消，已确认写入计数仍可能大于零。
 存在未决意图或“审批已消费但无开始证据”时返回 RECOVERY_REQUIRED，未确定数量保持 null；
 不把未知副作用说成已确认取消。CANCELLED 明确表示停止后续派发，不表示恢复原文件；
-rollback_performed=false，原文件结果、实际旧版本和日志保留；已确认变更可另行准备回滚，
-未决恢复仍待实现。
+rollback_performed=false，原文件结果、实际旧版本和日志保留。已确认变更可另行准备回滚，
+未决文件需先[核对并登记观察决定](#登记未决回写的观察决定)。
 
 确认取消退出 130；待控制者或需恢复退出 6；已终结操作返回 0，参数错误退出 2。数据库
 无法保存停止请求时不确认取消。操作 flag 与唯一请求事件必须一致，损坏/伪造记录拒绝。

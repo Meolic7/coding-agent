@@ -1,4 +1,4 @@
-# 中断后的保守协调（M2 部分实现）
+# 中断后的协调与恢复
 
 ```sh
 harness --state-dir PATH resume RUN_ID --json

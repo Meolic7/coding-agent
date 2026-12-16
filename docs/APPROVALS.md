@@ -1,4 +1,4 @@
-# 通用审批契约（M2 部分实现）
+# 工具审批与续接
 
 ```sh
 harness --state-dir PATH approvals RUN_ID --json
@@ -28,14 +28,12 @@ approve 记录 APPROVED 或 DENIED。实际消费调用需要重新提供当前�
 
 SQLite BEGIN IMMEDIATE 使消费和 approval.consumed 事件在同一事务提交；两个连接并发
 消费时只有一个成功。审计写入失败会回滚决定或消费。授权消费先于外部执行，不承诺与
-文件/容器副作用跨系统 exactly-once；M5 还须将应用意图、文件状态重验与日志协调。
+文件或容器副作用跨系统 exactly-once。[宿主回写](APPLY.md)单独记录操作意图并核验文件状态。
 
 ## 当前范围
 
-通用契约、工具阶段 API、生产 ASK 配置与 CLI 续接已通过离线替身验证，不执行目标代码。
-默认工作区策略仍为 ALLOW/DENY；Docker 工作区指纹与 binder 已接入，真实 Docker 待验收。
-真正 apply 与宿主基线重验待 M5。
-本模块不读取宿主项目以计算基线；实际操作的可信调用者必须在执行前重新计算当前状态。
+默认工作区策略为 ALLOW/DENY。工具审批核对 Docker 任务卷的指纹，原项目回写则单独核对宿主文件基线。
+本模块只管理审批记录，实际操作的可信调用者必须在执行前重新计算当前状态。
 
 审批隶属于 operation，允许关联已完成的来源 run，不把来源 run 改回 WAITING_APPROVAL。
 默认 CLI run 没有待审批记录。启用 ask_writes 后写操作先暂停；没有自动发现仓库审批或模型自授权限的路径。
@@ -88,7 +86,7 @@ profile = "ask_writes"
 仅保存模型环境变量名称与 endpoint hash，不保存 API key 或 endpoint 明文。不读取项目配置。
 旧 run 没有可信 setup 时拒绝猜测，配置/协议/包版本不兼容时也不自动迁移续接契约。
 
-continue 先读取 schema 3/4/5 的一致性只读 SQL 快照和受限控制文件。PENDING 时直接退出 8，
+continue 先读取一致性只读 SQL 快照和受限控制文件。PENDING 时直接退出 8，
 不探测 Docker 或读模型环境变量。默认不读取当前配置；显式 --config 必须与保存配置相同，
 没有更换项目、镜像、脚本或预算的覆盖参数。批准或拒绝后先预检原实际镜像，再重组执行器。
 实时模型从原变量重新解析，同一模型/endpoint/参数/价格身份必须一致；密钥可轮换，账本不重置。
@@ -126,7 +124,7 @@ helper 意图和身份先保存，完整/失败结果及 artifact 引用落库�
 
 旧 worker protocol=1 镜像仍可用于普通运行/评分；只有声明 workspace-fingerprint=1 的
 镜像才能进入此 binder。协议与离线测试不证明真实隔离，也不抵御有 Docker 管理权限的恶意
-操作者；当前云端仍未通过资源预检，真实 CLI 续接和恢复验收待后续。
+操作者。Windows Docker Desktop 的审批续接记录见[阶段验收](PROGRESS.md)。
 
 ## 存储与验证
 
