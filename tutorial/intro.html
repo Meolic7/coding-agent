@@ -88,12 +88,12 @@ Docker 任务卷 /workspace</pre></div>
 <details class="supp"><summary>第 3 步 · 模型预算到底怎么算？</summary><p>Token 是模型处理文本的单位。假设本轮还剩 0.01 美元，预计输入 20,000 token。用仓库测试价，普通输入每百万 0.14 美元，输出每百万 0.56 美元。先预留输入的 0.0028 美元，余下的钱最多容纳 12,857 个输出 token，还要受模型和任务 token 上限约束。</p><p>如果最终有 19,200 个输入命中缓存，缓存读价为每百万 0.0028 美元，实际输出 500 个，按测试价结算为 0.00044576 美元。预留保护下一次调用，结算记录实际收到的用量。</p><a href="../tests/contract/test_cost_budget.py">查看费用算例</a></details>
 <details class="supp"><summary>第 4、5 步 · 从一个文件到一个大项目怎么办？</summary><p>先用 search 找定义或引用，打开命中的局部代码。同名函数要结合文件和调用者判断。相互独立的读取可以并行；要等找到路径后才能读取的操作则有先后顺序。v7 提示词会根据已启用的静态工具附上使用建议。</p><p>需要分头调查时可以委派助手。researcher 只读，reviewer 能在只读工作区运行检查，implementer 在独立克隆卷改代码。它交回候选补丁，主代理核对后才合入任务副本，各方共享预算。</p><a href="../src/coding_harness/tools/schema.py">搜索参数</a> · <a href="../docs/SUBAGENTS.md">子代理角色</a></details>
 <details class="supp"><summary>第 6 步 · 控制器突然退出，可以重跑上一条命令吗？</summary><p>假设命令刚向文件追加一行，控制器却在记录成功前退出。直接重跑可能让同一行出现两次。系统要核对持久化的执行记录、容器身份和已有结果；证据不足时进入恢复流程。这就是为什么每次工具执行都要留下轨迹。</p><a href="../docs/RECOVERY.md">查看恢复机制</a></details>
-<details class="supp"><summary>第 7 步 · 用什么证据说明项目有效？</summary><p>SWE-bench 是一组真实仓库的修复任务。评分器把候选补丁放进规定环境，运行独立测试。仓库历史记录中，28 题关闭思考的同条件对比，旧版和升级版原始补丁都通过 10 题，pi 通过 12 题。升级版缓存未命中输入从 768,085 降到 663,498，约减少 13.6%。这说明这批任务的缓存利用有改善，通过数持平。</p><p>面试时先说样本、预算和评分口径，再描述结果。仅靠轨迹里的「最后一条命令成功」无法衡量补丁质量，列目录也会成功。</p><a href="../README.md">查看历史评测表</a> · <a href="../scripts/analyze_trajectories.py">查看轨迹归因</a></details>
+<details class="supp"><summary>第 7 步 · 用什么证据说明项目有效？</summary><p>SWE-bench 是一组真实仓库的修复任务。评分器把候选补丁放进规定环境，运行独立测试。仓库历史记录中，28 题关闭思考的同条件对比，旧版和升级版原始补丁都通过 10 题，pi 通过 12 题。升级版缓存未命中输入从 768,085 降到 663,498，约减少 13.6%。这说明这批任务的缓存利用有改善，通过数持平。</p><p>面试时先说样本、预算和评分口径，再描述结果。仅靠轨迹里的「最后一条命令成功」无法衡量补丁质量，列目录也会成功。</p><a href="interview.md">查看历史评测表</a> · <a href="../scripts/analyze_trajectories.py">查看轨迹归因</a></details>
 <details class="supp"><summary>动手 · 在 Windows 上复现计算器的三次工具调用</summary><p>在准备好仓库 Python 环境后，从仓库根目录打开 PowerShell，执行下面四行。演示使用预设模型、内存文件和预设测试结果，运行记录会写入新建的临时目录。</p><pre>$state = Join-Path ([IO.Path]::GetTempPath()) ("agent-lesson-" + [guid]::NewGuid().ToString("N"))
 $demo = .\harness.cmd --state-dir "$state" demo --scenario success --json | ConvertFrom-Json
 .\harness.cmd --state-dir "$state" trace $demo.run.run_id --format jsonl
 .\.venv\Scripts\python.exe scripts/analyze_trajectories.py --state-dir "$state" --run-id $demo.run.run_id</pre><p>在轨迹末尾找 run.completed。分析表里会看到 4 次请求、3 次工具调用、1 次成功编辑，归因是 completed_ungraded，表示任务结束且没有独立评分。</p></details>
-</section><footer class="links"><a href="#step-1">重看流程 ↑</a><a href="README.md">原版面试讲义</a><a href="../tutorial/index.html">更多面试练习</a></footer></main>
+</section><footer class="links"><a href="#step-1">重看流程 ↑</a><a href="interview.md">原版面试讲义</a><a href="index.html">更多面试练习</a></footer></main>
 <script>
 (() => {
   const pages = Array.from(document.querySelectorAll('.lesson'));

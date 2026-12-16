@@ -1,11 +1,15 @@
-# Coding Agent Harness · 面试深挖交互式教学手册
+# Coding Agent Harness 交互教程
 
-本文件夹为独立离线可交互教学站点，围绕本仓库 `src/coding_harness` 的真实源码与实测基线，按 **8 大高频面试章节** 组织。
+克隆仓库后，用浏览器直接打开下面的 HTML 文件，课程和模拟器都可以离线使用。GitHub 文件页展示 HTML 源码。
 
-## 打开方式
+| 想了解什么 | 从这里开始 |
+| --- | --- |
+| 一次代码修复经历了哪些步骤 | 打开 [intro.html](intro.html)，跟着计算器示例从接收任务走到写回文件 |
+| 模型、工具和沙箱怎样协作 | 打开 [project-guide.html](project-guide.html)，按模块找实现和示例 |
+| 如何判断预算、并发和恢复策略是否合理 | 打开 [index.html](index.html)，用八章交互课和模拟器动手验证 |
+| 如何结合源码讲清设计取舍 | 阅读[面试讲义](interview.md)，包含离线演示、预算推算和自测题 |
 
-- **最简单方式**：直接双击 [`index.html`](./index.html) 即可在 Edge / Chrome / Firefox 中本地打开（纯静态经典脚本架构，无 `file://` CORS 报错，无外网 CDN 依赖）。
-- 也可以在仓库目录用任意静态服务器预览，例如 `python -m http.server 8765 -d tutorial`。
+教程中的实验、代码位置和测试记录对应编写时的版本。当前实现见[架构说明](../docs/ARCHITECTURE.md)，评测配置与结果见[开销分析](../docs/TOKEN_EFFICIENCY.md)。
 
 ## 章节目录
 
@@ -13,7 +17,7 @@
 2. **第 02 章：流式协议解析、多供应商适配与账本级预算控制**（OpenAI & Anthropic 双流 / `collect_turn` / `plan_turn` 美元与 Token 钳制）
 3. **第 03 章：上下文治理、96.58% KV Cache 命中率与 Prefix Pinning**（65% 滞回水位 / 压缩边界 Masking / 双路径摘要）
 4. **第 04 章：工具工程学：三层容错编辑、3 阶段 Hooks 与代码智能**（三层唯一匹配 / `Pre/Post/StopHook` / AST `repo_map` / `search` 归一化）
-5. **第 05 章：生产级安全边界：Docker 沙箱、SO_PEERCRED 与指纹审批**（零外网容器 / `PPID==0` 双向认证 / 一次性审批绑定）
+5. **第 05 章：Docker 沙箱、SO_PEERCRED 与指纹审批**（禁网容器 / `PPID==0` 双向认证 / 一次性审批绑定）
 6. **第 06 章：SQLite Schema 7 事务状态机、崩溃恢复与原子回写/回滚**（`RECOVERY_REQUIRED` / `observation_hash` / WAL 级 Apply & Rollback / OTLP 脱敏追踪）
 7. **第 07 章：隔离卷 Subagent 编排、补丁合并与 MCP 延迟加载治理**（克隆卷三方冲突合并 / `parent_follow_up_room` / `search_tools` 与凭据脱敏）
 8. **第 08 章：评测防作弊、SWE-bench 28 题对照、消融实验与轨迹归因闭环**（反作弊 `DockerGrader` / 28 题 vs `pi 1.5.2` / 8 题消融 62.5% / 11 类失败归因）
