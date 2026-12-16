@@ -1,4 +1,4 @@
-# 独立评测准备（M3 部分实现）
+# 故障回归与候选补丁的独立评分
 
 ## 历史故障离线回归
 
@@ -20,7 +20,7 @@ contract 测试运行。它们经由当前 CLI、模型适配器、SQLite 账本
 当前实现候选产物校验、冻结重建、local10 静态检查、Docker 评分后端与夹具运行验证入口。
 Windows Docker Desktop 已运行十题评分对照和 DeepSeek Flash 真实 API 批次。[模型实测结果](../README.md#deepseek-flash-十题实测)
 M1 的 F01/F04 仍为草稿，见 [fixtures](../evals/fixtures/README.md)。
-项目记忆当前只通过显式 CLI 管理；run/eval 不读取记忆表，评分 run 不能作为命令记忆来源。
+评测关闭项目记忆，评分 run 不能作为命令记忆来源。日常任务中的记忆设置见[记忆说明](MEMORY.md)。
 已有试验的计划绑定、只读汇总与费用边界见 [REPORTING](REPORTING.md)。
 
 ## Windows Docker Desktop 十题实测
@@ -32,6 +32,10 @@ M1 的 F01/F04 仍为草稿，见 [fixtures](../evals/fixtures/README.md)。
 十份空候选均被测试拒绝。共使用 30 个独立评分任务，模型请求数为 0。候选独立评分与脚本及模拟
 HTTP 批次也在此版本上通过。本机导出镜像 tar 的 SHA-256 为
 `31db454cc64a91d8a6b418576dde8380062280082be2c3e5b82573defabd1171`。
+
+2026-11-19（UTC+8），`deepseek-flash` 在同一本地夹具版本上每题首次作答一次，10 题均通过独立评分，共 20/20 个测试。
+49 次模型请求均发生在作答阶段，输入 91,857 token，其中 77,568 命中缓存，输出 5,573 token。
+按实验时的闲时单价估算约 ¥0.0381，按当时的美元价估算约 $0.00572。开发集题目与评分逻辑公开，结果仅用于验证这套流程。
 
 在已准备好本地夹具与镜像的 Windows 项目根目录，可用以下命令复验。每次选择新的状态目录以保留证据。
 
@@ -97,9 +101,8 @@ JSON 重复字段、非有限数和未知字段也拒绝。当前安全文件适
 
 离线契约覆盖基线/候选不匹配、完整性、不可编辑路径、内容篡改、字节上限、
 新建/删除、冲突、冻结后源变化、归档确定性、特殊文件与 CLI 结构化输出。
-未执行任何目标项目代码。尚无真实评分或 local10 运行验收结果，
-Docker 后端已接固定镜像、独立任务卷、可信测试注入、退出/测试报告解析；
-fixture 原始/参考/空候选的真实运行结果仍待具备资源能力的环境验证。
+离线检查不执行目标项目代码。真实 Docker 评分使用固定镜像、独立任务卷和可信测试，
+核对进程退出码及测试报告。不同夹具版本的验收状态见[十题实测](#windows-docker-desktop-十题实测)。
 
 ## local10 开发集
 
@@ -120,8 +123,8 @@ uv run harness eval inspect-fixtures --fixtures /ABSOLUTE/PATH/evals/local10 --j
 占位镜像配置不通过 schema；固定 digest 是否可用及资源能力仍需实际 Docker 预检。
 
 F10 的参考和 grader 同时覆盖共享 helper 结构与行为回归。其余题目也声明目标/回归测试，
-但“原始目标失败、原始回归通过、参考全部通过、空补丁失败”尚未运行，
-不能由静态结构成功推断。运行结果与真实模型解题成绩后续分别记录。
+静态结构检查无法判断原始目标测试是否失败、参考修复是否通过或空补丁能否被拒绝。
+复验仓库锁定的原版镜像与复验本地镜像是两个独立实验。
 
 ## Docker 夹具运行验证
 
@@ -147,19 +150,19 @@ pytest 禁用自动插件、conftest 和项目 addopts，使用固定配置/根�
 夹具 VALIDATED 必须同时满足：原始与空候选的全部 FAIL_TO_PASS 失败且 PASS_TO_PASS 通过，
 参考修复的全部可信测试通过；三次证据必须绑定同一 fixture/版本/镜像和不同 run。
 产品行为不匹配继续记录其他夹具；基础设施错误或取消停止后续调度，报告所有计划数与未运行项。
-夹具验证不是 coding eval，不产生模型成功率。正式模型 trial 编排仍待接续；
-已有 Agent 候选可通过下述独立入口评分。
+夹具验证不产生模型成功率。[多题批次](BATCHES.md)可编排模型作答与评分，
+已有 Agent 候选也可通过下述独立入口评分。
 
 评分 run 标记 purpose=grader、model_turns=0；摘要记录 image、manifest/候选/config hash、
 有效命令时限、准备/执行/总时长、每个测试结果和 package version。
 run 的 COMPLETED 表示评分控制流程结束，评分结果以 GradingResult.status 单独判定。
 grading-result artifact 先准备，SQL run 成功提交终态后才返回；失败提交不返回 PASSED。
 未知执行保留 RECOVERY_REQUIRED，不重放；取消复用持久化请求和停止确认，任务卷/证据保留。
-现有模型费用可用 eval report 汇总；不可变源码 commit/trial 元数据待编排阶段保存。
+现有模型费用可用 `eval report` 汇总。固定试验元数据的步骤见[试验登记](TRIALS.md)。
 
 离线使用合成 JUnit、fake Docker 和合成验证后端检查组合行为，不算真实容器验收。
-tests/docker/test_fixture_grading.py 显式运行时检查全部十题的 30 个独立评分任务；
-当前环境在预检处非零退出，评分主体未执行。Windows 与恶意作弊抵抗不在本轮验证范围内。
+`tests/docker/test_fixture_grading.py` 显式运行时检查全部十题的 30 个独立评分任务。
+预检失败时不会运行评分主体。
 
 ## 已有 Agent run 的候选评分
 
@@ -188,6 +191,5 @@ scripted / openai_compatible / unknown，缺失来源类型保持 unknown，矛�
 不是来源 Agent run 终态改变；多个 trial 可用 eval report 单独汇总。测试失败退出 7，非法候选退出 2，
 预检阻塞退出 4，需恢复退出 6，已确认取消退出 130。
 
-tests/docker/test_candidate_grading.py 覆盖真实 ScriptedModel 工具编辑、导出和独立评分串联；
-当前在资源预检处受阻，尚未执行。即使用例未来通过，也只证明脚本决策下的执行/评分闭环，
-不表示真实模型解题成功率。
+`tests/docker/test_candidate_grading.py` 覆盖从 ScriptedModel 工具编辑、导出到独立评分的流程。
+工具调用由脚本给定，模型解题成功率需通过单独的实时实验测量。
