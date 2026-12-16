@@ -1,5 +1,7 @@
 # SWE-bench evaluation
 
+[SWE-bench Lite 50 题配对实验](lite-pair-50.md)记录了五个仓库的原始补丁通过数和模型用量。下载[逐题 CSV](lite-pair-50.csv) 即可离线复算汇总。
+
 Run `grade.py` with the Python environment containing the official SWE-bench Docker grader.
 It forwards the standard grader arguments. On Windows it writes the Linux evaluation script
 and prediction diff with LF line endings. This launcher has been exercised with SWE-bench 5.0.2.

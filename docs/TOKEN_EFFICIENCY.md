@@ -6,7 +6,7 @@
 
 ## 50 题多花在哪里
 
-复核 [README 中的 SWE-bench Lite 对照](../README.md#L42-L53)。本项目用 `6f596b2`、`balanced`、v7、8 个内置工具，对照为 pi 1.5.2。两边都是 DeepSeek Flash、关闭思考，每题上限 100 万 token、45 次请求、900 秒。以下是历史回执，未重新调用模型。
+复核 [SWE-bench Lite 50 题配对实验](../evals/swebench/lite-pair-50.md)。本项目用 `6f596b2`、`balanced`、v7、8 个内置工具，对照为 pi 1.5.2。两边都是 DeepSeek Flash、关闭思考，每题上限 100 万 token、45 次请求、900 秒。以下是历史回执，未重新调用模型。
 
 | 50 题合计，除非标明平均值 | 本项目 | pi |
 | --- | ---: | ---: |
