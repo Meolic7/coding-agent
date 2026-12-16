@@ -111,7 +111,7 @@ def perform_windows(
             atomic.require(reader.root)
         except WindowsReplaceUnsupported:
             raise ApplyOperationRejected("APPLY_WINDOWS_ATOMIC_REPLACE_UNSUPPORTED") from None
-    observed = []
+    observed: list[tuple[str, WindowsVersion | None, str | None, int] | None] = []
     missing_parents = {}
     for index, entry in enumerate(plan.entries):
         with reader.observe(entry.path) as item:

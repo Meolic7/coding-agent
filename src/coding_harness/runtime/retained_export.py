@@ -5,11 +5,13 @@ import json
 from contextlib import closing
 from pathlib import Path
 
+from pydantic import JsonValue
+
 from coding_harness.config import SandboxConfig
 from coding_harness.contracts.errors import ExecutionUncertain
-from coding_harness.runtime.diff import read_run_diff
+from coding_harness.runtime.diff import RunDiff, read_run_diff
 from coding_harness.runtime.docker_cleanup import cleanup_stopped_containers
-from coding_harness.runtime.docker_client import DockerCLI
+from coding_harness.runtime.docker_client import DockerCLI, DockerTransport
 from coding_harness.runtime.docker_recovery import VOLUME_ATTEMPT_LABEL, DockerReconciler
 from coding_harness.runtime.docker_runner import _INSPECT, DockerRunner
 from coding_harness.runtime.docker_workspace import DockerWorkspace, export_failure_detail
@@ -20,11 +22,13 @@ from coding_harness.state.locks import run_lock
 from coding_harness.state.sqlite import SQLiteStore
 
 
-async def settled_volume(client, rid, owner_attempt, *, helper_id=None):
+async def settled_volume(
+    client: DockerTransport, rid: str, owner_attempt: JsonValue, *, helper_id: str | None = None
+) -> tuple[tuple[str, str, dict[str, str]], dict[str, dict[str, JsonValue]]]:
     volume, containers = await DockerReconciler(client).volume_inventory(rid)
     if volume[2].get(VOLUME_ATTEMPT_LABEL) != owner_attempt:
         raise ExecutionUncertain("卷与原始创建记录不匹配")
-    states = {}
+    states: dict[str, dict[str, JsonValue]] = {}
     for cid in containers:
         output = await client.call(["inspect", "--format", _INSPECT, cid], limit=16384)
         if output.returncode or output.truncated:
@@ -47,7 +51,7 @@ async def settled_volume(client, rid, owner_attempt, *, helper_id=None):
     return volume, states
 
 
-async def recover_retained_export(state_dir: Path, rid: str):
+async def recover_retained_export(state_dir: Path, rid: str) -> RunDiff:
     with (
         run_lock(state_dir / "locks", rid),
         closing(SQLiteStore(state_dir / "state.sqlite3")) as store,
@@ -70,7 +74,7 @@ async def recover_retained_export(state_dir: Path, rid: str):
             created = [e for e in events if e.kind == "workspace.volume_created"]
             if len(prepared) != 1 or len(created) != 1:
                 raise ValueError("找不到唯一的工作区准备及卷创建记录")
-            config = SandboxConfig(image=prepared[0].payload["image_id"])
+            config = SandboxConfig.model_validate({"image": prepared[0].payload["image_id"]})
             report = await asyncio.to_thread(docker_report, config)
             if report.blockers:
                 raise ValueError(", ".join(report.blockers))
@@ -86,7 +90,7 @@ async def recover_retained_export(state_dir: Path, rid: str):
             owner = created[0].payload["attempt_id"]
             before = await settled_volume(client, rid, owner)
 
-            async def verify_copy(helper_id):
+            async def verify_copy(helper_id: str) -> None:
                 if await settled_volume(client, rid, owner, helper_id=helper_id) != before:
                     raise ExecutionUncertain("导出期间卷或挂载容器发生变化")
 
@@ -94,6 +98,11 @@ async def recover_retained_export(state_dir: Path, rid: str):
             if intents:
                 stage = "保留上次导出的临时文件"
                 previous = intents[-1].payload["attempt_id"]
+                if not isinstance(previous, str):
+                    # Preserve the regex error recorded in workspace.reexport_failed.
+                    raise TypeError(
+                        f"expected string or bytes-like object, got '{type(previous).__name__}'"
+                    )
                 workspace.export_retry = previous, preserve_export(workspace.root, previous)
             workspace.ready = True
             stage = "重新导出补丁"

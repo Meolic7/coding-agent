@@ -21,7 +21,7 @@ def session_prefix(store: StateStore, run: Run) -> list[Message]:
     """Project ancestor records into the request without copying them into the execution ledger."""
     if not run.inherit_session_history:
         return []
-    prefix = []
+    prefix: list[Message] = []
     for ancestor in conversation_turns(store, run)[:-1]:
         messages = store.messages(ancestor.run_id)
         groups, pending = partition_history(messages, ancestor.run_id)
